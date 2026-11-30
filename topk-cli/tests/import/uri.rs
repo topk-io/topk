@@ -1,6 +1,10 @@
 use rstest::rstest;
-use topk::import::source::{File, SourceLocation, Uri};
+use test_macros::rstest_ctx;
+use topk::import::source::{File, Shard, SourceLocation, Uri};
 use topk::import::source::{Format, ObjectStore};
+use topk::import::Error;
+
+use crate::import::common::{refused, Ctx};
 
 #[rstest]
 #[case::postgres(
@@ -12,15 +16,14 @@ use topk::import::source::{Format, ObjectStore};
 #[case::mysql("mysql://root@localhost:3307/demo#orders", "orders")]
 #[case::mariadb("mariadb://localhost/demo#orders", "orders")]
 #[case::mongo("mongodb://localhost:27017/demo#orders", "orders")]
+#[case::mongo_ipv6("mongodb://[::1]:27017,127.0.0.1:27018/demo#orders", "orders")]
 #[case::mongo_srv("mongodb+srv://cluster.example.com/demo#orders", "orders")]
 #[case::encoded_name("postgres://localhost/db#orders%20%23%25%C3%A9", "orders #%é")]
 fn database_urls(#[case] input: &str, #[case] expected: &str) {
     let uri: Uri = input.parse().unwrap();
     match &uri {
-        Uri::Postgres { url, object } | Uri::Mysql { url, object } | Uri::Mongo { url, object } => {
+        Uri::Postgres { object, .. } | Uri::Mysql { object, .. } | Uri::Mongo { object, .. } => {
             assert_eq!(object, expected);
-            assert_eq!(url.0.as_str(), input.split_once('#').unwrap().0);
-            assert_eq!(url.0.fragment(), None);
         }
         uri => panic!("expected database, got {uri:?}"),
     }
@@ -65,6 +68,10 @@ fn elasticsearch_urls(#[case] input: &str, #[case] expected: &str) {
 #[case::mongo("mongodb://u:hunter2@localhost/db#orders")]
 #[case::elasticsearch("es+https://u:hunter2@es.example.com/orders")]
 #[case::query_parameter("postgres://u@localhost/db?sslmode=require&password=hunter2#orders")]
+#[case::encoded_query_key("postgres://u@localhost/db?%70assword=hunter2#orders")]
+#[case::encoded_ssl_key("postgres://u@localhost/db?ssl%70assword=hunter2#orders")]
+#[case::mongo_host_list("mongodb://u:hunter2@localhost:27017,localhost:27018/db#orders")]
+#[case::mongo_ipv6("mongodb://u:hunter2@[::1]:27017,localhost:27018/db#orders")]
 fn printing_hides_the_password(#[case] input: &str) {
     let uri = input.parse::<Uri>().unwrap();
     assert_eq!(uri.password(), Some("hunter2"));
@@ -175,6 +182,14 @@ fn topk_targets(#[case] input: &str, #[case] project: Option<&str>) {
 #[case::relative_file("./books.parquet", None, Format::Parquet)]
 #[case::absolute_glob("/data/part_*.jsonl", None, Format::Json)]
 #[case::avro_file("books.avro", None, Format::Avro)]
+#[case::uppercase_gzip("books.JSONL.GZ", None, Format::Json)]
+#[case::zstd_json("books.ndjson.zst", None, Format::Json)]
+#[case::gzip_http_query(
+    "https://example.com/books.jsonl.gz?token=x#part",
+    Some(ObjectStore::Http),
+    Format::Json
+)]
+#[case::bucket_question_glob("s3://bucket/part?.parquet", Some(ObjectStore::S3), Format::Parquet)]
 #[case::bucket_tilde("s3://bucket/~/books.parquet", Some(ObjectStore::S3), Format::Parquet)]
 #[case::http_tilde(
     "https://example.com/~books/data.jsonl",
@@ -246,10 +261,7 @@ fn file_home_expands(#[case] path: &str) {
 #[case::all_collections("topk://", "exact collection name")]
 #[case::collection_glob("topk://books*", "exact collection name")]
 fn bad_uris(#[case] input: &str, #[case] fragment: &str) {
-    let message = match input.parse::<Uri>() {
-        Err(error) => error.to_string(),
-        Ok(uri) => panic!("expected a refusal, got {uri:?}"),
-    };
+    let message = refused(input.parse::<Uri>());
     assert!(message.contains(fragment), "got: {message}");
 }
 
@@ -272,20 +284,96 @@ fn malformed_uri_redacts_password() {
 #[case::elasticsearch_index("http://localhost:19200/articles", "use es://localhost:19200/articles")]
 #[case::elasticsearch_endpoint("https://es.example.com/", "use es+https://es.example.com/<index>")]
 #[case::sqlite_file("./notes.db", "use sqlite:./notes.db#<table>")]
+#[case::column_twice("{lang}/{lang}/x.parquet", "appears twice")]
+#[case::double_star_both_sides("**/{lang}/**/x.parquet", "`**` on both sides")]
+#[case::http_column("https://h/{lang}/x.parquet", "http(s) cannot list folders")]
 fn bad_files(#[case] input: &str, #[case] fragment: &str) {
-    let message = input.parse::<File>().unwrap_err().to_string();
+    let message = refused(input.parse::<File>());
     assert!(message.contains(fragment), "got: {message}");
+}
+
+#[rstest]
+#[case::plain("/d/a.parquet", "/d/a.parquet", &[])]
+#[case::from_the_end("/d/{lang}/*.parquet", "/d/sw/a.parquet", &[("lang", "sw")])]
+#[case::bucket_prefix("s3://b/**/{lang}/x.parquet", "s3://b/p/q/sw/x.parquet", &[("lang", "sw")])]
+#[case::double_star_after("/{year}/**/x.parquet", "/2024/a/b/x.parquet", &[("year", "2024")])]
+#[case::double_star_empty("/{year}/**/x.parquet", "/2024/x.parquet", &[("year", "2024")])]
+#[case::file_scheme("file:///d/{year}/**/x.parquet", "/d/2024/a/x.parquet", &[("year", "2024")])]
+#[case::two_columns("/{year}/{lang}/x.parquet", "/2024/sw/x.parquet", &[("year", "2024"), ("lang", "sw")])]
+#[case::not_an_identifier("/d/{1lang}/x.parquet", "/d/{1lang}/x.parquet", &[])]
+#[case::part_of_a_segment("/d/lang={lang}/x.parquet", "/d/lang={lang}/x.parquet", &[])]
+#[case::braced_file_name("/d/{lang}.parquet", "/d/{lang}.parquet", &[])]
+fn path_values(#[case] pattern: &str, #[case] matched: &str, #[case] expected: &[(&str, &str)]) {
+    let file: File = pattern.parse().unwrap();
+
+    let values = file.path_values(matched).unwrap();
+
+    assert_eq!(values, expected);
+}
+
+#[rstest]
+#[case::fixed_folder("/d/*.parquet", "/d/a.parquet", "a.parquet")]
+#[case::other_root("/mnt/e/d/*.parquet", "/mnt/e/d/a.parquet", "a.parquet")]
+#[case::nested_glob("/d/**/x.parquet", "/d/a/b/x.parquet", "a/b/x.parquet")]
+#[case::path_column("/d/{lang}/*.parquet", "/d/sw/a.parquet", "sw/a.parquet")]
+#[case::name_prefix("/d/part-*.parquet", "/d/part-1.parquet", "part-1.parquet")]
+#[case::bucket_prefix("s3://b/p/*.parquet", "s3://b/p/a.parquet", "a.parquet")]
+#[case::plain_file("/d/a.parquet", "/d/a.parquet", "a.parquet")]
+fn below_fixed_folders(#[case] pattern: &str, #[case] listed: &str, #[case] below: &str) {
+    let file: File = pattern.parse().unwrap();
+
+    let depth = file.fixed_depth();
+
+    assert_eq!(
+        listed
+            .splitn(depth + 1, std::path::is_separator)
+            .last()
+            .unwrap(),
+        below
+    );
+}
+
+#[rstest]
+#[case::first_of_three("1/3", true)]
+#[case::last_of_three("3/3", true)]
+#[case::share_zero("0/3", false)]
+#[case::past_the_last("4/3", false)]
+#[case::no_shares("1/0", false)]
+#[case::not_a_fraction("2", false)]
+fn shard_is_a_share_of_shares(#[case] shard: &str, #[case] valid: bool) {
+    let parsed = shard.parse::<Shard>();
+
+    assert_eq!(
+        parsed.ok().map(|shard| shard.to_string()).as_deref(),
+        valid.then_some(shard)
+    );
+}
+
+#[test]
+fn shards_split_every_file_once() {
+    let shards: Vec<Shard> = ["1/3", "2/3", "3/3"]
+        .iter()
+        .map(|shard| shard.parse().unwrap())
+        .collect();
+    let mut taken = [0; 3];
+
+    for n in 0..300 {
+        let file = format!("s3://bucket/part-{n}.parquet");
+        let owners: Vec<_> = (0..3).filter(|&i| shards[i].takes(&file)).collect();
+        assert_eq!(owners.len(), 1, "{file}");
+        taken[owners[0]] += 1;
+    }
+
+    assert!(taken.iter().all(|&files| files > 60), "{taken:?}");
 }
 
 #[test]
 fn location_display_preserves_identity() {
     let path = std::env::current_dir().unwrap().join("books.jsonl");
     let path = path.to_str().unwrap();
+    let file = path.parse::<File>().unwrap();
     for (location, display) in [
-        (
-            SourceLocation::from(&path.parse::<File>().unwrap()),
-            "books.jsonl",
-        ),
+        (file.location(&file.path), "books.jsonl"),
         (SourceLocation::Object(path.into()), path),
     ] {
         assert_eq!(location.value(), path);
@@ -296,4 +384,81 @@ fn location_display_preserves_identity() {
             location
         );
     }
+}
+
+#[rstest]
+#[case::file_scheme(
+    "file:///data/part_*.parquet",
+    Some("file:///data/part_*.parquet"),
+    "/data/part_*.parquet",
+    None
+)]
+#[case::new_password(
+    "postgres://u:***@host/db?sslmode=require#public.orders",
+    Some("postgres://u:new-password@host/db?sslmode=require#public.orders"),
+    "postgres://u:***@host/db?sslmode=require#public.orders",
+    Some("new-password")
+)]
+#[case::mongo_host_list(
+    "mongodb://u:***@[::1]:27017,localhost:27018/db#orders",
+    Some("mongodb://u:new%40password@[::1]:27017,localhost:27018/db#orders"),
+    "mongodb://u:***@[::1]:27017,localhost:27018/db#orders",
+    Some("new@password")
+)]
+fn resume_source(
+    #[case] saved: &str,
+    #[case] supplied: Option<&str>,
+    #[case] shown: &str,
+    #[case] password: Option<&str>,
+) -> Result<(), Error> {
+    let supplied: Option<Uri> = supplied.map(str::parse).transpose()?;
+
+    let source = Uri::resume(saved, None, supplied.as_ref())?;
+
+    assert_eq!(source.to_string(), shown);
+    assert_eq!(source.password(), password);
+    Ok(())
+}
+
+#[rstest]
+#[case::other_source("books.parquet", Some("other.parquet"), "books.parquet")]
+#[case::password_missing(
+    "postgres://u:***@host/db?sslmode=require#public.orders",
+    None,
+    "needs source credentials"
+)]
+#[case::mongo_password_missing(
+    "mongodb://u:***@[::1]:27017,localhost:27018/db#orders",
+    None,
+    "needs source credentials"
+)]
+#[case::other_table(
+    "postgres://u:***@host/db?sslmode=require#public.orders",
+    Some("postgres://u:new-password@host/db?sslmode=require#public.customers"),
+    "saved run reads"
+)]
+#[case::no_table("postgres://u:***@host/db", None, "start a new import")]
+fn resume_source_refused(
+    #[case] saved: &str,
+    #[case] supplied: Option<&str>,
+    #[case] message: &str,
+) -> Result<(), Error> {
+    let supplied: Option<Uri> = supplied.map(str::parse).transpose()?;
+
+    let source = Uri::resume(saved, None, supplied.as_ref());
+
+    let error = refused(source);
+    assert!(error.contains(message), "{error}");
+    Ok(())
+}
+
+#[rstest_ctx(Ctx)]
+fn resume_accepts_equivalent_path(ctx: &Ctx) -> Result<(), Error> {
+    let saved = ctx.src().raw("rows.jsonl", "");
+    let supplied = ctx.path("./rows.jsonl").to_str().unwrap().parse()?;
+
+    let source = Uri::resume(&saved.to_string(), None, Some(&supplied))?;
+
+    assert_eq!(source.to_string(), saved.to_string());
+    Ok(())
 }

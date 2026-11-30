@@ -7,7 +7,7 @@ use tracing::info;
 
 use crate::client::{AccessTokenProvider, ManagementClient};
 use crate::config::Config;
-use crate::scope::Scope;
+use crate::Scope;
 
 const PORT: u16 = 5432;
 const USER: &str = "topk";

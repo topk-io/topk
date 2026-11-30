@@ -1,207 +1,369 @@
+use std::time::Duration;
+
+use futures::TryStreamExt;
 use test_macros::rstest_ctx;
-use topk::import::plan::Plan;
-use topk::import::source::{Cursor, Resume};
-use topk::import::state::{Progress, Run, State};
-use topk::import::{ReadOptions, WriteOptions};
-use topk::scope::Scope;
+use tokio::time::timeout;
+use topk::import::source::{Cursor, PartId, Resume};
+use topk::import::{Error, Event, Outcome};
 use topk_rs::proto::v1::control::{FieldIndex, FieldSpec, VectorDistanceMetric};
+use topk_rs::{doc, schema, Client, ClientConfig};
 
-use crate::import::common::{refused, target, Scratch};
+use crate::import::common::seed::Backend::Elasticsearch;
+use crate::import::common::{after, refused, Ctx};
 
-fn state() -> State {
-    let plan = Plan {
-        collection: "a".into(),
-        target: target(
-            "a.parquet",
-            "_id",
-            [
-                ("title", FieldSpec::text(false)),
-                (
-                    "embedding",
-                    FieldSpec::f32_vector(3, false)
-                        .with_index(FieldIndex::vector(VectorDistanceMetric::Cosine)),
-                ),
-            ],
-        ),
-    };
-    State::new(
-        "books.parquet".into(),
-        Scope {
-            project_id: "p1".parse().unwrap(),
-            region: "dev".into(),
-        },
-        plan,
-        ReadOptions {
-            max_memory: None,
-            shard: None,
-        },
-        WriteOptions {
-            continue_on_error: false,
-            concurrency: Some(16),
-            batch_bytes: 1_048_576,
-        },
+#[rstest_ctx(Ctx)]
+async fn finished_run_resumes_without_importing(ctx: &Ctx) -> anyhow::Result<()> {
+    let src = ctx.src().docs([doc!("id" => 1, "title" => "dune")]);
+    let run = ctx.finished_run(src.to_string(), src.clone()).await?;
+    let saved = ctx.path(&format!("state/{}.toml", run.id));
+    let client = Client::new(ClientConfig::new("unused", "unused"));
+    let source = ctx.connect(src).await;
+
+    let outcome = timeout(
+        Duration::from_secs(5),
+        run.execute(source, client, None, opts!(ctx).1).drain(),
     )
-}
+    .await;
 
-#[test]
-fn done_after_last_checkpoint() {
-    let mut state = state();
-    assert!(!state.done());
-    state.progress = Some(Progress::After(Resume {
-        open: vec![Cursor::Key("200".into())],
-        done: Vec::new(),
-        consumed: 20,
-    }));
-    assert!(!state.done());
-    state.plan.target.limit = Some(20);
-    assert!(state.done());
-    state.plan.target.limit = None;
-    state.progress = Some(Progress::Done);
-    assert!(state.done());
-}
-
-#[test]
-fn different_source_rejected() {
-    let error = refused(state().source(Some(&"other.parquet".parse().unwrap())));
-    assert!(error.contains("books.parquet"), "{error}");
-}
-
-#[test]
-fn checkpoint_past_limit() {
-    let mut state = state();
-    state.plan.target.limit = Some(5);
-    state.progress = Some(Progress::After(Resume {
-        open: vec![Cursor::Key("6".into())],
-        done: Vec::new(),
-        consumed: 6,
-    }));
-    let error = refused(state.validate());
-    assert!(
-        error.contains("checkpoint consumed 6 rows, exceeding limit 5"),
-        "{error}"
-    );
-}
-
-#[rstest_ctx(Scratch)]
-async fn lock_needs_a_state_file(ctx: &Scratch) {
-    let directory = ctx.path("state");
-    let run = Run::start(&directory, state()).await.unwrap();
-    let lock = directory.join(format!("{}.lock", run.id));
-    assert!(lock.exists());
-    drop(run);
-    assert!(!lock.exists());
-    assert!(Run::load(&directory, "1234abcd".parse().unwrap())
-        .await
-        .is_err());
-    assert!(!directory.join("1234abcd.lock").exists());
-}
-
-#[rstest_ctx(Scratch)]
-#[case::key(Cursor::Key("42".into()))]
-#[case::sql_key(Cursor::Sql { column: "source_id".into(), value: "42".into() })]
-#[case::mongo_key(Cursor::Mongo(r#"{"$numberInt":"42"}"#.into()))]
-#[case::offset(Cursor::Offset { part: "part.parquet".into(), rows: 42 })]
-#[case::page(Cursor::Page { pit: "pit".into(), sort: vec![42] })]
-async fn saved_plan_round_trips(ctx: &Scratch, #[case] cursor: Cursor) {
-    let directory = ctx.path("state");
-    let mut saved = state();
-    saved.progress = Some(Progress::After(Resume {
-        open: vec![cursor.clone()],
-        done: Vec::new(),
-        consumed: 42,
-    }));
-    let run = Run::start(&directory, saved).await.unwrap();
-    run.save().unwrap();
-    let id = run.id;
-    assert!(directory.join(format!("{id}.toml")).exists());
-    drop(run);
-    let run = Run::load(&directory, id).await.unwrap();
-    assert_eq!(run.state().source, "books.parquet");
-    assert_eq!(run.state().destination.project_id.as_str(), "p1");
-    assert_eq!(run.state().destination.region, "dev");
-    assert!(run.state().plan == state().plan);
-    assert!(
-        matches!(&run.state().progress, Some(Progress::After(resume)) if resume.open == [cursor.clone()] && resume.consumed == 42)
-    );
-    run.remove().unwrap();
-}
-
-#[rstest_ctx(Scratch)]
-fn equivalent_file_paths_resume(ctx: &Scratch) {
-    let mut state = state();
-    state.source = ctx.file("rows.jsonl", "");
-    let equivalent = ctx.path("./rows.jsonl").display().to_string();
     assert_eq!(
-        state
-            .source(Some(&equivalent.parse().unwrap()))
-            .unwrap()
-            .to_string(),
-        state.source
+        outcome.expect("finished without importing")?,
+        Outcome::new()
     );
+    assert!(!saved.exists());
+    Ok(())
 }
 
-#[test]
-fn saved_file_scheme_resumes() {
-    let mut state = state();
-    state.source = "file:///data/part_*.parquet".into();
-    let supplied = "file:///data/part_*.parquet".parse().unwrap();
-    assert_eq!(
-        state.source(Some(&supplied)).unwrap().to_string(),
-        "/data/part_*.parquet"
-    );
+#[rstest_ctx(Ctx)]
+async fn started_saves_before_creating_collection(ctx: &Ctx) -> Result<(), Error> {
+    let source = ctx.connect(ctx.src().docs([doc!("id" => "one")])).await;
+    let mut events = ctx.import(source, spec!(), opts!(ctx)).await?;
+    assert!(ctx.runs().is_empty());
+    assert_eq!(ctx.dest().schema().await, None);
+
+    let id = match events.try_next().await? {
+        Some(Event::Started { run, .. }) => run,
+        _ => panic!("the import did not start"),
+    };
+
+    assert_eq!(ctx.runs(), [id]);
+    assert_eq!(ctx.dest().schema().await, None);
+    drop(events);
+    let run = ctx.saved_run().await?;
+    assert_eq!(run.id, id);
+    let source = ctx.connect(run.source(None)?).await;
+    let outcome = ctx.resume(run, source, "").await?.drain().await?;
+
+    assert_eq!(outcome, Outcome::new().success(1));
+    assert_eq!(ctx.dest().docs().await, [doc!("_id" => "one")]);
+    assert!(ctx.runs().is_empty());
+    Ok(())
 }
 
-#[test]
-fn credentials_preserve_selector() {
-    let mut state = state();
-    state.source = "postgres://u:***@host/db?sslmode=require#public.orders".into();
-    let supplied = "postgres://u:new-password@host/db?sslmode=require#public.orders"
-        .parse()
-        .unwrap();
-    assert_eq!(
-        state.source(Some(&supplied)).unwrap().password(),
-        Some("new-password")
+#[rstest_ctx(Ctx)]
+async fn expired_checkpoint_is_replaced_before_started(ctx: &Ctx) -> anyhow::Result<()> {
+    let src = ctx
+        .src()
+        .seed(
+            Elasticsearch,
+            (0..3).map(|id| doc!("_id" => id.to_string())),
+        )
+        .await;
+    let source = ctx.connect(src.clone()).await;
+    let mut first = ctx.import(source, spec!("--limit 2"), opts!(ctx)).await?;
+    let id = match first.try_next().await? {
+        Some(Event::Started { run, .. }) => run,
+        _ => panic!("the import did not start"),
+    };
+    drop(first);
+    ctx.dest().create(schema!()).await;
+    let path = ctx.path(&format!("state/{id}.toml"));
+    let mut state: toml::Table = toml::from_str(&std::fs::read_to_string(&path)?)?;
+    let stale = after(
+        Cursor::Page {
+            pit: "expired".into(),
+            sort: vec![1],
+        },
+        1,
     );
-    assert!(refused(state.source(None)).contains("needs source credentials"));
-    let changed = "postgres://u:new-password@host/db?sslmode=require#public.customers"
-        .parse()
-        .unwrap();
-    assert!(refused(state.source(Some(&changed))).contains("saved run reads"));
-    state.source = "postgres://u:***@host/db".into();
-    assert!(refused(state.source(None)).contains("old saved runs need a new import"));
+    state.insert(
+        "progress".into(),
+        toml::Value::Table(toml::Table::from_iter([(
+            "After".into(),
+            toml::Value::try_from(stale)?,
+        )])),
+    );
+    std::fs::write(&path, toml::to_string(&state)?)?;
+    let run = ctx.saved_run().await?;
+    assert_eq!(run.resumed_after(), Some(1));
+    let source = ctx.connect(src).await;
+    let mut resumed = ctx.resume(run, source, "").await?;
+
+    assert!(matches!(resumed.try_next().await?, Some(Event::Started {
+        run, resumed_after: None, ..
+    }) if run == id));
+    let state: toml::Table = toml::from_str(&std::fs::read_to_string(path)?)?;
+    assert!(!state.contains_key("progress"));
+    assert!(ctx.dest().docs().await.is_empty());
+    assert_eq!(resumed.drain().await?, Outcome::new().success(2));
+    assert_eq!(ctx.dest().ids().await.len(), 2);
+    assert!(ctx.runs().is_empty());
+    Ok(())
 }
 
-#[rstest_ctx(Scratch)]
-#[case::changed_share(Some("1/2"), "2/2")]
-#[case::changed_count(Some("1/2"), "1/3")]
-#[case::added_shard(None, "1/2")]
-async fn resume_rejects_changed_shard(
-    ctx: &Scratch,
-    #[case] saved: Option<&str>,
-    #[case] shard: &str,
-) {
-    let mut saved_state = state();
-    saved_state.read.shard = saved.map(|shard| shard.parse().unwrap());
-    saved_state.progress = Some(Progress::After(Resume {
-        open: vec![Cursor::Offset {
-            part: "part.parquet".into(),
-            rows: 1,
-        }],
+#[rstest_ctx(Ctx)]
+async fn planned_source_schema_filters_resume(ctx: &Ctx) -> Result<(), Error> {
+    ctx.src()
+        .file("schema/a.parquet", [doc!("id" => 1, "score" => 5)]);
+    let part = ctx
+        .src()
+        .file("schema/b.parquet", [doc!("id" => 2), doc!("id" => 3)])
+        .to_string();
+    let source = ctx.connect(ctx.src().glob("schema/*.parquet")).await;
+    let plan = ctx
+        .plan(
+            &source,
+            spec!(r#"--exclude score --filter "score IS NULL AND typeof(score) = 'BIGINT'""#),
+            None,
+        )
+        .await?;
+    ctx.src()
+        .raw("schema/a.parquet", "already consumed; must not rediscover");
+    let resume = Resume {
+        open: vec![(PartId::File(part.into()), Cursor::Offset(1))],
         done: Vec::new(),
         consumed: 1,
-    }));
-    let run = Run::start(&ctx.path("state"), saved_state).await.unwrap();
-    run.save().unwrap();
-    let id = run.id.to_string();
-    drop(run);
-    let output = ctx
-        .command()
-        .args(["import", "--resume", &id, "--shard", shard])
-        .failure(1);
-    assert!(
-        output
-            .stderr
-            .contains("--shard cannot change when resuming; start a new import"),
-        "{output:?}"
+    };
+
+    let chunks = ctx
+        .src()
+        .chunks(
+            &source,
+            &plan,
+            opts!(ctx, "--readers 1").1.readers,
+            Some(resume),
+        )
+        .await?;
+
+    assert_eq!(
+        chunks
+            .into_iter()
+            .flat_map(|chunk| chunk.docs)
+            .collect::<Vec<_>>(),
+        [doc!("_id" => "3")]
     );
+    Ok(())
+}
+
+#[rstest_ctx(Ctx)]
+async fn corrected_source_resumes_into_declared_vector(ctx: &Ctx) -> Result<(), Error> {
+    ctx.dest()
+        .create(schema!(
+            "embedding" => FieldSpec::f32_vector(3, true).with_index(FieldIndex::vector(VectorDistanceMetric::Cosine))
+        ))
+        .await;
+    let src = ctx.src().file(
+        "vectors.parquet",
+        [doc!("id" => "one", "embedding" => vec![1.0_f32, 0.0])],
+    );
+    let source = ctx.connect(src.clone()).await;
+    let error = refused(ctx.import(source, spec!(), opts!(ctx)).await?.drain().await);
+    ctx.src().file(
+        "vectors.parquet",
+        [doc!("id" => "one", "embedding" => vec![1.0_f32, 0.0, 0.0])],
+    );
+    let run = ctx.saved_run().await?;
+    let source = ctx.connect(run.source(Some(&src))?).await;
+    let saved = run.plan().fields["embedding"].schema.clone();
+
+    let outcome = ctx.resume(run, source, "").await?.drain().await?;
+
+    assert!(error.contains("embedding"), "{error}");
+    assert_eq!(
+        Some(saved),
+        ctx.dest()
+            .schema()
+            .await
+            .map(|schema| schema["embedding"].clone())
+    );
+    assert_eq!(outcome, Outcome::new().success(1));
+    assert_eq!(
+        ctx.dest().docs().await,
+        [doc!("_id" => "one", "embedding" => vec![1.0_f32, 0.0, 0.0])]
+    );
+    Ok(())
+}
+
+#[rstest_ctx(Ctx)]
+async fn stopped_files_resume_every_row(ctx: &Ctx) -> Result<(), Error> {
+    for file in 0..4 {
+        ctx.src().duck(&format!("SELECT CASE WHEN {file} = 3 AND i = 180 THEN NULL ELSE ({file} * 1000 + i)::VARCHAR END AS id, repeat('x', 400) AS pad FROM range(200) t(i)"));
+    }
+    let mut ids: Vec<String> = (0..4)
+        .flat_map(|file| (0..200).map(move |i| file * 1000 + i))
+        .filter(|id| *id != 3180)
+        .map(|id| id.to_string())
+        .collect();
+    ids.sort();
+    let src = ctx.src().glob("*.parquet");
+    let sizes = "--readers 3 --chunk-bytes 8KiB --batch-bytes 16KiB -c 1";
+    let source = ctx.connect(src.clone()).await;
+    let error = refused(
+        ctx.import(source, spec!(), opts!(ctx, "{sizes}"))
+            .await?
+            .drain()
+            .await,
+    );
+    let run = ctx.saved_run().await?;
+    let source = ctx.connect(run.source(Some(&src))?).await;
+
+    let outcome = ctx
+        .resume(run, source, &format!("{sizes} --continue-on-error"))
+        .await?
+        .drain()
+        .await?;
+
+    assert!(error.contains("id is null"), "{error}");
+    assert!(
+        outcome.resumed_after > 0,
+        "nothing was saved before the stop"
+    );
+    assert_eq!(
+        (
+            outcome.failed,
+            outcome.resumed_after + outcome.rows as u64 + 1
+        ),
+        (1, 800)
+    );
+    assert_eq!(ctx.dest().ids().await, ids);
+    assert!(ctx.runs().is_empty());
+    Ok(())
+}
+
+#[rstest_ctx(Ctx)]
+#[case::all_rows(
+    "",
+    15,
+    &["0", "10", "12", "14", "16", "18", "2", "20", "22", "24", "26", "4", "6", "8"],
+    &["1", "11", "13", "15", "17", "19", "21", "25", "3", "5", "7", "9"]
+)]
+#[case::limited_rows(
+    "--limit 24",
+    12,
+    &["0", "10", "12", "14", "16", "18", "2", "20", "22", "4", "6", "8"],
+    &["1", "11", "13", "15", "17", "19", "21", "3", "5", "7", "9"]
+)]
+async fn stopped_import_resumes_after_its_checkpoint(
+    ctx: &Ctx,
+    #[case] flags: &str,
+    #[case] written: usize,
+    #[case] tenant_0: &[&str],
+    #[case] tenant_1: &[&str],
+) -> Result<(), Error> {
+    let row = |i: i64| doc!("id" => (i != 23).then_some(i), "tenant" => format!("tenant_{}", i % 2), "pad" => "x".repeat(400));
+    ctx.src().file("rows/0.parquet", (0..11).map(row));
+    ctx.src().file("rows/1.parquet", (11..27).map(row));
+    let src = ctx.src().glob("rows/*.parquet");
+    let source = ctx.connect(src.clone()).await;
+    let error = refused(
+        ctx.import(
+            source,
+            spec!("--partition tenant {flags}"),
+            opts!(ctx, "-b 1B -c 1 --readers 1"),
+        )
+        .await?
+        .drain()
+        .await,
+    );
+    let run = ctx.saved_run().await?;
+    let source = ctx.connect(run.source(Some(&src))?).await;
+
+    let outcome = ctx
+        .resume(run, source, "-b 1B -c 2 --readers 1 --continue-on-error")
+        .await?
+        .drain()
+        .await?;
+
+    assert!(error.contains("id is null"), "{error}");
+    assert_eq!(
+        outcome,
+        Outcome::new().success(written).failed(1).resumed_after(11)
+    );
+    assert_eq!(ctx.dest().partition("tenant_0").ids().await, tenant_0);
+    assert_eq!(ctx.dest().partition("tenant_1").ids().await, tenant_1);
+    assert!(ctx.runs().is_empty());
+    Ok(())
+}
+
+#[rstest_ctx(Ctx)]
+async fn resume_needs_its_collection(ctx: &Ctx) -> Result<(), Error> {
+    let row = |i: i64| doc!("id" => (i != 12).then_some(i), "text" => "t");
+    ctx.src().file("rows/0.parquet", (0..11).map(row));
+    ctx.src().file("rows/1.parquet", (11..14).map(row));
+    let src = ctx.src().glob("rows/*.parquet");
+    let source = ctx.connect(src.clone()).await;
+    ctx.import(source, spec!(), opts!(ctx, "-b 1B -c 1 --readers 1"))
+        .await?
+        .drain()
+        .await
+        .unwrap_err();
+    ctx.dest().delete().await;
+    let run = ctx.saved_run().await?;
+    let source = ctx.connect(run.source(Some(&src))?).await;
+
+    let outcome = ctx
+        .resume(run, source, "--continue-on-error")
+        .await?
+        .drain()
+        .await;
+
+    let error = refused(outcome);
+    assert!(
+        error.contains("does not exist, but the saved run is 11 rows in"),
+        "{error}"
+    );
+    assert_eq!(ctx.dest().schema().await, None);
+    Ok(())
+}
+
+#[rstest_ctx(Ctx)]
+async fn rejected_rows_listed_once_after_resume(ctx: &Ctx) -> Result<(), Error> {
+    let src = ctx.src().docs([
+        doc!("id" => "bad-one", "n" => "bad"),
+        doc!("id" => "bad-two", "n" => "bad"),
+        doc!("id" => "good", "n" => "42"),
+    ]);
+    let source = ctx.connect(src.clone()).await;
+    let mut events = ctx
+        .import(source, spec!("-f n=int"), opts!(ctx, "--continue-on-error"))
+        .await?;
+    while let Some(event) = events.try_next().await? {
+        if matches!(event, Event::Skipped { .. }) {
+            break;
+        }
+    }
+    assert_eq!(ctx.rejected().len(), 1);
+    drop(events);
+    let run = ctx.saved_run().await?;
+    assert_eq!(run.resumed_after(), None);
+    let source = ctx.connect(src).await;
+
+    let outcome = ctx
+        .resume(run, source, "--continue-on-error")
+        .await?
+        .drain()
+        .await?;
+
+    assert_eq!(outcome, Outcome::new().success(1).failed(2));
+    assert_eq!(
+        ctx.rejected()
+            .iter()
+            .map(|row| row["row"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [1, 2]
+    );
+    assert_eq!(
+        ctx.dest().docs().await,
+        [doc!("_id" => "good", "n" => 42_i64)]
+    );
+    Ok(())
 }

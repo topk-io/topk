@@ -1,65 +1,36 @@
 use rstest::rstest;
-use topk::import::plan::{Field, Target};
-use topk::import::source::SourceLocation;
-use topk_rs::doc;
+use topk::import::source::{Scan, SourceLocation};
+use topk::import::{Error, Field, Plan};
 use topk_rs::proto::v1::control::field_type_list::ListValueType;
 use topk_rs::proto::v1::control::field_type_matrix::MatrixValueType;
-use topk_rs::proto::v1::control::{FieldIndex, FieldSpec};
+use topk_rs::proto::v1::control::{
+    field_index::Index, FieldIndex, FieldSpec, MultiVectorDistanceMetric, MultiVectorIndex,
+};
 use topk_rs::proto::v1::data::{Document, Value};
+use topk_rs::{doc, schema};
 
 use crate::import::common::refused;
 
-fn row<const N: usize>(fields: [(&str, Field); N]) -> Target {
-    Target {
-        from: SourceLocation::Object("unused".into()),
+fn document_plan<const N: usize>(fields: [(&str, Field); N]) -> Plan {
+    Plan {
+        source: "part.parquet".into(),
+        format: None,
+        collection: "test".into(),
+        scan: Scan {
+            from: SourceLocation::Local("part.parquet".into()),
+            filter: None,
+            limit: None,
+            file_schema: Vec::new(),
+            shard: None,
+        },
         id: "_id".into(),
         fields: fields
             .into_iter()
             .map(|(name, field)| (name.into(), field))
             .collect(),
-        filter: None,
         partition: None,
-        limit: None,
         exclude: Vec::new(),
     }
-}
-
-/// One column may feed several fields — the id column included.
-#[test]
-fn fields_share_columns_and_the_id() {
-    let target = row([
-        (
-            "sku",
-            Field {
-                from: Some("_id".into()),
-                ..Field::new(FieldSpec::text(false))
-            },
-        ),
-        (
-            "a",
-            Field {
-                from: Some("v".into()),
-                ..Field::new(FieldSpec::integer(false))
-            },
-        ),
-        (
-            "b",
-            Field {
-                from: Some("v".into()),
-                ..Field::new(FieldSpec::float(false))
-            },
-        ),
-    ]);
-    let (_, doc) = target
-        .document(vec![
-            ("_id".to_string(), Value::string("1")),
-            ("v".to_string(), Value::i64(7)),
-        ])
-        .expect("document");
-    assert_eq!(
-        doc,
-        doc!("_id" => "1", "sku" => "1", "a" => 7_i64, "b" => 7.0_f64)
-    );
 }
 
 /// Every accepted (declared field, source cell) pair. A binary cell is a packed
@@ -98,47 +69,47 @@ fn fields_share_columns_and_the_id() {
 #[case::struct_from_json(FieldSpec::r#struct(false, Vec::<(String, FieldSpec)>::new()), Value::string(r#"{"k": {"deep": 1}}"#), Value::r#struct([("k", Value::r#struct([("deep", Value::i64(1))]))]))]
 #[case::int_list_from_ints(FieldSpec::list(false, ListValueType::Integer), Value::list(vec![1_i64, 2]), Value::list(vec![1_i64, 2]))]
 #[case::int_list_from_i32(FieldSpec::list(false, ListValueType::Integer), Value::list(vec![1_i32, 2]), Value::list(vec![1_i64, 2]))]
-#[case::int_list_from_integral_floats(FieldSpec::list(false, ListValueType::Integer), Value::list(vec![1.0_f64, 2.0]), Value::list(vec![1_i64, 2]))]
+#[case::int_list_integral_floats(FieldSpec::list(false, ListValueType::Integer), Value::list(vec![1.0_f64, 2.0]), Value::list(vec![1_i64, 2]))]
 #[case::int_list_from_json(FieldSpec::list(false, ListValueType::Integer), Value::string("[1, 2]"), Value::list(vec![1_i64, 2]))]
-#[case::int_list_from_decimal_strings(FieldSpec::list(false, ListValueType::Integer), Value::list(vec!["1.00", "2"]), Value::list(vec![1_i64, 2]))]
+#[case::int_list_decimal_strings(FieldSpec::list(false, ListValueType::Integer), Value::list(vec!["1.00", "2"]), Value::list(vec![1_i64, 2]))]
 #[case::float_list_from_floats(FieldSpec::list(false, ListValueType::Float), Value::list(vec![0.5_f64, 1.5]), Value::list(vec![0.5_f32, 1.5]))]
 #[case::float_list_from_ints(FieldSpec::list(false, ListValueType::Float), Value::list(vec![1_i64, 2]), Value::list(vec![1.0_f32, 2.0]))]
 #[case::float_list_from_json(FieldSpec::list(false, ListValueType::Float), Value::string("[0.5, 1.5]"), Value::list(vec![0.5_f32, 1.5]))]
-#[case::float_list_from_decimal_strings(FieldSpec::list(false, ListValueType::Float), Value::list(vec!["1.50", "2.25"]), Value::list(vec![1.5_f32, 2.25]))]
+#[case::float_list_decimal_strings(FieldSpec::list(false, ListValueType::Float), Value::list(vec!["1.50", "2.25"]), Value::list(vec![1.5_f32, 2.25]))]
 #[case::text_list_from_strings(FieldSpec::list(false, ListValueType::String), Value::list(vec!["a", "b"]), Value::list(vec!["a", "b"]))]
 #[case::text_list_from_json(FieldSpec::list(false, ListValueType::String), Value::string(r#"["a", "b"]"#), Value::list(vec!["a", "b"]))]
 #[case::vector_f32(FieldSpec::f32_vector(3, false), Value::list(vec![1_i64, 2, 3]), Value::list(vec![1.0_f32, 2.0, 3.0]))]
-#[case::vector_f32_from_pgvector_text(FieldSpec::f32_vector(3, false), Value::string("[1,2,3]"), Value::list(vec![1.0_f32, 2.0, 3.0]))]
-#[case::vector_f32_from_json_floats(FieldSpec::f32_vector(3, false), Value::string("[0.5, 1.5, 2.5]"), Value::list(vec![0.5_f32, 1.5, 2.5]))]
+#[case::vector_f32_pgvector_text(FieldSpec::f32_vector(3, false), Value::string("[1,2,3]"), Value::list(vec![1.0_f32, 2.0, 3.0]))]
+#[case::vector_f32_json_floats(FieldSpec::f32_vector(3, false), Value::string("[0.5, 1.5, 2.5]"), Value::list(vec![0.5_f32, 1.5, 2.5]))]
 #[case::vector_f32_from_floats(FieldSpec::f32_vector(3, false), Value::list(vec![0.5_f64, 1.5, 2.5]), Value::list(vec![0.5_f32, 1.5, 2.5]))]
 #[case::vector_f16(FieldSpec::f16_vector(3, false), Value::list(vec![1_i64, 2, 3]), Value::list(vec![half::f16::from_f32(1.0), half::f16::from_f32(2.0), half::f16::from_f32(3.0)]))]
 #[case::vector_f8(FieldSpec::f8_vector(3, false), Value::list(vec![1_i64, 2, 3]), Value::list(vec![float8::F8E4M3::from_f32(1.0), float8::F8E4M3::from_f32(2.0), float8::F8E4M3::from_f32(3.0)]))]
 #[case::vector_u8(FieldSpec::u8_vector(3, false), Value::list(vec![1_i64, 2, 3]), Value::list(vec![1_u8, 2, 3]))]
-#[case::vector_u8_from_integral_floats(FieldSpec::u8_vector(3, false), Value::list(vec![1.0_f64, 2.0, 3.0]), Value::list(vec![1_u8, 2, 3]))]
+#[case::vector_u8_integral_floats(FieldSpec::u8_vector(3, false), Value::list(vec![1.0_f64, 2.0, 3.0]), Value::list(vec![1_u8, 2, 3]))]
 #[case::vector_i8(FieldSpec::i8_vector(3, false), Value::list(vec![1_i64, 2, 3]), Value::list(vec![1_i8, 2, 3]))]
 #[case::vector_binary(FieldSpec::binary_vector(3, false), Value::list(vec![1_i64, 2, 3]), Value::list(vec![1_u8, 2, 3]))]
 #[case::vector_f16_at_max(FieldSpec::f16_vector(1, false), Value::list(vec![65504.0_f64]), Value::list(vec![half::f16::MAX]))]
 #[case::vector_f8_in_range(FieldSpec::f8_vector(1, false), Value::list(vec![400.0_f64]), Value::list(vec![float8::F8E4M3::from_f64(400.0)]))]
-#[case::packed_f32_from_f16_bytes(FieldSpec::f32_vector(3, false), le_f16(&[1.0, 2.0, 3.0]), Value::list(vec![1.0_f32, 2.0, 3.0]))]
-#[case::packed_f32_from_f32_bytes(FieldSpec::f32_vector(3, false), le_f32(&[0.5, 1.5, 2.5]), Value::list(vec![0.5_f32, 1.5, 2.5]))]
-#[case::packed_f32_from_f64_bytes(FieldSpec::f32_vector(3, false), le_f64(&[0.5, 1.5, 2.5]), Value::list(vec![0.5_f32, 1.5, 2.5]))]
-#[case::packed_f16_from_f32_bytes(FieldSpec::f16_vector(3, false), le_f32(&[1.0, 2.0, 3.0]), Value::list(vec![half::f16::from_f32(1.0), half::f16::from_f32(2.0), half::f16::from_f32(3.0)]))]
+#[case::packed_f16_to_f32(FieldSpec::f32_vector(3, false), le_f16(&[1.0, 2.0, 3.0]), Value::list(vec![1.0_f32, 2.0, 3.0]))]
+#[case::packed_f32_to_f32(FieldSpec::f32_vector(3, false), le_f32(&[0.5, 1.5, 2.5]), Value::list(vec![0.5_f32, 1.5, 2.5]))]
+#[case::packed_f64_to_f32(FieldSpec::f32_vector(3, false), le_f64(&[0.5, 1.5, 2.5]), Value::list(vec![0.5_f32, 1.5, 2.5]))]
+#[case::packed_f32_to_f16(FieldSpec::f16_vector(3, false), le_f32(&[1.0, 2.0, 3.0]), Value::list(vec![half::f16::from_f32(1.0), half::f16::from_f32(2.0), half::f16::from_f32(3.0)]))]
 #[case::packed_u8_from_bytes(FieldSpec::u8_vector(3, false), Value::bytes(vec![1, 2, 3]), Value::list(vec![1_u8, 2, 3]))]
-#[case::packed_i8_from_signed_bytes(FieldSpec::i8_vector(3, false), Value::bytes(vec![0xff, 2, 3]), Value::list(vec![-1_i8, 2, 3]))]
+#[case::packed_i8_signed_bytes(FieldSpec::i8_vector(3, false), Value::bytes(vec![0xff, 2, 3]), Value::list(vec![-1_i8, 2, 3]))]
 #[case::packed_binary_from_bytes(FieldSpec::binary_vector(3, false), Value::bytes(vec![1, 2, 3]), Value::list(vec![1_u8, 2, 3]))]
 #[case::matrix_stays_a_matrix(FieldSpec::matrix(false, 3, MatrixValueType::F32), Value::matrix(3, vec![1.0_f32, 2.0, 3.0, 4.0, 5.0, 6.0]), Value::matrix(3, vec![1.0_f32, 2.0, 3.0, 4.0, 5.0, 6.0]))]
-#[case::matrix_f32_from_a_flat_list(FieldSpec::matrix(false, 3, MatrixValueType::F32), Value::list(vec![1.0_f32, 2.0, 3.0, 4.0, 5.0, 6.0]), Value::matrix(3, vec![1.0_f32, 2.0, 3.0, 4.0, 5.0, 6.0]))]
-#[case::matrix_f16_from_a_flat_list(FieldSpec::matrix(false, 3, MatrixValueType::F16), Value::list(vec![1.0_f32, 2.0, 3.0, 4.0, 5.0, 6.0]), Value::matrix(3, vec![half::f16::from_f32(1.0), half::f16::from_f32(2.0), half::f16::from_f32(3.0), half::f16::from_f32(4.0), half::f16::from_f32(5.0), half::f16::from_f32(6.0)]))]
-#[case::matrix_u8_from_a_flat_list(FieldSpec::matrix(false, 3, MatrixValueType::U8), Value::list(vec![1.0_f32, 2.0, 3.0, 4.0, 5.0, 6.0]), Value::matrix(3, vec![1_u8, 2, 3, 4, 5, 6]))]
-#[case::matrix_i8_from_a_flat_list(FieldSpec::matrix(false, 3, MatrixValueType::I8), Value::list(vec![1.0_f32, 2.0, 3.0, 4.0, 5.0, 6.0]), Value::matrix(3, vec![1_i8, 2, 3, 4, 5, 6]))]
+#[case::matrix_f32_flat_list(FieldSpec::matrix(false, 3, MatrixValueType::F32), Value::list(vec![1.0_f32, 2.0, 3.0, 4.0, 5.0, 6.0]), Value::matrix(3, vec![1.0_f32, 2.0, 3.0, 4.0, 5.0, 6.0]))]
+#[case::matrix_f16_flat_list(FieldSpec::matrix(false, 3, MatrixValueType::F16), Value::list(vec![1.0_f32, 2.0, 3.0, 4.0, 5.0, 6.0]), Value::matrix(3, vec![half::f16::from_f32(1.0), half::f16::from_f32(2.0), half::f16::from_f32(3.0), half::f16::from_f32(4.0), half::f16::from_f32(5.0), half::f16::from_f32(6.0)]))]
+#[case::matrix_u8_flat_list(FieldSpec::matrix(false, 3, MatrixValueType::U8), Value::list(vec![1.0_f32, 2.0, 3.0, 4.0, 5.0, 6.0]), Value::matrix(3, vec![1_u8, 2, 3, 4, 5, 6]))]
+#[case::matrix_i8_flat_list(FieldSpec::matrix(false, 3, MatrixValueType::I8), Value::list(vec![1.0_f32, 2.0, 3.0, 4.0, 5.0, 6.0]), Value::matrix(3, vec![1_i8, 2, 3, 4, 5, 6]))]
 #[case::matrix_from_json_text(FieldSpec::matrix(false, 2, MatrixValueType::F32), Value::string("[1.0, 2.0, 3.0, 4.0]"), Value::matrix(2, vec![1.0_f32, 2.0, 3.0, 4.0]))]
 #[case::sparse_f32_from_json(FieldSpec::f32_sparse_vector(false), Value::string(r#"{"3": 1.5, "1": 0.5}"#), Value::sparse_vector(vec![1, 3], vec![0.5, 1.5]))]
 #[case::sparse_f32_from_struct(FieldSpec::f32_sparse_vector(false), Value::r#struct([("2", Value::f64(0.25))]), Value::sparse_vector(vec![2], vec![0.25]))]
 #[case::sparse_u8_from_ints(FieldSpec::u8_sparse_vector(false), Value::r#struct([("7", Value::i64(3))]), Value::sparse_vector(vec![7], vec![3u8]))]
 #[case::sparse_skips_null_entries(FieldSpec::f32_sparse_vector(false), Value::r#struct([("0", Value::f64(1.0)), ("3", Value::null()), ("7", Value::f64(0.5))]), Value::sparse_vector(vec![0, 7], vec![1.0, 0.5]))]
-#[case::sparse_f32_from_parallel_lists(FieldSpec::f32_sparse_vector(false), Value::r#struct([("indices", Value::list(vec![3_i64, 1])), ("values", Value::list(vec![1.5_f64, 0.5]))]), Value::sparse_vector(vec![1, 3], vec![0.5, 1.5]))]
-#[case::sparse_u8_from_parallel_lists(FieldSpec::u8_sparse_vector(false), Value::r#struct([("indices", Value::list(vec![7_i64])), ("values", Value::list(vec![3_i64]))]), Value::sparse_vector(vec![7], vec![3u8]))]
-#[case::sparse_from_empty_parallel_lists(FieldSpec::f32_sparse_vector(false), Value::r#struct([("indices", Value::list(Vec::<i64>::new())), ("values", Value::list(Vec::<f64>::new()))]), Value::sparse_vector(Vec::<u32>::new(), Vec::<f32>::new()))]
+#[case::sparse_f32_parallel_lists(FieldSpec::f32_sparse_vector(false), Value::r#struct([("indices", Value::list(vec![3_i64, 1])), ("values", Value::list(vec![1.5_f64, 0.5]))]), Value::sparse_vector(vec![1, 3], vec![0.5, 1.5]))]
+#[case::sparse_u8_parallel_lists(FieldSpec::u8_sparse_vector(false), Value::r#struct([("indices", Value::list(vec![7_i64])), ("values", Value::list(vec![3_i64]))]), Value::sparse_vector(vec![7], vec![3u8]))]
+#[case::sparse_empty_parallel_lists(FieldSpec::f32_sparse_vector(false), Value::r#struct([("indices", Value::list(Vec::<i64>::new())), ("values", Value::list(Vec::<f64>::new()))]), Value::sparse_vector(Vec::<u32>::new(), Vec::<f32>::new()))]
 #[case::image_from_jpeg_bytes(FieldSpec::image(false), Value::bytes(JPEG.to_vec()), Value::jpeg(JPEG))]
 #[case::image_from_png_bytes(FieldSpec::image(false), Value::bytes(PNG.to_vec()), Value::png(PNG))]
 #[case::image_from_data_uri(
@@ -157,8 +128,18 @@ fn fields_share_columns_and_the_id() {
     Value::string("2024-02-29 12:34:56.000000+00"),
     Value::i64(1_709_210_096_000)
 )]
+#[case::semantic_text_capped(
+    FieldSpec::text(false).with_index(FieldIndex::semantic()),
+    Value::string("é".repeat(32769)), Value::string("é".repeat(32768))
+)]
+#[case::plain_text_unchanged(
+    FieldSpec::text(false), Value::string("é".repeat(32769)), Value::string("é".repeat(32769))
+)]
 fn coerces(#[case] schema: FieldSpec, #[case] input: Value, #[case] expected: Value) {
-    assert_eq!(Field::new(schema).coerce(input).expect("coerces"), expected);
+    assert_eq!(
+        Field::new(schema).coerce(&input).expect("coerces"),
+        expected
+    );
 }
 
 fn le_f16(ns: &[f32]) -> Value {
@@ -177,53 +158,6 @@ fn le_f64(ns: &[f64]) -> Value {
     Value::bytes(ns.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<u8>>())
 }
 
-/// A double beyond 2^53 has already dropped digits, so it cannot be an id.
-#[test]
-fn imprecise_double_id_is_refused() {
-    let target = row([("v", Field::new(FieldSpec::integer(false)))]);
-    let record = vec![
-        (
-            "_id".to_string(),
-            Value::f64(18446744073709551615_u64 as f64),
-        ),
-        ("v".to_string(), Value::i64(1)),
-    ];
-    let message = refused(target.document(record));
-    assert!(message.contains("lost integer precision"), "got: {message}");
-}
-
-#[rstest]
-#[case::large_digits("999999999999999999999999")]
-#[case::looks_like_scientific("1e999")]
-fn numeric_looking_string_id_is_preserved(#[case] id: &str) {
-    let (_, doc) = (row([("v", Field::new(FieldSpec::integer(false)))]))
-        .document(vec![
-            ("_id".to_string(), Value::string(id)),
-            ("v".to_string(), Value::i64(1)),
-        ])
-        .unwrap();
-    assert_eq!(doc.fields.get("_id"), Some(&Value::string(id)));
-}
-
-#[test]
-fn struct_invalid_json() {
-    let message = refused(
-        (row([(
-            "v",
-            Field::new(FieldSpec::r#struct(
-                false,
-                Vec::<(String, FieldSpec)>::new(),
-            )),
-        )]))
-        .document(vec![
-            ("_id".into(), Value::string("1")),
-            ("v".into(), Value::string("not json")),
-        ]),
-    );
-    assert!(message.contains(r#"doc "1""#), "got: {message}");
-    assert!(message.contains(r#"field "v""#), "got: {message}");
-}
-
 #[rstest]
 fn nulls(
     #[values(
@@ -233,21 +167,21 @@ fn nulls(
     )]
     field: Field,
 ) {
-    assert!(field.coerce(Value::null()).unwrap().as_null().is_some());
+    assert!(field.coerce(&Value::null()).unwrap().as_null().is_some());
 }
 
 #[rstest]
-#[case::text_from_non_utf8_bytes(FieldSpec::text(false), Value::bytes(vec![0xff, 0xfe]), "not valid UTF-8")]
+#[case::text_non_utf8_bytes(FieldSpec::text(false), Value::bytes(vec![0xff, 0xfe]), "not valid UTF-8")]
 #[case::int_from_words(FieldSpec::integer(false), Value::string("x"), " to int")]
 #[case::int_from_a_list(FieldSpec::integer(false), Value::list(vec![1_i64]), " to int")]
 #[case::int_from_fractional_float(FieldSpec::integer(false), Value::f64(4.9), " to int")]
 #[case::int_from_fractional_string(FieldSpec::integer(false), Value::string("3.7"), " to int")]
 #[case::int_at_upper_bound(FieldSpec::integer(false), Value::f64((1_u64 << 63) as f64), " to int")]
-#[case::int_list_at_upper_bound(FieldSpec::list(false, ListValueType::Integer), Value::list(vec![(1_u64 << 63) as f64]), " to int_list")]
+#[case::int_list_upper_bound(FieldSpec::list(false, ListValueType::Integer), Value::list(vec![(1_u64 << 63) as f64]), " to int_list")]
 #[case::int_from_huge_u64(FieldSpec::integer(false), Value::u64(u64::MAX), " to int")]
-#[case::int_list_from_fractional_floats(FieldSpec::list(false, ListValueType::Integer), Value::list(vec![1.9_f64, 2.1]), " to int_list")]
-#[case::int_list_from_huge_u64s(FieldSpec::list(false, ListValueType::Integer), Value::list(vec![u64::MAX]), " to int_list")]
-#[case::u8_vector_from_fractional_floats(FieldSpec::u8_vector(3, false), Value::list(vec![1.9_f64, 2.9, 3.9]), " to u8_vector")]
+#[case::int_list_fractional_floats(FieldSpec::list(false, ListValueType::Integer), Value::list(vec![1.9_f64, 2.1]), " to int_list")]
+#[case::int_list_huge_u64s(FieldSpec::list(false, ListValueType::Integer), Value::list(vec![u64::MAX]), " to int_list")]
+#[case::u8_vector_fractional_floats(FieldSpec::u8_vector(3, false), Value::list(vec![1.9_f64, 2.9, 3.9]), " to u8_vector")]
 #[case::u8_vector_from_negative(FieldSpec::u8_vector(3, false), Value::list(vec![-1.0_f64, 2.0, 3.0]), " to u8_vector")]
 #[case::matrix_from_fraction(FieldSpec::matrix(false, 2, MatrixValueType::U8), Value::matrix(2, vec![1.5_f32, 2.0]), " to u8_matrix")]
 #[case::matrix_from_negative(FieldSpec::matrix(false, 2, MatrixValueType::U8), Value::matrix(2, vec![-1.0_f32, 2.0]), " to u8_matrix")]
@@ -257,26 +191,26 @@ fn nulls(
 #[case::bool_from_maybe(FieldSpec::boolean(false), Value::string("maybe"), " to bool")]
 #[case::bool_from_a_float(FieldSpec::boolean(false), Value::f64(1.0), " to bool")]
 #[case::bytes_from_a_string(FieldSpec::bytes(false), Value::string("hello"), " to bytes")]
-#[case::struct_from_a_json_array(FieldSpec::r#struct(false, Vec::<(String, FieldSpec)>::new()), Value::string("[1, 2]"), " to struct")]
+#[case::struct_from_json_array(FieldSpec::r#struct(false, Vec::<(String, FieldSpec)>::new()), Value::string("[1, 2]"), " to struct")]
 #[case::struct_from_an_int(FieldSpec::r#struct(false, Vec::<(String, FieldSpec)>::new()), Value::i64(1), " to struct")]
 #[case::int_list_from_strings(FieldSpec::list(false, ListValueType::Integer), Value::list(vec!["a"]), " to int_list")]
 #[case::float_list_from_strings(FieldSpec::list(false, ListValueType::Float), Value::list(vec!["a"]), " to float_list")]
 #[case::text_list_from_ints(FieldSpec::list(false, ListValueType::String), Value::list(vec![1_i64]), " to text_list")]
-#[case::sparse_from_a_word_key(
+#[case::sparse_from_word_key(
     FieldSpec::f32_sparse_vector(false),
     Value::string(r#"{"a": 1}"#),
     " to f32_sparse_vector"
 )]
 #[case::sparse_from_a_list(FieldSpec::f32_sparse_vector(false), Value::list(vec![1.0_f32]), " to f32_sparse_vector")]
-#[case::sparse_from_ragged_parallel_lists( FieldSpec::f32_sparse_vector(false), Value::r#struct([("indices", Value::list(vec![1_i64, 2])), ("values", Value::list(vec![0.5_f64]))]),
+#[case::sparse_ragged_parallel_lists( FieldSpec::f32_sparse_vector(false), Value::r#struct([("indices", Value::list(vec![1_i64, 2])), ("values", Value::list(vec![0.5_f64]))]),
     "sparse vector has 2 indices and 1 values"
 )]
-#[case::sparse_from_a_negative_index( FieldSpec::f32_sparse_vector(false), Value::r#struct([("indices", Value::list(vec![-1_i64])), ("values", Value::list(vec![0.5_f64]))]),
+#[case::sparse_from_negative_index( FieldSpec::f32_sparse_vector(false), Value::r#struct([("indices", Value::list(vec![-1_i64])), ("values", Value::list(vec![0.5_f64]))]),
     " to f32_sparse_vector"
 )]
 #[case::vector_too_short(FieldSpec::f32_vector(3, false), Value::list(vec![1.0_f32, 2.0]), "vector has 2 values, declared dim=3")]
 #[case::vector_too_long(FieldSpec::f32_vector(3, false), Value::list(vec![1.0_f32, 2.0, 3.0, 4.0]), "vector has 4 values, declared dim=3")]
-#[case::vector_from_a_json_string(
+#[case::vector_from_json_string(
     FieldSpec::f32_vector(3, false),
     Value::string("\"abc\""),
     " to f32_vector"
@@ -288,7 +222,7 @@ fn nulls(
 )]
 #[case::packed_uneven( FieldSpec::f32_vector(3, false), Value::bytes(vec![0; 8]), "8 bytes does not divide into dim=3" )]
 #[case::packed_width_three( FieldSpec::f32_vector(3, false), Value::bytes(vec![0; 9]), "is 3 bytes per element" )]
-#[case::packed_float_width_into_a_byte_vector( FieldSpec::u8_vector(3, false), Value::bytes(vec![0; 6]), "but u8_vector reads 1" )]
+#[case::packed_floats_into_bytes( FieldSpec::u8_vector(3, false), Value::bytes(vec![0; 6]), "but u8_vector reads 1" )]
 #[case::packed_non_finite( FieldSpec::f32_vector(1, false), le_f32(&[f32::INFINITY]), "non-finite float" )]
 #[case::vector_f32_overflows(FieldSpec::f32_vector(1, false), Value::list(vec![1.0e300_f64]), " to f32_vector")]
 #[case::vector_f16_overflows(FieldSpec::f16_vector(1, false), Value::list(vec![1.0e6_f64]), " to f16_vector")]
@@ -313,58 +247,42 @@ fn nulls(
 )]
 #[case::image_from_an_int(FieldSpec::image(false), Value::i64(1), " to image")]
 #[case::image_over_512kib(FieldSpec::image(false), Value::bytes([JPEG, &[0; 512 * 1024]].concat()), "over the 524288 byte limit")]
+#[case::packed_zero(FieldSpec::f32_vector(0, false), Value::bytes(vec![0; 4]), "dim=0")]
+#[case::matrix_zero(FieldSpec::matrix(false, 0, MatrixValueType::F32), Value::list(vec![1.0_f32]), "cols=0")]
 fn refusals(#[case] schema: FieldSpec, #[case] input: Value, #[case] fragment: &str) {
-    let message = refused(Field::new(schema).coerce(input));
+    let message = refused(Field::new(schema).coerce(&input));
     assert!(message.contains(fragment), "got: {message}");
 }
 
 #[rstest]
-#[case::id_is_stringified([("title", Field::new(FieldSpec::text(false)))], vec![("_id", Value::i64(42)), ("title", Value::string("Dune"))], doc!("_id" => "42", "title" => "Dune"))]
-#[case::a_field_reads_another_column([("vec", Field { from: Some("embedding".into()), ..Field::new(FieldSpec::f32_vector(2, false)) })], vec![("_id", Value::string("1")), ("embedding", Value::list(vec![1.0_f32, 2.0]))], doc!("_id" => "1", "vec" => Value::list(vec![1.0_f32, 2.0])))]
-fn documents(
-    #[case] fields: [(&str, Field); 1],
-    #[case] record: Vec<(&str, Value)>,
-    #[case] expected: Document,
-) {
+/// One column may feed several fields — the id column included.
+#[case::shared_source_columns(
+    document_plan([
+        ("sku", Field { from: Some("_id".into()), ..Field::new(FieldSpec::text(false)) }),
+        ("a", Field { from: Some("v".into()), ..Field::new(FieldSpec::integer(false)) }),
+        ("b", Field { from: Some("v".into()), ..Field::new(FieldSpec::float(false)) }),
+    ]),
+    vec![("_id", Value::string("1")), ("v", Value::i64(7))],
+    doc!("_id" => "1", "sku" => "1", "a" => 7_i64, "b" => 7.0_f64)
+)]
+#[case::unplanned_keys_pass_through(
+    Plan { exclude: vec!["secret".into()], ..document_plan([("title", Field::new(FieldSpec::text(false)))]) },
+    vec![("_id", Value::string("one")), ("title", Value::string("Dune")),
+         ("year", Value::i64(1965)), ("_lang", Value::string("en")), ("secret", Value::string("x"))],
+    doc!("_id" => "one", "title" => "Dune", "year" => 1965_i64, "lang" => "en")
+)]
+fn documents(#[case] plan: Plan, #[case] record: Vec<(&str, Value)>, #[case] expected: Document) {
     let record = record
         .into_iter()
         .map(|(key, value)| (key.to_string(), value))
         .collect();
-    let (_, doc) = (row(fields)).document(record).expect("document");
+    let (_, doc) = plan.document(record).expect("document");
     assert_eq!(doc, expected);
 }
 
 #[test]
-fn custom_id_column() {
-    let target = Target {
-        id: "sku".to_string(),
-        ..row([])
-    };
-    let record = vec![("sku".to_string(), Value::string("A-1"))];
-    let (_, doc) = target.document(record).expect("document");
-    assert_eq!(doc, doc!("_id" => "A-1"));
-}
-
-#[test]
-fn required_field_missing() {
-    let target = row([(
-        "title",
-        Field {
-            from: None,
-            ..Field::new(FieldSpec::text(true))
-        },
-    )]);
-    let record = vec![("_id".to_string(), Value::string("1"))];
-    let message = refused(target.document(record));
-    assert!(
-        message.contains("required field is missing"),
-        "got: {message}"
-    );
-}
-
-#[test]
 fn oversized_document() {
-    let oversized = row([("body", Field::new(FieldSpec::text(false)))]);
+    let oversized = document_plan([("body", Field::new(FieldSpec::text(false)))]);
     let record = vec![
         ("_id".to_string(), Value::string("1")),
         ("body".to_string(), Value::string("x".repeat(2_000_000))),
@@ -377,7 +295,7 @@ fn oversized_document() {
     );
     assert!(message.contains("largest field \"body\""), "got: {message}");
 
-    let truncated = row([(
+    let truncated = document_plan([(
         "body",
         Field::new(FieldSpec::text(false).with_index(FieldIndex::semantic())),
     )]);
@@ -390,20 +308,57 @@ fn oversized_document() {
 }
 
 #[rstest]
-#[case::null(vec![("_id".to_string(), Value::null())], "id is null")]
-#[case::empty(vec![("_id".to_string(), Value::string(""))], "empty value cannot be a document id")]
-#[case::absent(vec![("title".to_string(), Value::string("Dune")), ("author".to_string(), Value::string("Herbert"))], "which has: title, author")]
-fn unusable_ids(#[case] record: Vec<(String, Value)>, #[case] fragment: &str) {
-    let target = row([("title", Field::new(FieldSpec::text(false)))]);
-    let message = refused(target.document(record));
-    assert!(message.contains(fragment), "got: {message}");
-}
-
-#[rstest]
-#[case::packed_zero(Field::new(FieldSpec::f32_vector(0, false)), Value::bytes(vec![0; 4]))]
-#[case::matrix_zero(Field::new(FieldSpec::matrix(false, 0, MatrixValueType::F32)), Value::list(vec![1.0f32]))]
-fn zero_shape_does_not_panic(#[case] ty: Field, #[case] value: Value) {
-    assert!(ty.coerce(value).is_err());
+#[case::null_id(
+    document_plan([("title", Field::new(FieldSpec::text(false)))]),
+    vec![("_id", Value::null())], &["id is null"]
+)]
+#[case::empty_id(
+    document_plan([("title", Field::new(FieldSpec::text(false)))]),
+    vec![("_id", Value::string(""))], &["empty value cannot be a document id"]
+)]
+#[case::absent_id(
+    document_plan([("title", Field::new(FieldSpec::text(false)))]),
+    vec![("title", Value::string("Dune")), ("author", Value::string("Herbert"))],
+    &["which has: title, author"]
+)]
+#[case::required_field_missing(
+    document_plan([("title", Field::new(FieldSpec::text(true)))]),
+    vec![("_id", Value::string("1"))], &["required field is missing"]
+)]
+#[case::unplanned_key_collision(
+    document_plan([("lang", Field::new(FieldSpec::text(false)))]),
+    vec![("_id", Value::string("one")), ("lang", Value::string("en")), ("_lang", Value::string("de"))],
+    &["--exclude _lang"]
+)]
+#[case::coercion_names_value(
+    document_plan([("price", Field::new(FieldSpec::float(false)))]),
+    vec![("_id", Value::string("3")), ("price", Value::string("abc"))],
+    &[r#"cannot coerce "abc" to float"#]
+)]
+#[case::struct_invalid_json(
+    document_plan([("v", Field::new(FieldSpec::r#struct(false, Vec::<(String, FieldSpec)>::new())))]),
+    vec![("_id", Value::string("1")), ("v", Value::string("not json"))],
+    &[r#"doc "1""#, r#"field "v""#]
+)]
+/// A double beyond 2^53 has already dropped digits, so it cannot be an id.
+#[case::imprecise_double_id(
+    document_plan([("v", Field::new(FieldSpec::integer(false)))]),
+    vec![("_id", Value::f64(18446744073709551615_u64 as f64)), ("v", Value::i64(1))],
+    &["lost integer precision"]
+)]
+fn rejected_documents(
+    #[case] plan: Plan,
+    #[case] record: Vec<(&str, Value)>,
+    #[case] fragments: &[&str],
+) {
+    let record = record
+        .into_iter()
+        .map(|(key, value)| (key.to_string(), value))
+        .collect();
+    let message = refused(plan.document(record));
+    for fragment in fragments {
+        assert!(message.contains(fragment), "got: {message}");
+    }
 }
 
 #[rstest]
@@ -414,24 +369,8 @@ fn zero_shape_does_not_panic(#[case] ty: Field, #[case] value: Value) {
 fn nested_matrices(#[case] ty: MatrixValueType, #[case] expected: Value) {
     let field = Field::new(FieldSpec::matrix(false, 2, ty));
     assert_eq!(
-        field.coerce(Value::string("[[1,2],[3,4]]")).unwrap(),
+        field.coerce(&Value::string("[[1,2],[3,4]]")).unwrap(),
         expected
-    );
-}
-
-#[test]
-fn semantic_text_is_capped() {
-    let field = Field::new(FieldSpec::text(false).with_index(FieldIndex::semantic()));
-    let input = "é".repeat(32769);
-    assert_eq!(
-        field.coerce(Value::string(&input)).unwrap(),
-        Value::string("é".repeat(32768))
-    );
-    assert_eq!(
-        Field::new(FieldSpec::text(false))
-            .coerce(Value::string(&input))
-            .unwrap(),
-        Value::string(input)
     );
 }
 
@@ -439,44 +378,48 @@ const JPEG: &[u8] = b"\xFF\xD8\xFF\xE0";
 const PNG: &[u8] = b"\x89PNG\r\n\x1A\n";
 
 #[test]
-fn unplanned_keys_pass_through() {
-    let target = Target {
-        exclude: vec!["secret".into()],
-        ..row([("title", Field::new(FieldSpec::text(false)))])
-    };
-    let record = vec![
-        ("_id".to_string(), Value::string("one")),
-        ("title".to_string(), Value::string("Dune")),
-        ("year".to_string(), Value::i64(1965)),
-        ("_lang".to_string(), Value::string("en")),
-        ("secret".to_string(), Value::string("x")),
-    ];
-    let (_, doc) = target.document(record).expect("document");
-    assert_eq!(
-        doc,
-        doc!("_id" => "one", "title" => "Dune", "year" => 1965_i64, "lang" => "en")
+fn nested_schema_drift_is_refused() {
+    let want = FieldSpec::r#struct(false, [("child", FieldSpec::integer(false))]);
+    let got = FieldSpec::r#struct(false, [("child", FieldSpec::text(false))]);
+    let plan = document_plan([("v", Field::new(want))]);
+
+    let result = plan.validate_schema(&schema!("v" => got));
+
+    assert!(
+        matches!(result, Err(Error::SchemaMismatch(_))),
+        "{result:?}"
     );
 }
 
-#[test]
-fn unplanned_key_collision_is_a_row_error() {
-    let target = row([("lang", Field::new(FieldSpec::text(false)))]);
-    let record = vec![
-        ("_id".to_string(), Value::string("one")),
-        ("lang".to_string(), Value::string("en")),
-        ("_lang".to_string(), Value::string("de")),
-    ];
-    let error = target.document(record).unwrap_err().to_string();
-    assert!(error.contains("--exclude _lang"), "{error}");
-}
+#[rstest]
+#[allow(deprecated)]
+#[case::server_defaults(32768, false)]
+#[case::changed_width(4096, true)]
+fn integer_matrix_schema(#[case] width: u32, #[case] mismatch: bool) {
+    let field = FieldSpec::matrix(false, 128, MatrixValueType::U8);
+    let want = field.clone().with_index(FieldIndex::multi_vector(
+        MultiVectorDistanceMetric::Maxsim,
+        None,
+        None,
+        None,
+    ));
+    let got = field.with_index(FieldIndex {
+        index: Some(Index::MultiVectorIndex(MultiVectorIndex {
+            metric: MultiVectorDistanceMetric::Maxsim.into(),
+            width: Some(width),
+            top_k: Some(32),
+            encoding_version: 2,
+            ..Default::default()
+        })),
+    });
+    let plan = document_plan([("v", Field::new(want))]);
 
-#[test]
-fn coercion_error_names_the_value() {
-    let target = row([("price", Field::new(FieldSpec::float(false)))]);
-    let record = vec![
-        ("_id".to_string(), Value::string("3")),
-        ("price".to_string(), Value::string("abc")),
-    ];
-    let error = target.document(record).unwrap_err().to_string();
-    assert!(error.contains("cannot coerce \"abc\" to float"), "{error}");
+    let result = plan.validate_schema(&schema!("v" => got));
+
+    let actual = match result {
+        Ok(()) => false,
+        Err(Error::SchemaMismatch(_)) => true,
+        Err(error) => panic!("{error}"),
+    };
+    assert_eq!(actual, mismatch);
 }

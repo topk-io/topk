@@ -3,43 +3,48 @@ mod files;
 mod mongo;
 mod postgres;
 mod sql;
-mod topk;
 
 use std::collections::BTreeMap;
+
+use ::topk::import::Error;
 use test_macros::rstest_ctx;
+use topk_rs::doc;
+use topk_rs::proto::v1::control::{FieldIndex, FieldSpec, KeywordIndexType};
+use topk_rs::proto::v1::data::Value;
 
-use serde_json::json;
-use topk_rs::proto::v1::control::FieldSpec;
+use crate::import::common::seed::{object, Backend};
+use crate::import::common::{books, Ctx};
 
-use crate::import::common::seed::Backend;
-use crate::import::common::{books, json_documents, source, target, Scratch};
+#[rstest_ctx(Ctx)]
+#[case::sqlite(Backend::Sqlite, FieldSpec::text(false), FieldSpec::integer(false))]
+#[case::postgres(Backend::Postgres, FieldSpec::text(false), FieldSpec::boolean(false))]
+#[case::mysql(Backend::Mysql, FieldSpec::text(false), FieldSpec::boolean(false))]
+#[case::mongo(Backend::Mongo, FieldSpec::text(false), FieldSpec::boolean(false))]
+#[case::elasticsearch(
+    Backend::Elasticsearch,
+    FieldSpec::text(false).with_index(FieldIndex::keyword(KeywordIndexType::Text)),
+    FieldSpec::boolean(false)
+)]
+#[case::parquet(Backend::Parquet, FieldSpec::text(false), FieldSpec::boolean(false))]
+#[case::s3(Backend::S3, FieldSpec::text(false), FieldSpec::boolean(false))]
+async fn catalog_types(
+    ctx: &Ctx,
+    #[case] backend: Backend,
+    #[case] text: FieldSpec,
+    #[case] in_print: FieldSpec,
+) -> Result<(), Error> {
+    let src = ctx.src().seed(backend, books()).await;
+    let source = ctx.connect(src.clone()).await;
 
-#[rstest_ctx(Scratch)]
-#[case::sqlite(Backend::Sqlite, FieldSpec::integer(false))]
-#[case::postgres(Backend::Postgres, FieldSpec::boolean(false))]
-#[case::mysql(Backend::Mysql, FieldSpec::boolean(false))]
-#[case::mongo(Backend::Mongo, FieldSpec::boolean(false))]
-#[case::elasticsearch(Backend::Elasticsearch, FieldSpec::boolean(false))]
-#[case::parquet(Backend::Parquet, FieldSpec::boolean(false))]
-#[case::s3(Backend::S3, FieldSpec::boolean(false))]
-async fn catalog_types(ctx: &Scratch, #[case] backend: Backend, #[case] in_print: FieldSpec) {
-    let seeded = ctx.seed(backend, "books", books()).await;
-    let source = source(&seeded.url).await.unwrap();
-    let table = source.discover().await.unwrap();
-    assert_eq!(table.from.value(), seeded.from);
-    let types: BTreeMap<_, _> = table
-        .columns
-        .iter()
-        .map(|(name, field)| (name.as_str(), field.clone()))
-        .collect();
-    let mut text = FieldSpec::text(false);
-    if matches!(backend, Backend::Elasticsearch) {
-        text.index = Some(topk_rs::proto::v1::control::FieldIndex::keyword(
-            topk_rs::proto::v1::control::KeywordIndexType::Text,
-        ));
-    }
+    let table = source.discover(usize::MAX).await?;
+
+    assert_eq!(table.from.value(), object(&src));
     assert_eq!(
-        types,
+        table
+            .columns
+            .iter()
+            .map(|(name, field)| (name.as_str(), field.clone()))
+            .collect::<BTreeMap<_, _>>(),
         BTreeMap::from([
             ("_id", FieldSpec::text(false)),
             ("author", text.clone()),
@@ -49,49 +54,40 @@ async fn catalog_types(ctx: &Scratch, #[case] backend: Backend, #[case] in_print
             ("title", text),
         ])
     );
+    Ok(())
 }
 
-#[rstest_ctx(Scratch)]
-#[case::sqlite(Backend::Sqlite, FieldSpec::integer(false), json!(1))]
-#[case::postgres(Backend::Postgres, FieldSpec::boolean(false), json!(true))]
-#[case::mysql(Backend::Mysql, FieldSpec::boolean(false), json!(true))]
-#[case::mongo(Backend::Mongo, FieldSpec::boolean(false), json!(true))]
-#[case::elasticsearch(Backend::Elasticsearch, FieldSpec::boolean(false), json!(true))]
-#[case::parquet(Backend::Parquet, FieldSpec::boolean(false), json!(true))]
-#[case::s3(Backend::S3, FieldSpec::boolean(false), json!(true))]
-async fn filters_documents(
-    ctx: &Scratch,
+#[rstest_ctx(Ctx)]
+#[case::sqlite(Backend::Sqlite, Value::from(1_i64))]
+#[case::postgres(Backend::Postgres, Value::from(true))]
+#[case::mysql(Backend::Mysql, Value::from(true))]
+#[case::mongo(Backend::Mongo, Value::from(true))]
+#[case::elasticsearch(Backend::Elasticsearch, Value::from(true))]
+#[case::parquet(Backend::Parquet, Value::from(true))]
+#[case::s3(Backend::S3, Value::from(true))]
+async fn filter_selects_documents(
+    ctx: &Ctx,
     #[case] backend: Backend,
-    #[case] bool_type: FieldSpec,
-    #[case] in_print: serde_json::Value,
-) {
-    let seeded = ctx.seed(backend, "books", books()).await;
-    let text = FieldSpec::text(false);
-    let mut target = target(
-        &seeded.from,
-        "_id",
-        [
-            ("title", text.clone()),
-            ("author", text),
-            ("published_year", FieldSpec::integer(false)),
-            ("rating", FieldSpec::float(false)),
-            ("in_print", bool_type),
-        ],
-    );
-    target.filter = Some(backend.filter().into());
-    let source = source(&seeded.url).await.unwrap();
-    let docs = json_documents(&source, &target).await.unwrap();
+    #[case] in_print: Value,
+) -> Result<(), Error> {
+    let src = ctx.src().seed(backend, books()).await;
+    let spec = spec!("--filter {:?}", backend.filter());
+    let source = ctx.connect(src).await;
+    let plan = ctx.plan(&source, spec, None).await?;
+
+    let docs = ctx.src().read(&source, &plan).await?;
+
     assert_eq!(
         docs,
-        [(
-            None,
-            json!({"_id": "mockingbird", "title": "To Kill a Mockingbird", "author": "Lee",
-        "published_year": 1960, "rating": 4.3, "in_print": in_print})
-        )]
+        [
+            doc!("_id" => "mockingbird", "title" => "To Kill a Mockingbird", "author" => "Lee",
+            "published_year" => 1960_i64, "rating" => 4.3, "in_print" => in_print)
+        ]
     );
+    Ok(())
 }
 
-#[rstest_ctx(Scratch)]
+#[rstest_ctx(Ctx)]
 #[case::sqlite(Backend::Sqlite)]
 #[case::postgres(Backend::Postgres)]
 #[case::mysql(Backend::Mysql)]
@@ -99,32 +95,17 @@ async fn filters_documents(
 #[case::elasticsearch(Backend::Elasticsearch)]
 #[case::parquet(Backend::Parquet)]
 #[case::s3(Backend::S3)]
-async fn limits_documents(ctx: &Scratch, #[case] backend: Backend) {
-    let seeded = ctx.seed(backend, "books", books()).await;
-    let mut target = target(&seeded.from, "_id", [("title", FieldSpec::text(false))]);
-    target.limit = Some(2);
-    let source = source(&seeded.url).await.unwrap();
-    let docs = json_documents(&source, &target).await.unwrap();
+async fn limits_documents(ctx: &Ctx, #[case] backend: Backend) -> Result<(), Error> {
+    let src = ctx.src().seed(backend, books()).await;
+    let source = ctx.connect(src).await;
+    let plan = ctx
+        .plan(&source, spec!("--limit 2 -f in_print=bool"), None)
+        .await?;
+
+    let docs = ctx.src().read(&source, &plan).await?;
+
     assert_eq!(docs.len(), 2);
-    assert_ne!(docs[0].1["_id"], docs[1].1["_id"]);
-    let expected = [
-        json!({"_id": "mockingbird", "title": "To Kill a Mockingbird"}),
-        json!({"_id": "nineteen_eighty_four", "title": "1984"}),
-        json!({"_id": "pride", "title": "Pride and Prejudice"}),
-    ];
-    let expected = if matches!(
-        backend,
-        Backend::Mongo | Backend::Elasticsearch | Backend::Parquet | Backend::S3
-    ) {
-        books()
-            .iter()
-            .map(|doc| serde_json::Value::Object(crate::import::common::json(doc)))
-            .collect()
-    } else {
-        expected.to_vec()
-    };
-    for (partition, doc) in docs {
-        assert_eq!(partition, None);
-        assert!(expected.contains(&doc), "unexpected document: {doc}");
-    }
+    assert_ne!(docs[0], docs[1]);
+    assert!(docs.iter().all(|doc| books().contains(doc)), "{docs:?}");
+    Ok(())
 }

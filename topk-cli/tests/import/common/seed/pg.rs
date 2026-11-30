@@ -1,13 +1,13 @@
 use duckdb::Connection;
 use sqlx::{Executor, PgPool};
-use topk::import::source::Source;
+use topk::import::source::Uri;
 use topk::import::Error;
 use topk_rs::proto::v1::data::Document;
 
 use super::sql;
 
-pub async fn source(table: &str) -> Result<Source, Error> {
-    crate::import::common::source(&format!("{}#{table}", Pg::URL)).await
+pub fn source(table: &str) -> Result<Uri, Error> {
+    format!("{}#{table}", Pg::URL).parse()
 }
 
 pub struct Pg {
