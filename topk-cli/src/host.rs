@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_HOST: &str = "topk.io";
 
+// Unset flags stay None, so the profile's saved host can apply
 #[derive(clap::Args, Clone)]
 pub struct HostArgs {
     /// API domain

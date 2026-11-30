@@ -7,7 +7,7 @@ use comfy_table::presets::{NOTHING, UTF8_FULL};
 use comfy_table::{ContentArrangement, Row, Table};
 use serde::Serialize;
 
-use crate::config::ProfileName;
+use crate::config::{ProfileName, DEFAULT_PROFILE};
 
 const MIN_WIDTH: u16 = 20;
 
@@ -80,7 +80,7 @@ pub fn table(header: impl Into<Row>) -> Table {
 }
 
 pub fn profile_label(profile: &ProfileName) -> String {
-    match *profile == ProfileName::default() {
+    match *profile == DEFAULT_PROFILE {
         true => String::new(),
         false => format!(" ({} profile)", profile.to_string().cyan().bold()),
     }

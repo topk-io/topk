@@ -1,6 +1,7 @@
 //! The CLI's configuration: which API to talk to, the login session, and the
 //! access tokens minted with it.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::File;
@@ -10,6 +11,8 @@ use std::str::FromStr;
 
 use anyhow::{ensure, Context, Error, Result};
 use serde::{Deserialize, Serialize};
+use serde_with::{DeserializeFromStr, SerializeDisplay};
+use tracing::debug;
 
 use crate::auth::{OAuthArgs, OAuthConfig, Session};
 use crate::client::AccessToken;
@@ -19,7 +22,7 @@ use crate::ProjectId;
 pub use crate::storage::{lock, read, read_toml, write_secret_file, write_toml};
 
 const CONFIG_FILE: &str = "config.toml";
-const DEFAULT_PROFILE: &str = "default";
+pub const DEFAULT_PROFILE: ProfileName = ProfileName(Cow::Borrowed("default"));
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -39,13 +42,12 @@ pub struct Args {
     pub oauth: OAuthArgs,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(try_from = "String")]
-pub struct ProfileName(String);
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, SerializeDisplay, DeserializeFromStr)]
+pub struct ProfileName(Cow<'static, str>);
 
 impl Default for ProfileName {
     fn default() -> Self {
-        Self(DEFAULT_PROFILE.to_owned())
+        DEFAULT_PROFILE
     }
 }
 
@@ -60,15 +62,7 @@ impl FromStr for ProfileName {
                     .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_'),
             "invalid profile name {name:?}: use lowercase letters, digits, `-` and `_`"
         );
-        Ok(Self(name.to_owned()))
-    }
-}
-
-impl TryFrom<String> for ProfileName {
-    type Error = Error;
-
-    fn try_from(name: String) -> Result<Self> {
-        name.parse()
+        Ok(Self(name.to_owned().into()))
     }
 }
 
@@ -87,26 +81,27 @@ pub struct Profile {
 }
 
 impl Profile {
-    pub fn hostname(&self) -> &str {
-        self.host
-            .host
-            .rsplit_once(':')
-            .map_or(&self.host.host, |(name, _)| name)
-    }
-
-    pub fn port(&self) -> Option<u16> {
-        self.host
-            .host
-            .rsplit_once(':')
-            .and_then(|(_, port)| port.parse().ok())
-    }
-
-    pub fn https(&self) -> bool {
-        self.host.https
-    }
-
-    pub fn api_url(&self) -> String {
-        self.host.api_url()
+    /// What is given applies first, then what `saved` holds, then the defaults.
+    async fn new(args: &Args, saved: Option<&Profile>) -> Result<Self> {
+        let host = match (&args.host.host, saved) {
+            (None, Some(saved)) => Host {
+                host: saved.host.host.clone(),
+                https: args.host.https.unwrap_or(saved.host.https),
+            },
+            _ => args.host.clone().into(),
+        };
+        let oauth = match (
+            args.oauth.clone().config(),
+            saved.filter(|saved| saved.host == host),
+        ) {
+            // Given on the command line
+            (Some(oauth), _) => oauth,
+            // Persisted in profile config
+            (None, Some(saved)) => saved.oauth.clone(),
+            // Built in or fetched from the host
+            (None, None) => OAuthConfig::resolve(&host).await?,
+        };
+        Ok(Self { host, oauth })
     }
 }
 
@@ -130,60 +125,33 @@ pub struct Defaults {
 }
 
 impl Config {
-    pub fn new(host: Host, oauth: OAuthConfig, dir: PathBuf) -> Self {
-        Self {
-            dir,
-            profile: Profile { host, oauth },
-            ..Default::default()
-        }
-    }
-
     pub async fn load(args: &Args, dir: PathBuf) -> Result<Self> {
-        let config: Self = read_toml(&dir.join(CONFIG_FILE))?.unwrap_or_default();
+        let path = dir.join(CONFIG_FILE);
+        debug!(path = %path.display(), "loading config");
+        let config: Self = read_toml(&path)?.unwrap_or_default();
         let active_profile = match &args.profile {
             Some(name) => name.clone(),
             None => config.selected_profile.clone().unwrap_or_default(),
         };
-        let profile = config.profiles.get(&active_profile);
-        // The host a profile is logged in to applies when none is given.
-        let host = match (&args.host.host, profile) {
-            (None, Some(profile)) => Host {
-                host: profile.host.host.clone(),
-                https: args.host.https.unwrap_or(profile.host.https),
-            },
-            _ => args.host.clone().into(),
-        };
-        let oauth = match (
-            args.oauth.clone().config(),
-            profile.filter(|profile| profile.host == host),
-        ) {
-            // Given on the command line
-            (Some(oauth), _) => oauth,
-            // Persisted in profile config
-            (None, Some(profile)) => profile.oauth.clone(),
-            // Built in or fetched from the host
-            (None, None) => OAuthConfig::resolve(&host).await?,
-        };
+        let profile = Profile::new(args, config.profiles.get(&active_profile)).await?;
         Ok(Self {
             dir,
             active_profile,
-            profile: Profile { host, oauth },
+            profile,
             ..config
         })
     }
 
     fn save(&self) -> Result<()> {
-        // An empty config is not kept.
-        match self.selected_profile.is_none() && self.profiles.is_empty() {
-            true => remove(&self.config_file()),
-            false => write_toml(&self.config_file(), self),
-        }
+        debug!(path = %self.config_file().display(), "saving config");
+        write_toml(&self.config_file(), self)
     }
 
     pub async fn login(&self, session: Session) -> Result<()> {
         self.session().await?.save(session)?;
         // Clear cached access tokens
         self.access_tokens().clear()?;
+        // Remember the profile this login used.
         let mut config = self.clone();
         config
             .profiles
@@ -191,13 +159,21 @@ impl Config {
         config.save()
     }
 
-    pub fn select_profile(&self, name: &ProfileName) -> Result<()> {
+    pub fn select_profile(&self, name: ProfileName) -> Result<()> {
         ensure!(
-            *name == ProfileName::default() || self.profiles.contains_key(name),
+            self.profiles.contains_key(&name),
             "profile `{name}` not found; create it with `topk login --profile {name}`"
         );
         Self {
-            selected_profile: (*name != ProfileName::default()).then(|| name.clone()),
+            selected_profile: Some(name),
+            ..self.clone()
+        }
+        .save()
+    }
+
+    pub fn clear_profile(&self) -> Result<()> {
+        Self {
+            selected_profile: None,
             ..self.clone()
         }
         .save()
@@ -238,8 +214,38 @@ impl Config {
         self.profile_dir().join("import")
     }
 
-    pub fn profile(&self) -> &Profile {
-        &self.profile
+    pub fn host(&self) -> &str {
+        &self.profile.host.host
+    }
+
+    pub fn port(&self) -> Option<u16> {
+        self.host()
+            .rsplit_once(':')
+            .and_then(|(_, port)| port.parse().ok())
+    }
+
+    pub fn https(&self) -> bool {
+        self.profile.host.https
+    }
+
+    pub fn api_url(&self) -> String {
+        self.profile.host.api_url()
+    }
+
+    pub fn code_login_url(&self) -> String {
+        self.api_url() + "/auth/code"
+    }
+
+    pub fn sql_host(&self, region: &str) -> String {
+        let name = self
+            .host()
+            .rsplit_once(':')
+            .map_or(self.host(), |(name, _)| name);
+        format!("{region}.sql.{name}")
+    }
+
+    pub fn oauth(&self) -> &OAuthConfig {
+        &self.profile.oauth
     }
 
     pub fn active_profile(&self) -> &ProfileName {

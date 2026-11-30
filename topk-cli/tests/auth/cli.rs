@@ -9,10 +9,9 @@ use tokio::time::{timeout, Duration};
 use url::Url;
 
 use topk::auth::OAuthConfig;
-use topk::config::Config;
 use topk::scope::ScopeArgs;
 
-use super::common::{host, tenant_dir};
+use super::common::{config_with, host, tenant_dir};
 
 const AUTH_ISSUER: &str = "https://auth.example.test/";
 
@@ -60,7 +59,10 @@ fn logout_of_missing_session_is_idempotent_across_configurations() {
             .success());
     }
     assert!(!tenant_path(&dir).join("credentials.toml").exists());
-    assert!(!dir.path().join("topk/config.toml").exists());
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("topk/config.toml")).unwrap(),
+        "[profiles]\n"
+    );
     assert!(tenant_path(&dir).join("session.lock").exists());
 }
 
@@ -168,7 +170,7 @@ fn logout_without_a_session_cleans_up_legacy_api_key() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    assert!(!path.exists());
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "[profiles]\n");
     assert!(tenant_path(&dir).join("session.lock").exists());
 }
 
@@ -250,7 +252,7 @@ async fn endpoint_authenticates_with_the_project() {
     };
     let parse = |args: &[&str]| try_parse(args).unwrap();
     let dir = TempDir::new().unwrap();
-    let config = Config::new(
+    let config = config_with(
         host(),
         OAuthConfig {
             issuer: Url::parse(AUTH_ISSUER).unwrap(),

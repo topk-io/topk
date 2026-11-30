@@ -59,6 +59,7 @@ tracing = { version = "0.1" }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 futures = { version = "0.3" }
 serde = { version = "1", features = ["derive"] }
+serde_with = { version = "3", default-features = false, features = ["macros"] }
 bytesize = { version = "1", features = ["serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 humantime = "2"

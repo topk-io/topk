@@ -23,7 +23,7 @@ pub struct Auth {
 impl Auth {
     pub fn new(config: Config) -> Result<Self> {
         Ok(Self {
-            client: OAuthClient::new(config.profile().oauth.clone())?,
+            client: OAuthClient::new(config.oauth().clone())?,
             config,
         })
     }

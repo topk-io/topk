@@ -8,7 +8,7 @@ use serde::Serialize;
 use serde_json::json;
 use tracing::info;
 
-use crate::config::{Config, ProfileName};
+use crate::config::{Config, ProfileName, DEFAULT_PROFILE};
 use crate::host::Host;
 use crate::output::{json_line, print_list, Output, Tabular};
 use crate::prompt::Prompt;
@@ -69,9 +69,9 @@ pub fn run(config: Config, args: &Args, output: Output, out: &mut impl Write) ->
             Output::Text => writeln!(out, "Profile: {active}")?,
         },
         Command::Clear => {
-            config.select_profile(&ProfileName::default())?;
+            config.clear_profile()?;
             match output {
-                Output::Json => json_line(out, &json!({"profile": ProfileName::default()}))?,
+                Output::Json => json_line(out, &json!({"profile": DEFAULT_PROFILE}))?,
                 Output::Text => writeln!(out, "Profile selection cleared")?,
             }
         }
@@ -93,7 +93,10 @@ pub fn run(config: Config, args: &Args, output: Output, out: &mut impl Write) ->
                     names[selected].clone()
                 }
             };
-            config.select_profile(&profile)?;
+            match profile == DEFAULT_PROFILE {
+                true => config.clear_profile()?,
+                false => config.select_profile(profile.clone())?,
+            }
             match output {
                 Output::Json => json_line(out, &json!({"profile": profile}))?,
                 Output::Text => writeln!(out, "{} Switched to profile {profile}.", "✓".green())?,

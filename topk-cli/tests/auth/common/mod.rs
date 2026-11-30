@@ -9,6 +9,7 @@ use axum::Router;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use clap::{Args, Command, FromArgMatches};
+use futures::FutureExt;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
@@ -104,7 +105,7 @@ impl Server {
     }
 
     pub fn auth(&self, config_dir: &Path) -> Auth {
-        Auth::new(Config::new(host(), self.config(), config_dir.to_owned())).unwrap()
+        Auth::new(config_with(host(), self.config(), config_dir.to_owned())).unwrap()
     }
 
     pub async fn reply(&self, status: u16, body: Value) {
@@ -139,6 +140,25 @@ pub fn jwt(sub: &str) -> String {
 
 pub fn response(expires_in: u64, refresh: Option<&str>) -> Value {
     json!({"token_type": "Bearer", "access_token": ACCESS_TOKEN, "refresh_token": refresh, "expires_in": expires_in})
+}
+
+/// The config for `host` with these login settings given as flags.
+pub fn config_with(host: Host, oauth: OAuthConfig, dir: PathBuf) -> Config {
+    let args = args(&[
+        "test",
+        "--host",
+        &host.host,
+        "--https",
+        &host.https.to_string(),
+        "--auth-issuer",
+        oauth.issuer.as_str(),
+        "--auth-client-id",
+        &oauth.client_id,
+        "--auth-audience",
+        &oauth.audience,
+    ]);
+    // Nothing is fetched when the login settings are given.
+    Config::load(&args, dir).now_or_never().unwrap().unwrap()
 }
 
 pub fn args(args: &[&str]) -> ConfigArgs {

@@ -9,7 +9,7 @@ use topk::host::Host;
 use topk::output::Output;
 use topk::scope::ScopeArgs;
 
-use super::common::host;
+use super::common::{config_with, host};
 
 fn config(dir: &TempDir) -> Config {
     let oauth = OAuthConfig {
@@ -17,7 +17,7 @@ fn config(dir: &TempDir) -> Config {
         client_id: "cli".into(),
         audience: "https://api.test".into(),
     };
-    Config::new(host(), oauth, dir.path().to_owned())
+    config_with(host(), oauth, dir.path().to_owned())
 }
 
 #[tokio::test]
@@ -27,11 +27,7 @@ async fn defaults_persist_and_are_scoped_to_host_and_issuer() {
     assert!(config.defaults().unwrap().project_id.is_none());
     config.set_project_id(Some("p1".parse().unwrap())).unwrap();
     config.set_region(Some("r1".into())).unwrap();
-    let loaded = Config::new(
-        host(),
-        config.profile().oauth.clone(),
-        dir.path().to_owned(),
-    );
+    let loaded = config_with(host(), config.oauth().clone(), dir.path().to_owned());
     assert_eq!(
         loaded.defaults().unwrap().project_id.unwrap().as_str(),
         "p1"
@@ -43,15 +39,15 @@ async fn defaults_persist_and_are_scoped_to_host_and_issuer() {
         https: true,
     };
     assert!(
-        Config::new(other, config.profile().oauth.clone(), dir.path().to_owned())
+        config_with(other, config.oauth().clone(), dir.path().to_owned())
             .defaults()
             .unwrap()
             .project_id
             .is_none()
     );
-    let mut oauth = config.profile().oauth.clone();
+    let mut oauth = config.oauth().clone();
     oauth.issuer = "https://other.test/".parse().unwrap();
-    assert!(Config::new(host(), oauth, dir.path().to_owned())
+    assert!(config_with(host(), oauth, dir.path().to_owned())
         .defaults()
         .unwrap()
         .project_id
