@@ -1,5 +1,5 @@
 use anyhow::{bail, Context, Result};
-use tracing::debug;
+use tracing::{debug, warn};
 
 use crate::auth::oauth::{Authorization, OAuthClient};
 use crate::config::Config;
@@ -48,6 +48,23 @@ impl Auth {
     }
 
     pub async fn logout(&self) -> Result<()> {
+        // Corrupt credentials have no token to revoke and are still removed
+        let refresh_token = self
+            .config
+            .session()
+            .await?
+            .load()
+            .ok()
+            .flatten()
+            .and_then(|session| session.refresh_token);
+        if let Some(refresh_token) = refresh_token {
+            debug!("revoking session");
+            if let Err(e) = self.client.revoke(&refresh_token).await {
+                warn!(
+                    "cannot end the session on the server, it stays valid until it expires: {e:#}"
+                );
+            }
+        }
         self.config.logout().await
     }
 

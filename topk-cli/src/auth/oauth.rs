@@ -14,7 +14,7 @@ use oauth2::{
 };
 use reqwest::{redirect::Policy, Client as HttpClient};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use url::Url;
 
@@ -204,6 +204,20 @@ impl OAuthClient {
         let mut session = session_from_response(res)?;
         session.refresh_token = session.refresh_token.or(Some(refresh_token));
         Ok(Some(session))
+    }
+
+    pub async fn revoke(&self, refresh_token: &str) -> Result<()> {
+        self.http
+            .post(self.client.token_uri().url().join("revoke")?)
+            .json(&json!({
+                "client_id": self.client.client_id().as_str(),
+                "token": refresh_token,
+            }))
+            .send()
+            .await
+            .and_then(|res| res.error_for_status())
+            .context("revoking the session")?;
+        Ok(())
     }
 }
 
