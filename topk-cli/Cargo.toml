@@ -32,7 +32,7 @@ import = [
 [dependencies]
 topk-rs = { path = "../topk-rs", features = ["json"] }
 # ≥ 1.10505.0: `Statement::step` reports a mid-stream read error; older versions end the stream like EOF.
-duckdb = { version = "1.10505.0", features = ["bundled", "parquet"], optional = true }
+duckdb = { version = "1.10506.1", features = ["bundled", "parquet"], optional = true }
 elasticsearch = { version = "8.15.0-alpha.1", optional = true }
 mongodb = { version = "3", optional = true }
 async-stream = { version = "0.3", optional = true }
