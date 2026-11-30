@@ -3,8 +3,8 @@ from topk_sdk.data import binary_vector, f8_vector, f16_vector, f32_vector, u8_v
 
 TYPE_ERROR = "Invalid vector value"
 TYPE_ERROR_INT_TO_VECTOR = "'int' object is not an instance of 'Sequence'"
-TYPE_ERROR_TOO_LARGE = "out of range integral type conversion attempted"
-TYPE_ERROR_TOO_SMALL = "out of range integral type conversion attempted"
+TYPE_ERROR_TOO_LARGE = "number too large to fit in target type"
+TYPE_ERROR_TOO_SMALL = "number too small to fit in target type"
 TYPE_ERROR_NONE_TO_VECTOR = "'None' is not an instance of 'Sequence'"
 TYPE_ERROR_BOOL_TO_VECTOR = "'bool' object is not an instance of 'Sequence'"
 TYPE_ERROR_FLOAT_TO_VECTOR = "'float' object is not an instance of 'Sequence'"
