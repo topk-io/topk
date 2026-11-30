@@ -23,8 +23,8 @@ impl Config {
         // continuous failures fails the request, and `--resume` picks up.
         Ok(Client::new(
             client
-                .with_host(self.host())
-                .with_https(self.https())
+                .with_host(&self.profile().host.host)
+                .with_https(self.profile().https())
                 .with_retry_config(RetryConfig {
                     max_retries: usize::MAX,
                     timeout: Duration::from_secs(60 * 60),

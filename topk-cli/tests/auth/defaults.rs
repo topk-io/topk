@@ -27,7 +27,11 @@ async fn defaults_persist_and_are_scoped_to_host_and_issuer() {
     assert!(config.defaults().unwrap().project_id.is_none());
     config.set_project_id(Some("p1".parse().unwrap())).unwrap();
     config.set_region(Some("r1".into())).unwrap();
-    let loaded = Config::new(host(), config.oauth(), dir.path().to_owned());
+    let loaded = Config::new(
+        host(),
+        config.profile().oauth.clone(),
+        dir.path().to_owned(),
+    );
     assert_eq!(
         loaded.defaults().unwrap().project_id.unwrap().as_str(),
         "p1"
@@ -38,12 +42,14 @@ async fn defaults_persist_and_are_scoped_to_host_and_issuer() {
         host: "other.test".into(),
         https: true,
     };
-    assert!(Config::new(other, config.oauth(), dir.path().to_owned())
-        .defaults()
-        .unwrap()
-        .project_id
-        .is_none());
-    let mut oauth = config.oauth();
+    assert!(
+        Config::new(other, config.profile().oauth.clone(), dir.path().to_owned())
+            .defaults()
+            .unwrap()
+            .project_id
+            .is_none()
+    );
+    let mut oauth = config.profile().oauth.clone();
     oauth.issuer = "https://other.test/".parse().unwrap();
     assert!(Config::new(host(), oauth, dir.path().to_owned())
         .defaults()

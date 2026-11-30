@@ -8,7 +8,7 @@ use serde::Serialize;
 use serde_json::json;
 use tracing::info;
 
-use crate::config::{Config, ProfileName, Profiles};
+use crate::config::{Config, ProfileName};
 use crate::host::Host;
 use crate::output::{json_line, print_list, Output, Tabular};
 use crate::prompt::Prompt;
@@ -49,11 +49,11 @@ impl Tabular for Row {
     }
 }
 
-fn rows(profiles: &Profiles, active: &ProfileName) -> Vec<Row> {
-    profiles
-        .list()
+fn rows(config: &Config) -> Vec<Row> {
+    config
+        .profiles()
         .map(|(name, profile)| Row {
-            selected: name == active,
+            selected: name == config.active_profile(),
             name: name.clone(),
             host: profile.host.clone(),
         })
@@ -83,7 +83,7 @@ pub fn run(config: Config, args: &Args, output: Output, out: &mut impl Write) ->
                         stdin().is_terminal(),
                         "no profile given; run `topk profile select <PROFILE>`"
                     );
-                    let rows = rows(&config.profiles()?, active);
+                    let rows = rows(&config);
                     let names = rows.iter().map(|row| &row.name).collect::<Vec<_>>();
                     let selected = Prompt::select(
                         "Select profile",
@@ -99,7 +99,7 @@ pub fn run(config: Config, args: &Args, output: Output, out: &mut impl Write) ->
                 Output::Text => writeln!(out, "{} Switched to profile {profile}.", "✓".green())?,
             }
         }
-        Command::List => print_list(out, output, rows(&config.profiles()?, active))?,
+        Command::List => print_list(out, output, rows(&config))?,
     }
     Ok(ExitCode::SUCCESS)
 }

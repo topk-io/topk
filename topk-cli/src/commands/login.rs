@@ -9,6 +9,7 @@ use tracing::info;
 
 use crate::auth::{AccessTokenClaims, Auth};
 use crate::config::Config;
+use crate::output::profile_label;
 use crate::prompt::Prompt;
 
 // Registered Auth0 loopback callback ports.
@@ -42,7 +43,7 @@ impl LoginArgs {
 
 pub async fn run(config: Config, args: &LoginArgs) -> Result<ExitCode> {
     info!(?args, "login");
-    let profile = config.active_profile().label();
+    let profile = profile_label(config.active_profile());
     let auth = Auth::new(config)?;
     let claims = if !args.browser() {
         prompt_code_login(&auth).await?

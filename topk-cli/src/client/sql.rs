@@ -21,8 +21,8 @@ pub struct SqlClient {
 
 impl SqlClient {
     pub async fn connect(config: &Config, scope: Scope) -> Result<Self> {
-        let host = format!("{}.sql.{}", scope.region, config.hostname());
-        let port = config.port().unwrap_or(PORT);
+        let host = format!("{}.sql.{}", scope.region, config.profile().hostname());
+        let port = config.profile().port().unwrap_or(PORT);
         let password = AccessTokenProvider::new(
             ManagementClient::new(config.clone())?,
             config.clone(),
@@ -39,7 +39,7 @@ impl SqlClient {
             .password(&password)
             .database(DATABASE)
             .application_name(APPLICATION_NAME)
-            .ssl_mode(match config.https() {
+            .ssl_mode(match config.profile().https() {
                 // Authenticate the endpoint before sending the access token.
                 true => PgSslMode::VerifyFull,
                 // Disable SSL for non https connections.

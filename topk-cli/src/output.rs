@@ -2,9 +2,12 @@ use std::io::Write;
 
 use anyhow::Result;
 use clap::ValueEnum;
+use colored::Colorize;
 use comfy_table::presets::{NOTHING, UTF8_FULL};
 use comfy_table::{ContentArrangement, Row, Table};
 use serde::Serialize;
+
+use crate::config::ProfileName;
 
 const MIN_WIDTH: u16 = 20;
 
@@ -74,6 +77,13 @@ pub fn table(header: impl Into<Row>) -> Table {
         table.set_content_arrangement(ContentArrangement::Dynamic);
     }
     table
+}
+
+pub fn profile_label(profile: &ProfileName) -> String {
+    match *profile == ProfileName::default() {
+        true => String::new(),
+        false => format!(" ({} profile)", profile.to_string().cyan().bold()),
+    }
 }
 
 #[cfg(test)]

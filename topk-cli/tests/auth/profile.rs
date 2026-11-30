@@ -15,7 +15,9 @@ fn save(dir: &TempDir, profile: &str, host: &str, https: bool) {
     let saved = std::fs::read_to_string(&path).unwrap_or_default();
     std::fs::write(
         path,
-        format!("{saved}\n[profiles.{profile}]\nhost = \"{host}\"\nhttps = {https}\n"),
+        format!(
+            "{saved}\n[profiles.{profile}]\nhost = \"{host}\"\nhttps = {https}\nissuer = \"{AUTH_ISSUER}\"\ncli_client_id = \"cli\"\naudience = \"https://api.example.test\"\n"
+        ),
     )
     .unwrap();
 }

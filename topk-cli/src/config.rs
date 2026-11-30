@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::{ensure, Context, Error, Result};
-use colored::Colorize;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::{OAuthArgs, OAuthConfig, Session};
@@ -50,19 +49,6 @@ impl Default for ProfileName {
     }
 }
 
-impl ProfileName {
-    pub fn dir(&self, root: &Path) -> PathBuf {
-        root.join("profiles").join(&self.0)
-    }
-
-    pub fn label(&self) -> String {
-        match *self == Self::default() {
-            true => String::new(),
-            false => format!(" ({} profile)", self.0.cyan().bold()),
-        }
-    }
-}
-
 impl FromStr for ProfileName {
     type Err = Error;
 
@@ -92,68 +78,48 @@ impl fmt::Display for ProfileName {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Profile {
     #[serde(flatten)]
     pub host: Host,
-    /// Built-in login settings are used when `None`.
     #[serde(flatten)]
-    oauth: Option<OAuthConfig>,
+    pub oauth: OAuthConfig,
 }
 
 impl Profile {
-    fn new(host: Host, oauth: OAuthConfig) -> Self {
-        Self {
-            host,
-            oauth: match oauth == OAuthConfig::default() {
-                true => None,
-                false => Some(oauth),
-            },
-        }
+    pub fn hostname(&self) -> &str {
+        self.host
+            .host
+            .rsplit_once(':')
+            .map_or(&self.host.host, |(name, _)| name)
+    }
+
+    pub fn port(&self) -> Option<u16> {
+        self.host
+            .host
+            .rsplit_once(':')
+            .and_then(|(_, port)| port.parse().ok())
+    }
+
+    pub fn https(&self) -> bool {
+        self.host.https
+    }
+
+    pub fn api_url(&self) -> String {
+        self.host.api_url()
     }
 }
 
-#[derive(Default, Serialize, Deserialize)]
-pub struct Profiles {
-    selected: Option<ProfileName>,
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Config {
+    selected_profile: Option<ProfileName>,
     #[serde(default)]
     profiles: BTreeMap<ProfileName, Profile>,
-}
-
-impl Profiles {
-    fn load(dir: &Path) -> Result<Self> {
-        Ok(read_toml(&dir.join(CONFIG_FILE))?.unwrap_or_default())
-    }
-
-    /// The selected profile, or the default one when none is selected.
-    pub fn selected(&self) -> ProfileName {
-        self.selected.clone().unwrap_or_default()
-    }
-
-    pub fn get(&self, name: &ProfileName) -> Option<&Profile> {
-        self.profiles.get(name)
-    }
-
-    pub fn list(&self) -> impl Iterator<Item = (&ProfileName, &Profile)> {
-        self.profiles.iter()
-    }
-
-    fn remove(&mut self, name: &ProfileName) {
-        self.profiles.remove(name);
-        if self.selected.as_ref() == Some(name) {
-            self.selected = None;
-        }
-    }
-
-    fn is_empty(&self) -> bool {
-        self.selected.is_none() && self.profiles.is_empty()
-    }
-}
-
-#[derive(Clone)]
-pub struct Config {
+    #[serde(skip)]
     dir: PathBuf,
+    #[serde(skip)]
     active_profile: ProfileName,
+    #[serde(skip)]
     profile: Profile,
 }
 
@@ -167,18 +133,18 @@ impl Config {
     pub fn new(host: Host, oauth: OAuthConfig, dir: PathBuf) -> Self {
         Self {
             dir,
-            active_profile: ProfileName::default(),
-            profile: Profile::new(host, oauth),
+            profile: Profile { host, oauth },
+            ..Default::default()
         }
     }
 
     pub async fn load(args: &Args, dir: PathBuf) -> Result<Self> {
-        let profiles = Profiles::load(&dir)?;
+        let config: Self = read_toml(&dir.join(CONFIG_FILE))?.unwrap_or_default();
         let active_profile = match &args.profile {
             Some(name) => name.clone(),
-            None => profiles.selected(),
+            None => config.selected_profile.clone().unwrap_or_default(),
         };
-        let profile = profiles.get(&active_profile);
+        let profile = config.profiles.get(&active_profile);
         // The host a profile is logged in to applies when none is given.
         let host = match (&args.host.host, profile) {
             (None, Some(profile)) => Host {
@@ -187,54 +153,65 @@ impl Config {
             },
             _ => args.host.clone().into(),
         };
-        // The login settings saved with a profile apply to its host only.
-        let oauth = match args.oauth.clone().config().or_else(|| {
-            profile
-                .filter(|profile| profile.host == host)?
-                .oauth
-                .clone()
-        }) {
-            Some(oauth) => oauth,
-            None => OAuthConfig::resolve(&host).await?,
+        let oauth = match (
+            args.oauth.clone().config(),
+            profile.filter(|profile| profile.host == host),
+        ) {
+            // Given on the command line
+            (Some(oauth), _) => oauth,
+            // Persisted in profile config
+            (None, Some(profile)) => profile.oauth.clone(),
+            // Built in or fetched from the host
+            (None, None) => OAuthConfig::resolve(&host).await?,
         };
         Ok(Self {
             dir,
             active_profile,
-            profile: Profile::new(host, oauth),
+            profile: Profile { host, oauth },
+            ..config
         })
+    }
+
+    fn save(&self) -> Result<()> {
+        // An empty config is not kept.
+        match self.selected_profile.is_none() && self.profiles.is_empty() {
+            true => remove(&self.config_file()),
+            false => write_toml(&self.config_file(), self),
+        }
     }
 
     pub async fn login(&self, session: Session) -> Result<()> {
         self.session().await?.save(session)?;
         // Clear cached access tokens
         self.access_tokens().clear()?;
-        let mut profiles = self.profiles()?;
-        profiles
+        let mut config = self.clone();
+        config
             .profiles
             .insert(self.active_profile.clone(), self.profile.clone());
-        write_toml(&self.config_file(), &profiles)
+        config.save()
     }
 
     pub fn select_profile(&self, name: &ProfileName) -> Result<()> {
-        let mut profiles = self.profiles()?;
         ensure!(
-            *name == ProfileName::default() || profiles.profiles.contains_key(name),
+            *name == ProfileName::default() || self.profiles.contains_key(name),
             "profile `{name}` not found; create it with `topk login --profile {name}`"
         );
-        profiles.selected = (*name != ProfileName::default()).then(|| name.clone());
-        write_toml(&self.config_file(), &profiles)
+        Self {
+            selected_profile: (*name != ProfileName::default()).then(|| name.clone()),
+            ..self.clone()
+        }
+        .save()
     }
 
     pub async fn logout(&self) -> Result<()> {
         self.session().await?.delete()?;
         self.access_tokens().clear()?;
-        let mut profiles = self.profiles()?;
-        profiles.remove(&self.active_profile);
-        // An empty config is not kept.
-        match profiles.is_empty() {
-            true => remove(&self.config_file()),
-            false => write_toml(&self.config_file(), &profiles),
+        let mut config = self.clone();
+        config.profiles.remove(&self.active_profile);
+        if config.selected_profile.as_ref() == Some(&self.active_profile) {
+            config.selected_profile = None;
         }
+        config.save()
     }
 
     pub async fn session(&self) -> Result<LockedSession<'_>> {
@@ -261,48 +238,22 @@ impl Config {
         self.profile_dir().join("import")
     }
 
-    pub fn host(&self) -> &str {
-        &self.profile.host.host
-    }
-
-    pub fn hostname(&self) -> &str {
-        self.profile
-            .host
-            .host
-            .rsplit_once(':')
-            .map_or(&self.profile.host.host, |(name, _)| name)
-    }
-
-    pub fn port(&self) -> Option<u16> {
-        self.profile
-            .host
-            .host
-            .rsplit_once(':')
-            .and_then(|(_, port)| port.parse().ok())
-    }
-
-    pub fn https(&self) -> bool {
-        self.profile.host.https
-    }
-
-    pub fn api_url(&self) -> String {
-        self.profile.host.api_url()
-    }
-
-    pub fn oauth(&self) -> OAuthConfig {
-        self.profile.oauth.clone().unwrap_or_default()
+    pub fn profile(&self) -> &Profile {
+        &self.profile
     }
 
     pub fn active_profile(&self) -> &ProfileName {
         &self.active_profile
     }
 
-    pub fn profiles(&self) -> Result<Profiles> {
-        Profiles::load(&self.dir)
+    pub fn profiles(&self) -> impl Iterator<Item = (&ProfileName, &Profile)> {
+        self.profiles.iter()
     }
 
     fn profile_dir(&self) -> PathBuf {
-        self.active_profile.dir(&self.dir)
+        self.dir
+            .join("profiles")
+            .join(self.active_profile.to_string())
     }
 
     pub fn defaults(&self) -> Result<Defaults> {
@@ -345,7 +296,7 @@ impl Config {
     fn tenant_dir(&self) -> PathBuf {
         self.profile_dir()
             .join("tenants")
-            .join(self.oauth().issuer_key())
+            .join(self.profile.oauth.issuer_key())
     }
 
     fn credentials_file(&self) -> PathBuf {
@@ -367,14 +318,14 @@ impl LockedSession<'_> {
         let credentials: Option<Credentials> =
             read_toml(&self.config.credentials_file()).context("stored credentials are corrupt")?;
         credentials
-            .map(|credentials| credentials.session(&self.config.oauth()))
+            .map(|credentials| credentials.session(&self.config.profile.oauth))
             .transpose()
     }
 
     pub fn save(&self, session: Session) -> Result<()> {
         write_toml(
             &self.config.credentials_file(),
-            &Credentials::new(&self.config.oauth(), session),
+            &Credentials::new(&self.config.profile.oauth, session),
         )
     }
 

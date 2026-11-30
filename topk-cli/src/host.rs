@@ -34,11 +34,21 @@ pub struct Host {
     pub https: bool,
 }
 
+impl Default for Host {
+    fn default() -> Self {
+        Self {
+            host: DEFAULT_HOST.to_owned(),
+            https: true,
+        }
+    }
+}
+
 impl From<HostArgs> for Host {
     fn from(args: HostArgs) -> Self {
+        let default = Self::default();
         Self {
-            host: args.host.unwrap_or_else(|| DEFAULT_HOST.to_owned()),
-            https: args.https.unwrap_or(true),
+            host: args.host.unwrap_or(default.host),
+            https: args.https.unwrap_or(default.https),
         }
     }
 }

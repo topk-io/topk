@@ -21,9 +21,9 @@ impl<'a> CodeLogin<'a> {
     pub fn new(auth: &'a Auth) -> Result<Self> {
         Ok(Self {
             auth,
-            authorization: auth
-                .client
-                .authorize(RedirectUrl::new(auth.config.api_url() + "/auth/code")?),
+            authorization: auth.client.authorize(RedirectUrl::new(
+                auth.config.profile().api_url() + "/auth/code",
+            )?),
         })
     }
 

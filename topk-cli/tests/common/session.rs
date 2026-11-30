@@ -108,7 +108,7 @@ impl CliTestContext {
     /// rejected grant as a failed login, which can block the e2e user.
     async fn login_with_password(&self, user: &str, password: &str) {
         let home = config(Config::dir().expect("config directory")).await;
-        let oauth = home.oauth();
+        let oauth = &home.profile().oauth;
         let cache = config(machine_dir(&format!(
             "session{}{}{user}",
             oauth.client_id, oauth.audience
@@ -122,7 +122,7 @@ impl CliTestContext {
             match fresh {
                 Some(session) => session,
                 None => {
-                    let session = grant(&oauth, user, password).await;
+                    let session = grant(oauth, user, password).await;
                     cached.save(session.clone()).expect("cache session");
                     session
                 }
