@@ -81,17 +81,23 @@ fn agent_mode() -> bool {
 }
 
 fn main() -> ExitCode {
+    let cli = Cli::parse();
     // AWS SSO for duckdb: sets AWS_CONFIG_FILE, UB once runtime threads getenv.
     #[cfg(feature = "import")]
-    if std::env::args().any(|a| a == "import") {
+    if matches!(&cli.command, Some(Commands::Import(_))) {
         topk::import::source::aws_process_profile();
     }
-    async_main()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    let code = runtime.block_on(async_main(cli));
+    // An interrupted DuckDB network read can outlive the command.
+    runtime.shutdown_background();
+    code
 }
 
-#[tokio::main]
-async fn async_main() -> ExitCode {
-    let cli = Cli::parse();
+async fn async_main(cli: Cli) -> ExitCode {
     init_logging(cli.verbose);
     let started = std::time::Instant::now();
     let result = run(cli).await;

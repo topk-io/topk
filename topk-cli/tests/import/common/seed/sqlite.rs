@@ -1,12 +1,14 @@
+use std::path::Path;
+
 use sqlx::{Executor, SqlitePool};
-use topk::import::source::Source;
+use topk::import::source::Uri;
 use topk::import::Error;
 use topk_rs::proto::v1::data::Document;
 
 use super::sql;
 
-pub async fn source(path: &str, object: &str) -> Result<Source, Error> {
-    crate::import::common::source(&format!("sqlite:{path}#{object}")).await
+pub fn source(path: &Path, object: &str) -> Result<Uri, Error> {
+    format!("sqlite:{}#{object}", path.display()).parse()
 }
 
 pub async fn seed(url: &str, name: &str, docs: Vec<Document>) -> anyhow::Result<String> {

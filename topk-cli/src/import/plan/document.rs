@@ -1,15 +1,15 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use prost::Message;
-use topk_rs::proto::v1::data::{value::Value as Inner, Document, Value};
+use topk_rs::proto::v1::data::{Document, Value};
 
-use crate::import::coerce::text;
 use crate::import::error::{Error, MAX_DOC_BYTES};
-use crate::import::plan::Target;
 use crate::import::source::Record;
-use crate::import::ID;
+use crate::import::value::{id_string, text, ID};
 
-impl Target {
+use super::Plan;
+
+impl Plan {
     /// This row's partition, from the value of the `partition` column, and its document.
     pub fn document(&self, record: Record) -> Result<(Option<String>, Document), Error> {
         let fail = |id: Option<&str>, field: Option<&str>, source: Error| Error::Doc {
@@ -81,7 +81,7 @@ impl Target {
                 None if field.schema.required => return Err(missing()),
                 None => continue,
             };
-            let value = field.coerce(value.clone()).map_err(|e| {
+            let value = field.coerce(value).map_err(|e| {
                 let e = match (e, text(value.clone())) {
                     (Error::CannotCoerce(to), Ok(shown)) => Error::InvalidArgument(format!(
                         "cannot coerce {:?} to {to}",
@@ -96,8 +96,10 @@ impl Target {
             }
             doc.fields.insert(name.clone(), value);
         }
-        let mut planned = self.source_columns();
-        planned.extend(self.exclude.iter().map(String::as_str));
+        let planned: HashSet<_> = self
+            .source_columns()
+            .chain(self.exclude.iter().map(String::as_str))
+            .collect();
         for (key, value) in record {
             if planned.contains(key.as_str()) {
                 continue;
@@ -128,40 +130,4 @@ impl Target {
         }
         Ok((partition, doc))
     }
-}
-
-/// A document id from a source value: text as-is, numbers exactly.
-pub fn id_string(id: &str, value: Value) -> Result<String, Error> {
-    let fail = |source: Error| Error::Doc {
-        id: None,
-        field: Some(id.to_string()),
-        source: Box::new(source),
-    };
-    let invalid = |message: String| fail(Error::InvalidArgument(message));
-    if value.as_null().is_some() {
-        return Err(invalid("id is null".to_string()));
-    }
-    if let Some(f) = match value.value.as_ref() {
-        Some(Inner::F32(f)) => Some(*f as f64),
-        Some(Inner::F64(f)) => Some(*f),
-        _ => None,
-    } {
-        if !f.is_finite() {
-            return Err(invalid(
-                "non-finite numeric value cannot be a document id".to_string(),
-            ));
-        }
-        // Beyond 2^53 a double has dropped digits; the id would be wrong.
-        if f.abs() >= (1u64 << 53) as f64 {
-            return Err(invalid(format!(
-                "{f} came through as a double and lost integer precision; \
-                 cast the column to text or integer in the source"
-            )));
-        }
-    }
-    let rendered = text(value).map_err(fail)?;
-    if rendered.is_empty() {
-        return Err(invalid("empty value cannot be a document id".to_string()));
-    }
-    Ok(rendered)
 }

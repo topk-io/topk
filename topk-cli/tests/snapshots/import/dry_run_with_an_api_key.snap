@@ -1,0 +1,10 @@
+---
+source: tests/import/cli.rs
+expression: ctx.shown(& run)
+---
+code: 0
+stdout:
+{"source":"<dir>/0.parquet","format":"parquet","collection":"<collection>","scan":{"from":{"local":"<dir>/0.parquet"},"filter":null,"limit":null,"file_schema":[],"shard":null},"id":"_id","partition":null,"fields":{"author":{"from":null,"schema":{"data_type":{"data_type":{"Text":{}}},"required":false,"index":null}},"in_print":{"from":null,"schema":{"data_type":{"data_type":{"Boolean":{}}},"required":false,"index":null}},"published_year":{"from":null,"schema":{"data_type":{"data_type":{"Integer":{}}},"required":false,"index":null}},"rating":{"from":null,"schema":{"data_type":{"data_type":{"Float":{}}},"required":false,"index":null}},"title":{"from":null,"schema":{"data_type":{"data_type":{"Text":{}}},"required":false,"index":null}}},"exclude":[]}
+
+stderr:
+project <project>, region <region>

@@ -2,14 +2,13 @@ use std::io::{stdin, IsTerminal};
 
 use anyhow::{ensure, Result};
 use clap::builder::NonEmptyStringValueParser;
-use serde::{Deserialize, Serialize};
 use tracing::{debug, info};
 
 use crate::client::ManagementClient;
 use crate::config::Config;
 use crate::management::proto::Project;
 use crate::prompt::Prompt;
-use crate::ProjectId;
+use crate::{ProjectId, Scope};
 
 #[derive(clap::Args, Clone, Debug)]
 pub struct ScopeArgs {
@@ -25,12 +24,6 @@ pub struct ScopeArgs {
         help_heading = "Connection options"
     )]
     region: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Scope {
-    pub project_id: ProjectId,
-    pub region: String,
 }
 
 impl ScopeArgs {
