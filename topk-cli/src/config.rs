@@ -11,7 +11,6 @@ use std::str::FromStr;
 use anyhow::{ensure, Context, Error, Result};
 use colored::Colorize;
 use serde::{Deserialize, Serialize};
-use tracing::warn;
 
 use crate::auth::{OAuthArgs, OAuthConfig, Session};
 use crate::client::AccessToken;
@@ -93,12 +92,25 @@ impl fmt::Display for ProfileName {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Profile {
     #[serde(flatten)]
     pub host: Host,
+    /// Built-in login settings are used when `None`.
     #[serde(flatten)]
     oauth: Option<OAuthConfig>,
+}
+
+impl Profile {
+    fn new(host: Host, oauth: OAuthConfig) -> Self {
+        Self {
+            host,
+            oauth: match oauth == OAuthConfig::default() {
+                true => None,
+                false => Some(oauth),
+            },
+        }
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -140,10 +152,9 @@ impl Profiles {
 
 #[derive(Clone)]
 pub struct Config {
-    host: Host,
-    oauth: OAuthConfig,
     dir: PathBuf,
     active_profile: ProfileName,
+    profile: Profile,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -155,10 +166,9 @@ pub struct Defaults {
 impl Config {
     pub fn new(host: Host, oauth: OAuthConfig, dir: PathBuf) -> Self {
         Self {
-            host,
-            oauth,
             dir,
             active_profile: ProfileName::default(),
+            profile: Profile::new(host, oauth),
         }
     }
 
@@ -178,42 +188,30 @@ impl Config {
             _ => args.host.clone().into(),
         };
         // The login settings saved with a profile apply to its host only.
-        let logged_in = profile.filter(|profile| profile.host == host);
-        let oauth = match args
-            .oauth
-            .clone()
-            .config()
-            .or_else(|| logged_in?.oauth.clone())
-        {
+        let oauth = match args.oauth.clone().config().or_else(|| {
+            profile
+                .filter(|profile| profile.host == host)?
+                .oauth
+                .clone()
+        }) {
             Some(oauth) => oauth,
-            None => match OAuthConfig::resolve(&host).await {
-                Ok(oauth) => oauth,
-                Err(e) => {
-                    warn!("cannot load login settings for {}: {e:#}", host.host);
-                    OAuthConfig::default()
-                }
-            },
+            None => OAuthConfig::resolve(&host).await?,
         };
         Ok(Self {
-            host,
-            oauth,
             dir,
             active_profile,
+            profile: Profile::new(host, oauth),
         })
     }
 
-    pub fn save_profile(&self) -> Result<()> {
+    pub async fn login(&self, session: Session) -> Result<()> {
+        self.session().await?.save(session)?;
+        // Clear cached access tokens
+        self.access_tokens().clear()?;
         let mut profiles = self.profiles()?;
-        let profile = Profile {
-            host: self.host.clone(),
-            oauth: match self.oauth == OAuthConfig::default() {
-                true => None,
-                false => Some(self.oauth.clone()),
-            },
-        };
         profiles
             .profiles
-            .insert(self.active_profile.clone(), profile);
+            .insert(self.active_profile.clone(), self.profile.clone());
         write_toml(&self.config_file(), &profiles)
     }
 
@@ -264,33 +262,35 @@ impl Config {
     }
 
     pub fn host(&self) -> &str {
-        &self.host.host
+        &self.profile.host.host
     }
 
     pub fn hostname(&self) -> &str {
-        self.host
+        self.profile
+            .host
             .host
             .rsplit_once(':')
-            .map_or(&self.host.host, |(name, _)| name)
+            .map_or(&self.profile.host.host, |(name, _)| name)
     }
 
     pub fn port(&self) -> Option<u16> {
-        self.host
+        self.profile
+            .host
             .host
             .rsplit_once(':')
             .and_then(|(_, port)| port.parse().ok())
     }
 
     pub fn https(&self) -> bool {
-        self.host.https
+        self.profile.host.https
     }
 
     pub fn api_url(&self) -> String {
-        self.host.api_url()
+        self.profile.host.api_url()
     }
 
-    pub fn oauth(&self) -> &OAuthConfig {
-        &self.oauth
+    pub fn oauth(&self) -> OAuthConfig {
+        self.profile.oauth.clone().unwrap_or_default()
     }
 
     pub fn active_profile(&self) -> &ProfileName {
@@ -338,14 +338,14 @@ impl Config {
     fn defaults_file(&self) -> PathBuf {
         self.tenant_dir()
             .join("defaults")
-            .join(format!("{}.toml", self.host.key()))
+            .join(format!("{}.toml", self.profile.host.key()))
     }
 
     /// Everything scoped to this issuer's session lives here.
     fn tenant_dir(&self) -> PathBuf {
         self.profile_dir()
             .join("tenants")
-            .join(self.oauth.issuer_key())
+            .join(self.oauth().issuer_key())
     }
 
     fn credentials_file(&self) -> PathBuf {
@@ -367,14 +367,14 @@ impl LockedSession<'_> {
         let credentials: Option<Credentials> =
             read_toml(&self.config.credentials_file()).context("stored credentials are corrupt")?;
         credentials
-            .map(|credentials| credentials.session(&self.config.oauth))
+            .map(|credentials| credentials.session(&self.config.oauth()))
             .transpose()
     }
 
     pub fn save(&self, session: Session) -> Result<()> {
         write_toml(
             &self.config.credentials_file(),
-            &Credentials::new(&self.config.oauth, session),
+            &Credentials::new(&self.config.oauth(), session),
         )
     }
 

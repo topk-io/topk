@@ -122,17 +122,13 @@ impl CliTestContext {
             match fresh {
                 Some(session) => session,
                 None => {
-                    let session = grant(oauth, user, password).await;
+                    let session = grant(&oauth, user, password).await;
                     cached.save(session.clone()).expect("cache session");
                     session
                 }
             }
         };
-        home.session()
-            .await
-            .expect("lock session")
-            .save(session)
-            .expect("save session");
+        home.login(session).await.expect("log in");
     }
 
     pub fn command(&self, args: &[&str]) -> Command {

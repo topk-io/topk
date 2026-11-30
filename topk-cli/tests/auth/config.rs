@@ -10,7 +10,7 @@ use axum::Router;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 
-use topk::auth::Auth;
+use topk::auth::{Auth, Session};
 use topk::config::{lock, read, write_secret_file, Config};
 use topk::host::DEFAULT_HOST;
 
@@ -172,17 +172,18 @@ async fn default_host_uses_the_built_in_settings() {
 }
 
 #[tokio::test]
-async fn unreachable_host_falls_back_to_the_built_in_settings() {
+async fn unreachable_host_is_an_error() {
     let dir = TempDir::new().unwrap();
-    let config = Config::load(
+    let error = Config::load(
         &args(&["test", "--host", "unreachable.invalid"]),
         dir.path().to_owned(),
     )
     .await
+    .err()
     .unwrap();
-    assert_eq!(
-        config.oauth().issuer.as_str(),
-        "https://topk-prod.us.auth0.com/"
+    assert!(
+        error.to_string().contains("cannot load login settings"),
+        "{error:#}"
     );
     assert!(dir.path().read_dir().unwrap().next().is_none());
 }
@@ -212,7 +213,12 @@ async fn host_is_asked_until_login_saves_its_answer() {
     assert_eq!(asked.load(Ordering::SeqCst), 1);
 
     // A login saves the settings with the profile.
-    config.save_profile().unwrap();
+    let session = Session {
+        access_token: "token".into(),
+        refresh_token: None,
+        expires_at: 0,
+    };
+    config.login(session).await.unwrap();
     assert_eq!(load().await.unwrap().oauth().client_id, "cli");
     assert_eq!(asked.load(Ordering::SeqCst), 1);
 

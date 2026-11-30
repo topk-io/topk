@@ -23,7 +23,7 @@ pub struct Auth {
 impl Auth {
     pub fn new(config: Config) -> Result<Self> {
         Ok(Self {
-            client: OAuthClient::new(config.oauth().clone())?,
+            client: OAuthClient::new(config.oauth())?,
             config,
         })
     }
@@ -43,10 +43,7 @@ impl Auth {
     ) -> Result<AccessTokenClaims> {
         debug!("exchanging login code");
         let (session, claims) = self.client.exchange_code(authorization, code).await?;
-        self.config.session().await?.save(session)?;
-        // Clear cached access tokens
-        self.config.access_tokens().clear()?;
-        self.config.save_profile()?;
+        self.config.login(session).await?;
         Ok(claims)
     }
 
