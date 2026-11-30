@@ -6,7 +6,7 @@ use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[pyclass(eq, eq_int)]
+#[pyclass(eq, eq_int, from_py_object)]
 pub enum UnaryOperator {
     Not,
     IsNull,
@@ -36,7 +36,7 @@ impl From<UnaryOperator> for topk_rs::proto::v1::data::logical_expr::unary_op::O
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[pyclass(eq, eq_int)]
+#[pyclass(eq, eq_int, from_py_object)]
 pub enum BinaryOperator {
     And,
     Or,
@@ -106,7 +106,7 @@ impl From<BinaryOperator> for topk_rs::proto::v1::data::logical_expr::binary_op:
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[pyclass(eq, eq_int)]
+#[pyclass(eq, eq_int, from_py_object)]
 pub enum TernaryOperator {
     Choose,
     RegexpMatch,
@@ -130,7 +130,7 @@ impl From<TernaryOperator> for topk_rs::proto::v1::data::logical_expr::ternary_o
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[pyclass(eq, eq_int)]
+#[pyclass(eq, eq_int, from_py_object)]
 pub enum NaryOperator {
     All,
     Any,
@@ -145,7 +145,7 @@ impl From<NaryOperator> for topk_rs::proto::v1::data::logical_expr::nary_op::Op 
     }
 }
 
-#[pyclass]
+#[pyclass(from_py_object)]
 #[derive(Clone)]
 pub enum LogicalExpr {
     Field {

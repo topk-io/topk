@@ -41,7 +41,7 @@ impl From<SortOrder> for topk_rs::proto::v1::data::stage::sort_stage::SortOrder 
 }
 
 /// An expression to sort by with its sort order, extracted from an `(expr, "asc" | "desc")` pair.
-#[pyclass]
+#[pyclass(from_py_object)]
 #[derive(Debug, Clone)]
 pub struct SortExpr {
     pub expr: LogicalExpr,

@@ -1,7 +1,7 @@
 use crate::data::value::Value;
 use pyo3::prelude::*;
 
-#[pyclass]
+#[pyclass(from_py_object)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum FunctionExpr {
     KeywordScore {

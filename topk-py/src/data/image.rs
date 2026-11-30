@@ -12,7 +12,7 @@ use crate::error::InvalidArgumentError;
 /// PIL modes that can be written as PNG without a conversion.
 const PNG_MODES: &[&str] = &["1", "L", "LA", "I", "I;16", "I;16B", "P", "RGB", "RGBA"];
 
-#[pyclass(frozen, eq)]
+#[pyclass(frozen, eq, from_py_object)]
 pub struct Image {
     pub(crate) data: image::Data,
     /// `data` as a Python `bytes` object, created on first access
