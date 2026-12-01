@@ -2,13 +2,13 @@ import pytest
 from topk_sdk.data import binary_vector, f8_vector, f16_vector, f32_vector, u8_vector, i8_vector
 
 TYPE_ERROR = "Invalid vector value"
-TYPE_ERROR_INT_TO_VECTOR = "argument 'vector': 'int' object cannot be cast as 'Sequence'"
+TYPE_ERROR_INT_TO_VECTOR = "'int' object is not an instance of 'Sequence'"
 TYPE_ERROR_TOO_LARGE = "number too large to fit in target type"
 TYPE_ERROR_TOO_SMALL = "number too small to fit in target type"
-TYPE_ERROR_NONE_TO_VECTOR = "argument 'vector': 'NoneType' object cannot be cast as 'Sequence'"
-TYPE_ERROR_BOOL_TO_VECTOR = "argument 'vector': 'bool' object cannot be cast as 'Sequence'"
-TYPE_ERROR_FLOAT_TO_VECTOR = "argument 'vector': 'float' object cannot be cast as 'Sequence'"
-TYPE_ERROR_DICT_TO_VECTOR = "argument 'vector': 'dict' object cannot be cast as 'Sequence'"
+TYPE_ERROR_NONE_TO_VECTOR = "'None' is not an instance of 'Sequence'"
+TYPE_ERROR_BOOL_TO_VECTOR = "'bool' object is not an instance of 'Sequence'"
+TYPE_ERROR_FLOAT_TO_VECTOR = "'float' object is not an instance of 'Sequence'"
+TYPE_ERROR_DICT_TO_VECTOR = "'dict' object is not an instance of 'Sequence'"
 
 
 class TestF8Vector:
