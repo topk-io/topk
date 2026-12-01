@@ -4,7 +4,7 @@ use pyo3::{pyclass, pymethods};
 
 use crate::data::value::Value;
 
-#[pyclass]
+#[pyclass(from_py_object)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Struct {
     pub(crate) fields: HashMap<String, Value>,

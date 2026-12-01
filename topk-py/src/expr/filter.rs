@@ -1,7 +1,7 @@
 use super::{function::FunctionExpr, logical::LogicalExpr, text::TextExpr};
 use pyo3::prelude::*;
 
-#[pyclass]
+#[pyclass(from_py_object)]
 #[derive(Debug, Clone)]
 pub enum FilterExpr {
     Logical(LogicalExpr),

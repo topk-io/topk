@@ -4,7 +4,7 @@ use pyo3::{
     types::{PyDict, PyTuple},
 };
 
-#[pyclass]
+#[pyclass(from_py_object)]
 #[derive(Debug, PartialEq, Clone)]
 pub enum SparseVector {
     F32 { indices: Vec<u32>, values: Vec<f32> },

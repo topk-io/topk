@@ -130,7 +130,7 @@ pub fn match_tokens(
                 field: field.clone(),
                 weight: 1.0,
             });
-        } else if let Ok(seq) = item.downcast::<pyo3::types::PySequence>() {
+        } else if let Ok(seq) = item.cast::<pyo3::types::PySequence>() {
             if seq.len()? == 2 {
                 let token: String = seq.get_item(0)?.extract()?;
                 let weight: f32 = seq.get_item(1)?.extract()?;

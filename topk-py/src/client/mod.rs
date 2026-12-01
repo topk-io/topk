@@ -47,7 +47,7 @@ impl From<HashMap<String, topk_rs::proto::v1::data::Value>> for Document {
     }
 }
 
-#[pyclass]
+#[pyclass(from_py_object)]
 #[derive(Debug, Clone)]
 pub struct RetryConfig {
     /// Maximum number of retries
@@ -136,7 +136,7 @@ impl Into<topk_rs::retry::RetryConfig> for RetryConfig {
     }
 }
 
-#[pyclass]
+#[pyclass(from_py_object)]
 #[derive(Debug, Clone)]
 pub struct BackoffConfig {
     /// Base for the backoff

@@ -71,7 +71,7 @@ impl From<ConsistencyLevel> for topk_rs::proto::v1::data::ConsistencyLevel {
     }
 }
 
-#[pyclass]
+#[pyclass(from_py_object)]
 #[derive(Debug, Clone)]
 pub struct Query {
     pub stages: Vec<Stage>,
