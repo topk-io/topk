@@ -8,10 +8,9 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::time::{timeout, Duration};
 use url::Url;
 
-use topk::auth::OAuthConfig;
 use topk::scope::ScopeArgs;
 
-use super::common::{config_with, host, tenant_dir};
+use super::common::{tenant_dir, test_config};
 
 const AUTH_ISSUER: &str = "https://auth.example.test/";
 
@@ -252,15 +251,7 @@ async fn endpoint_authenticates_with_the_project() {
     };
     let parse = |args: &[&str]| try_parse(args).unwrap();
     let dir = TempDir::new().unwrap();
-    let config = config_with(
-        host(),
-        OAuthConfig {
-            issuer: Url::parse(AUTH_ISSUER).unwrap(),
-            client_id: "test-client".into(),
-            audience: "https://api.test".into(),
-        },
-        dir.path().to_owned(),
-    );
+    let config = test_config(dir.path());
     assert!(try_parse(&["test", "--region", "test", "--api-key", "key"])
         .err()
         .unwrap()

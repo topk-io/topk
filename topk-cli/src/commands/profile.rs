@@ -24,7 +24,11 @@ pub enum Command {
     /// Show the profile in use
     Current,
     /// Select the profile to use
-    Select { profile: Option<ProfileName> },
+    Select {
+        /// Profile to select; asks when not given
+        #[arg(value_name = "PROFILE")]
+        name: Option<ProfileName>,
+    },
     /// Go back to the default profile
     Clear,
     /// List profiles
@@ -75,9 +79,9 @@ pub fn run(config: Config, args: &Args, output: Output, out: &mut impl Write) ->
                 Output::Text => writeln!(out, "Profile selection cleared")?,
             }
         }
-        Command::Select { profile } => {
-            let profile = match profile {
-                Some(profile) => profile.clone(),
+        Command::Select { name } => {
+            let profile = match name {
+                Some(name) => name.clone(),
                 None => {
                     ensure!(
                         stdin().is_terminal(),

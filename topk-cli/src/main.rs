@@ -94,7 +94,7 @@ async fn async_main() -> ExitCode {
     let cli = Cli::parse();
     init_logging(cli.verbose);
     let started = std::time::Instant::now();
-    let result = run(&cli).await;
+    let result = run(cli).await;
     info!(
         elapsed_ms = started.elapsed().as_millis(),
         success = result.as_ref().is_ok_and(|code| *code == ExitCode::SUCCESS),
@@ -117,8 +117,8 @@ async fn async_main() -> ExitCode {
     }
 }
 
-async fn run(cli: &Cli) -> anyhow::Result<ExitCode> {
-    let config = Config::load(&cli.config, Config::dir()?).await?;
+async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
+    let config = Config::load(cli.config, Config::dir()?).await?;
     match &cli.command {
         Some(Commands::Project(args)) => {
             topk::commands::project::run(config, args, cli.output, &mut std::io::stdout()).await

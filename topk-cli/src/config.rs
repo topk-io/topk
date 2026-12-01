@@ -82,18 +82,15 @@ pub struct Profile {
 
 impl Profile {
     /// What is given applies first, then what `saved` holds, then the defaults.
-    async fn new(args: &Args, saved: Option<&Profile>) -> Result<Self> {
-        let host = match (&args.host.host, saved) {
+    async fn new(host: HostArgs, oauth: OAuthArgs, saved: Option<&Profile>) -> Result<Self> {
+        let host = match (&host.host, saved) {
             (None, Some(saved)) => Host {
                 host: saved.host.host.clone(),
-                https: args.host.https.unwrap_or(saved.host.https),
+                https: host.https.unwrap_or(saved.host.https),
             },
-            _ => args.host.clone().into(),
+            _ => host.into(),
         };
-        let oauth = match (
-            args.oauth.clone().config(),
-            saved.filter(|saved| saved.host == host),
-        ) {
+        let oauth = match (oauth.config(), saved.filter(|saved| saved.host == host)) {
             // Given on the command line
             (Some(oauth), _) => oauth,
             // Persisted in profile config
@@ -127,19 +124,20 @@ pub struct Defaults {
 }
 
 impl Config {
-    pub async fn load(args: &Args, dir: PathBuf) -> Result<Self> {
+    pub async fn load(args: Args, dir: PathBuf) -> Result<Self> {
         let path = dir.join(CONFIG_FILE);
         debug!(path = %path.display(), "loading config");
         let raw = read_toml(&path)?.unwrap_or_default();
         Self::new(args, raw, dir).await
     }
 
-    pub async fn new(args: &Args, raw: RawConfig, dir: PathBuf) -> Result<Self> {
-        let active_profile = match &args.profile {
-            Some(name) => name.clone(),
+    pub async fn new(args: Args, raw: RawConfig, dir: PathBuf) -> Result<Self> {
+        let active_profile = match args.profile {
+            Some(name) => name,
             None => raw.selected_profile.clone().unwrap_or_default(),
         };
-        let profile = Profile::new(args, raw.profiles.get(&active_profile)).await?;
+        let profile =
+            Profile::new(args.host, args.oauth, raw.profiles.get(&active_profile)).await?;
         Ok(Self {
             dir,
             raw,
@@ -163,7 +161,8 @@ impl Config {
         self.session().await?.save(session)?;
         // Clear cached access tokens
         self.access_tokens().clear()?;
-        // Remember the profile this login used.
+        // Save the profile with flags and environment applied, so later commands use the same
+        // host and login settings: `topk login --host api.topk.io` saves that host.
         let mut raw = self.raw.clone();
         raw.profiles
             .insert(self.active_profile.clone(), self.profile.clone());

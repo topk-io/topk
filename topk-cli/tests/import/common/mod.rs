@@ -306,7 +306,7 @@ impl AsyncTestContext for Ctx {
         let project_id = session.select_e2e_project();
         std::env::set_var("TOPK_PROJECT_ID", project_id.as_str());
         let config = Config::load(
-            &from_env::<ConfigArgs>(),
+            from_env::<ConfigArgs>(),
             Config::dir().expect("config directory"),
         )
         .await

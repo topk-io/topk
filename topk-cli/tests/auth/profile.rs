@@ -35,7 +35,7 @@ fn select(dir: &TempDir, profile: &str) {
 /// The config of a profile logged in to `host`.
 async fn config(dir: &TempDir, profile: &str, host: &str, https: bool) -> Config {
     Config::load(
-        &args(&[
+        args(&[
             "test",
             "--profile",
             profile,
@@ -121,12 +121,24 @@ fn select_list_and_clear() {
 
     topk(&dir).args(["profile", "clear"]).ok();
     assert_eq!(current(topk(&dir)), "default");
+
+    // The profile in use for the command is not the one to select.
+    let stderr = topk(&dir)
+        .envs([("TOPK_PROFILE", "stage")])
+        .args(["profile", "select"])
+        .fails();
+    assert!(stderr.contains("no profile given"), "{stderr}");
+    topk(&dir)
+        .args(["profile", "select", "stage", "--profile", "default"])
+        .ok();
+    assert_eq!(current(topk(&dir)), "stage");
 }
 
 #[rstest]
 #[case::select(&["profile", "select", "nope"], "profile `nope` not found")]
 #[case::invalid_name(&["--profile", "No/pe", "profile", "current"], "invalid profile name")]
 #[case::no_subcommand(&["profile"], "Usage: topk profile")]
+#[case::select_ignores_flag(&["--profile", "stage", "profile", "select"], "no profile given")]
 fn profile_errors(#[case] args: &[&str], #[case] error: &str) {
     let dir = TempDir::new().unwrap();
     let stderr = topk(&dir).args(args).fails();

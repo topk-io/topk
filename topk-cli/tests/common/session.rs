@@ -289,7 +289,7 @@ struct Token {
 async fn config(dir: PathBuf) -> Config {
     let matches = ConfigArgs::augment_args(clap::Command::new("topk")).get_matches_from(["topk"]);
     Config::load(
-        &ConfigArgs::from_arg_matches(&matches).expect("config from the environment"),
+        ConfigArgs::from_arg_matches(&matches).expect("config from the environment"),
         dir,
     )
     .await

@@ -135,7 +135,7 @@ fn write_secret_file_uses_restrictive_permissions() {
 async fn given_settings_are_used_without_asking_the_host() {
     let dir = TempDir::new().unwrap();
     let config = Config::load(
-        &args(&[
+        args(&[
             "test",
             "--host",
             "unreachable.invalid",
@@ -159,7 +159,7 @@ async fn default_host_uses_the_built_in_settings() {
     // The default host is not asked and nothing is saved.
     let dir = TempDir::new().unwrap();
     let config = Config::load(
-        &args(&["test", "--host", DEFAULT_HOST]),
+        args(&["test", "--host", DEFAULT_HOST]),
         dir.path().to_owned(),
     )
     .await
@@ -175,7 +175,7 @@ async fn default_host_uses_the_built_in_settings() {
 async fn unreachable_host_is_an_error() {
     let dir = TempDir::new().unwrap();
     let error = Config::load(
-        &args(&["test", "--host", "unreachable.invalid"]),
+        args(&["test", "--host", "unreachable.invalid"]),
         dir.path().to_owned(),
     )
     .await
@@ -205,8 +205,12 @@ async fn host_is_asked_until_login_saves_its_answer() {
     );
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let dir = TempDir::new().unwrap();
-    let args = args(&["test", "--host", &host, "--https", "false"]);
-    let load = || Config::load(&args, dir.path().to_owned());
+    let load = || {
+        Config::load(
+            args(&["test", "--host", &host, "--https", "false"]),
+            dir.path().to_owned(),
+        )
+    };
 
     let config = load().await.unwrap();
     assert_eq!(config.oauth().client_id, "cli");

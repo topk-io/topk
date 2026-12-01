@@ -33,6 +33,14 @@ pub fn host() -> Host {
     }
 }
 
+pub fn oauth() -> OAuthConfig {
+    OAuthConfig {
+        issuer: "https://tenant.test/".parse().unwrap(),
+        client_id: "test-client".into(),
+        audience: "https://api.test".into(),
+    }
+}
+
 pub struct AuthTestContext {
     pub dir: TempDir,
     pub server: Server,
@@ -99,8 +107,7 @@ impl Server {
     pub fn config(&self) -> OAuthConfig {
         OAuthConfig {
             issuer: self.url.clone(),
-            client_id: "test-client".into(),
-            audience: "https://api.test".into(),
+            ..oauth()
         }
     }
 
@@ -142,6 +149,11 @@ pub fn response(expires_in: u64, refresh: Option<&str>) -> Value {
     json!({"token_type": "Bearer", "access_token": ACCESS_TOKEN, "refresh_token": refresh, "expires_in": expires_in})
 }
 
+/// The config for the test host and login settings.
+pub fn test_config(dir: &Path) -> Config {
+    config_with(host(), oauth(), dir.to_owned())
+}
+
 /// The config for `host` with these login settings given as flags.
 pub fn config_with(host: Host, oauth: OAuthConfig, dir: PathBuf) -> Config {
     let args = args(&[
@@ -158,7 +170,7 @@ pub fn config_with(host: Host, oauth: OAuthConfig, dir: PathBuf) -> Config {
         &oauth.audience,
     ]);
     // Nothing is fetched when the login settings are given.
-    Config::load(&args, dir).now_or_never().unwrap().unwrap()
+    Config::load(args, dir).now_or_never().unwrap().unwrap()
 }
 
 pub fn args(args: &[&str]) -> ConfigArgs {
