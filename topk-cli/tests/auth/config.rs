@@ -222,7 +222,11 @@ async fn host_is_asked_until_login_saves_its_answer() {
     assert_eq!(load().await.unwrap().oauth().client_id, "cli");
     assert_eq!(asked.load(Ordering::SeqCst), 1);
 
-    Auth::new(config).unwrap().logout().await.unwrap();
+    Auth::new(load().await.unwrap())
+        .unwrap()
+        .logout()
+        .await
+        .unwrap();
     load().await.unwrap();
     assert_eq!(asked.load(Ordering::SeqCst), 2);
 }

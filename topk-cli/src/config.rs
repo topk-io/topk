@@ -72,7 +72,7 @@ impl fmt::Display for ProfileName {
     }
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Profile {
     #[serde(flatten)]
     pub host: Host,
@@ -105,16 +105,18 @@ impl Profile {
     }
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
-pub struct Config {
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RawConfig {
     selected_profile: Option<ProfileName>,
     #[serde(default)]
     profiles: BTreeMap<ProfileName, Profile>,
-    #[serde(skip)]
+}
+
+#[derive(Clone)]
+pub struct Config {
     dir: PathBuf,
-    #[serde(skip)]
+    raw: RawConfig,
     active_profile: ProfileName,
-    #[serde(skip)]
     profile: Profile,
 }
 
@@ -128,23 +130,33 @@ impl Config {
     pub async fn load(args: &Args, dir: PathBuf) -> Result<Self> {
         let path = dir.join(CONFIG_FILE);
         debug!(path = %path.display(), "loading config");
-        let config: Self = read_toml(&path)?.unwrap_or_default();
+        let raw = read_toml(&path)?.unwrap_or_default();
+        Self::new(args, raw, dir).await
+    }
+
+    pub async fn new(args: &Args, raw: RawConfig, dir: PathBuf) -> Result<Self> {
         let active_profile = match &args.profile {
             Some(name) => name.clone(),
-            None => config.selected_profile.clone().unwrap_or_default(),
+            None => raw.selected_profile.clone().unwrap_or_default(),
         };
-        let profile = Profile::new(args, config.profiles.get(&active_profile)).await?;
+        let profile = Profile::new(args, raw.profiles.get(&active_profile)).await?;
         Ok(Self {
             dir,
+            raw,
             active_profile,
             profile,
-            ..config
         })
     }
 
-    fn save(&self) -> Result<()> {
-        debug!(path = %self.config_file().display(), "saving config");
-        write_toml(&self.config_file(), self)
+    fn save(&self, raw: &RawConfig) -> Result<()> {
+        let path = self.config_file();
+        debug!(path = %path.display(), "saving config");
+        ensure!(
+            read_toml::<RawConfig>(&path)?.unwrap_or_default() == self.raw,
+            "{} was changed by another command; run this one again",
+            path.display()
+        );
+        write_toml(&path, raw)
     }
 
     pub async fn login(&self, session: Session) -> Result<()> {
@@ -152,42 +164,39 @@ impl Config {
         // Clear cached access tokens
         self.access_tokens().clear()?;
         // Remember the profile this login used.
-        let mut config = self.clone();
-        config
-            .profiles
+        let mut raw = self.raw.clone();
+        raw.profiles
             .insert(self.active_profile.clone(), self.profile.clone());
-        config.save()
+        self.save(&raw)
     }
 
     pub fn select_profile(&self, name: ProfileName) -> Result<()> {
         ensure!(
-            self.profiles.contains_key(&name),
+            self.raw.profiles.contains_key(&name),
             "profile `{name}` not found; create it with `topk login --profile {name}`"
         );
-        Self {
+        self.save(&RawConfig {
             selected_profile: Some(name),
-            ..self.clone()
-        }
-        .save()
+            ..self.raw.clone()
+        })
     }
 
     pub fn clear_profile(&self) -> Result<()> {
-        Self {
+        self.save(&RawConfig {
             selected_profile: None,
-            ..self.clone()
-        }
-        .save()
+            ..self.raw.clone()
+        })
     }
 
     pub async fn logout(&self) -> Result<()> {
         self.session().await?.delete()?;
         self.access_tokens().clear()?;
-        let mut config = self.clone();
-        config.profiles.remove(&self.active_profile);
-        if config.selected_profile.as_ref() == Some(&self.active_profile) {
-            config.selected_profile = None;
+        let mut raw = self.raw.clone();
+        raw.profiles.remove(&self.active_profile);
+        if raw.selected_profile.as_ref() == Some(&self.active_profile) {
+            raw.selected_profile = None;
         }
-        config.save()
+        self.save(&raw)
     }
 
     pub async fn session(&self) -> Result<LockedSession<'_>> {
@@ -253,7 +262,7 @@ impl Config {
     }
 
     pub fn profiles(&self) -> impl Iterator<Item = (&ProfileName, &Profile)> {
-        self.profiles.iter()
+        self.raw.profiles.iter()
     }
 
     fn profile_dir(&self) -> PathBuf {
