@@ -15,7 +15,6 @@ use tonic::{Request, Response, Status};
 
 use topk::auth::{Auth, OAuthConfig};
 use topk::client::{AccessTokenProvider, Error as ClientError, ManagementClient};
-use topk::config::Config;
 use topk::management::proto::data_plane_service_server::{
     DataPlaneService, DataPlaneServiceServer,
 };
@@ -31,7 +30,9 @@ use topk_rs::proto::v1::data::{
 };
 use topk_rs::{doc, Client, ClientConfig, Error};
 
-use super::common::{host, jwt, response, seed, tenant_dir, Server as OAuthServer, ACCESS_TOKEN};
+use super::common::{
+    config_with, host, jwt, response, seed, tenant_dir, Server as OAuthServer, ACCESS_TOKEN,
+};
 
 type Reply = Result<MintAccessTokenResponse, Status>;
 
@@ -41,7 +42,7 @@ fn access_token(
     config_dir: &Path,
     project: &str,
 ) -> AccessTokenProvider {
-    let config = Config::new(host(), config.clone(), config_dir.to_owned());
+    let config = config_with(host(), config.clone(), config_dir.to_owned());
     AccessTokenProvider::new(
         ManagementClient::connect(endpoint, Auth::new(config.clone()).unwrap()),
         config,
@@ -532,7 +533,7 @@ async fn clear_removes_access_tokens_and_preserves_lock_files() {
     let lock_path = ctx.lock_path("p1");
     let lock = std::fs::File::open(&lock_path).unwrap();
     lock.lock().unwrap();
-    let config = Config::new(host(), ctx.oauth.config(), ctx.dir.path().to_owned());
+    let config = config_with(host(), ctx.oauth.config(), ctx.dir.path().to_owned());
     for _ in 0..2 {
         config.access_tokens().clear().unwrap();
     }

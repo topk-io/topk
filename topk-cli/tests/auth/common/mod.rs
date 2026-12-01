@@ -8,6 +8,8 @@ use axum::routing::post;
 use axum::Router;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use clap::{Args, Command, FromArgMatches};
+use futures::FutureExt;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
@@ -18,7 +20,7 @@ use tokio::time::timeout;
 use url::Url;
 
 use topk::auth::{Auth, OAuthConfig};
-use topk::config::Config;
+use topk::config::{Args as ConfigArgs, Config};
 use topk::host::Host;
 
 /// An unsigned JWT with the claims `{"sub":"user","exp":4102444800}`.
@@ -28,6 +30,14 @@ pub fn host() -> Host {
     Host {
         host: "topk.test".into(),
         https: true,
+    }
+}
+
+pub fn oauth() -> OAuthConfig {
+    OAuthConfig {
+        issuer: "https://tenant.test/".parse().unwrap(),
+        client_id: "test-client".into(),
+        audience: "https://api.test".into(),
     }
 }
 
@@ -97,13 +107,12 @@ impl Server {
     pub fn config(&self) -> OAuthConfig {
         OAuthConfig {
             issuer: self.url.clone(),
-            client_id: "test-client".into(),
-            audience: "https://api.test".into(),
+            ..oauth()
         }
     }
 
     pub fn auth(&self, config_dir: &Path) -> Auth {
-        Auth::new(Config::new(host(), self.config(), config_dir.to_owned())).unwrap()
+        Auth::new(config_with(host(), self.config(), config_dir.to_owned())).unwrap()
     }
 
     pub async fn reply(&self, status: u16, body: Value) {
@@ -140,8 +149,39 @@ pub fn response(expires_in: u64, refresh: Option<&str>) -> Value {
     json!({"token_type": "Bearer", "access_token": ACCESS_TOKEN, "refresh_token": refresh, "expires_in": expires_in})
 }
 
+/// The config for the test host and login settings.
+pub fn test_config(dir: &Path) -> Config {
+    config_with(host(), oauth(), dir.to_owned())
+}
+
+/// The config for `host` with these login settings given as flags.
+pub fn config_with(host: Host, oauth: OAuthConfig, dir: PathBuf) -> Config {
+    let args = args(&[
+        "test",
+        "--host",
+        &host.host,
+        "--https",
+        &host.https.to_string(),
+        "--auth-issuer",
+        oauth.issuer.as_str(),
+        "--auth-client-id",
+        &oauth.client_id,
+        "--auth-audience",
+        &oauth.audience,
+    ]);
+    // Nothing is fetched when the login settings are given.
+    Config::load(args, dir).now_or_never().unwrap().unwrap()
+}
+
+pub fn args(args: &[&str]) -> ConfigArgs {
+    let matches = ConfigArgs::augment_args(Command::new("test"))
+        .mut_args(|arg| arg.env(None::<&str>))
+        .get_matches_from(args);
+    ConfigArgs::from_arg_matches(&matches).unwrap()
+}
+
 pub fn tenant_dir(config_dir: &Path, issuer: &Url) -> PathBuf {
     config_dir
-        .join("tenants")
+        .join("profiles/default/tenants")
         .join(format!("{:x}", Sha256::digest(issuer.as_str().as_bytes())))
 }

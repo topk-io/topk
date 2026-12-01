@@ -43,16 +43,12 @@ impl Auth {
     ) -> Result<AccessTokenClaims> {
         debug!("exchanging login code");
         let (session, claims) = self.client.exchange_code(authorization, code).await?;
-        self.config.session().await?.save(session)?;
-        // Clear cached access tokens
-        self.config.access_tokens().clear()?;
+        self.config.login(session).await?;
         Ok(claims)
     }
 
     pub async fn logout(&self) -> Result<()> {
-        self.config.session().await?.delete()?;
-        self.config.access_tokens().clear()?;
-        self.config.clear_oauth()
+        self.config.logout().await
     }
 
     pub async fn access_token(&self) -> Result<String> {

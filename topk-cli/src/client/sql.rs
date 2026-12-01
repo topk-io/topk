@@ -21,7 +21,7 @@ pub struct SqlClient {
 
 impl SqlClient {
     pub async fn connect(config: &Config, scope: Scope) -> Result<Self> {
-        let host = format!("{}.sql.{}", scope.region, config.hostname());
+        let host = config.sql_host(&scope.region);
         let port = config.port().unwrap_or(PORT);
         let password = AccessTokenProvider::new(
             ManagementClient::new(config.clone())?,

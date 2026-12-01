@@ -7,9 +7,10 @@ use test_context::test_context;
 use tokio::time::timeout;
 
 use topk::auth::{Auth, OAuthConfig};
-use topk::config::Config;
 
-use super::common::{host, jwt, response, seed, tenant_dir, AuthTestContext, Server, ACCESS_TOKEN};
+use super::common::{
+    config_with, host, jwt, response, seed, tenant_dir, AuthTestContext, Server, ACCESS_TOKEN,
+};
 
 #[test_context(AuthTestContext)]
 #[tokio::test]
@@ -52,7 +53,7 @@ async fn logout_waits_for_refresh_and_removes_rotated_session(ctx: &mut AuthTest
     let refresh_auth = auth.clone();
     let refresh = tokio::spawn(async move { refresh_auth.access_token().await });
     ctx.server.request().await;
-    let logout_auth = auth.clone();
+    let logout_auth = ctx.server.auth(ctx.dir.path());
     let mut logout = tokio::spawn(async move { logout_auth.logout().await });
     assert!(timeout(Duration::from_millis(75), &mut logout)
         .await
@@ -100,7 +101,7 @@ async fn invalid_grant_clears_session_and_other_errors_preserve_it(ctx: &mut Aut
         ),
     ] {
         ctx.server.reply(200, response(0, Some("refresh"))).await;
-        seed(&auth).await;
+        seed(&ctx.server.auth(ctx.dir.path())).await;
         ctx.server.request().await;
         ctx.server
             .replies
@@ -138,10 +139,13 @@ async fn request_timeout_releases_refresh_lock_and_preserves_session(ctx: &mut A
     assert!(tenant_dir(ctx.dir.path(), &ctx.server.url)
         .join("credentials.toml")
         .exists());
-    timeout(Duration::from_secs(1), auth.logout())
-        .await
-        .unwrap()
-        .unwrap();
+    timeout(
+        Duration::from_secs(1),
+        ctx.server.auth(ctx.dir.path()).logout(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
 }
 
 #[test_context(AuthTestContext)]
@@ -158,7 +162,7 @@ async fn configuration_mismatches_require_login_and_preserve_existing_credential
             "client" => config.client_id = "other-client".into(),
             _ => config.audience = "https://other-api.test".into(),
         }
-        let other = Auth::new(Config::new(host(), config, ctx.dir.path().to_owned())).unwrap();
+        let other = Auth::new(config_with(host(), config, ctx.dir.path().to_owned())).unwrap();
         assert!(other
             .access_token()
             .await
@@ -195,7 +199,7 @@ async fn login_replaces_the_session_for_the_same_issuer(ctx: &mut AuthTestContex
         audience: "https://other-api.test".into(),
         ..ctx.server.config()
     };
-    let other = Auth::new(Config::new(
+    let other = Auth::new(config_with(
         host(),
         config.clone(),
         ctx.dir.path().to_owned(),
@@ -230,7 +234,9 @@ async fn login_replaces_the_session_for_the_same_issuer(ctx: &mut AuthTestContex
     );
     assert_eq!(record["audience"].as_str(), Some(config.audience.as_str()));
     assert!(!record.contains_key("store_key"));
-    assert!(!ctx.dir.path().join("config.toml").exists());
+    assert!(!read_to_string(ctx.dir.path().join("config.toml"))
+        .unwrap()
+        .contains("token"));
 
     let mut files: Vec<_> = read_dir(tenant_dir(ctx.dir.path(), &ctx.server.url))
         .unwrap()
@@ -240,65 +246,20 @@ async fn login_replaces_the_session_for_the_same_issuer(ctx: &mut AuthTestContex
     assert_eq!(files, ["credentials.toml", "session.lock"]);
 
     // Logout removes the current session even when invoked with the old configuration.
-    auth.logout().await.unwrap();
+    ctx.server.auth(ctx.dir.path()).logout().await.unwrap();
     assert!(!tenant_dir(ctx.dir.path(), &ctx.server.url)
         .join("credentials.toml")
         .exists());
-    assert!(!ctx.dir.path().join("config.toml").exists());
+    assert_eq!(
+        read_to_string(ctx.dir.path().join("config.toml")).unwrap(),
+        "[profiles]\n"
+    );
     assert!(other
         .access_token()
         .await
         .unwrap_err()
         .to_string()
         .contains("not logged in"));
-}
-
-#[test_context(AuthTestContext)]
-#[tokio::test]
-async fn login_preserves_preferences_and_logout_removes_both_files(ctx: &mut AuthTestContext) {
-    let path = ctx.dir.path().join("config.toml");
-    write(
-        &path,
-        "api_key = 'legacy-secret'\n[preferences]\ncolor = false\n",
-    )
-    .unwrap();
-    let auth = ctx.server.auth(ctx.dir.path());
-    ctx.server.reply(200, response(3600, Some("refresh"))).await;
-    seed(&auth).await;
-    let config: toml::Table = toml::from_str(&read_to_string(&path).unwrap()).unwrap();
-    assert!(!config.contains_key("api_key"));
-    assert_eq!(config["preferences"]["color"].as_bool(), Some(false));
-    auth.logout().await.unwrap();
-    assert!(!path.exists());
-    assert!(tenant_dir(ctx.dir.path(), &ctx.server.url)
-        .join("session.lock")
-        .exists());
-    assert!(!tenant_dir(ctx.dir.path(), &ctx.server.url)
-        .join("credentials.toml")
-        .exists());
-}
-
-#[test_context(AuthTestContext)]
-#[tokio::test]
-async fn logout_without_a_session_removes_legacy_api_key_and_is_idempotent(
-    ctx: &mut AuthTestContext,
-) {
-    let path = ctx.dir.path().join("config.toml");
-    write(
-        &path,
-        "api_key = 'legacy-secret'\n[preferences]\ncolor = false\n",
-    )
-    .unwrap();
-    let auth = ctx.server.auth(ctx.dir.path());
-    auth.logout().await.unwrap();
-    auth.logout().await.unwrap();
-    assert!(!path.exists());
-    assert!(tenant_dir(ctx.dir.path(), &ctx.server.url)
-        .join("session.lock")
-        .exists());
-    assert!(!tenant_dir(ctx.dir.path(), &ctx.server.url)
-        .join("credentials.toml")
-        .exists());
 }
 
 #[test_context(AuthTestContext)]
@@ -319,7 +280,7 @@ async fn file_storage_handles_large_sessions(ctx: &mut AuthTestContext) {
                 }),
             )
             .await;
-        seed(&auth).await;
+        seed(&ctx.server.auth(ctx.dir.path())).await;
         assert_eq!(auth.access_token().await.unwrap(), access_token);
         let session: toml::Table = toml::from_str(
             &read_to_string(tenant_dir(ctx.dir.path(), &ctx.server.url).join("credentials.toml"))
@@ -331,7 +292,7 @@ async fn file_storage_handles_large_sessions(ctx: &mut AuthTestContext) {
             Some(refresh_token.as_str())
         );
     }
-    auth.logout().await.unwrap();
+    ctx.server.auth(ctx.dir.path()).logout().await.unwrap();
     assert!(!tenant_dir(ctx.dir.path(), &ctx.server.url)
         .join("credentials.toml")
         .exists());
@@ -339,22 +300,17 @@ async fn file_storage_handles_large_sessions(ctx: &mut AuthTestContext) {
 
 #[test_context(AuthTestContext)]
 #[tokio::test]
-async fn logout_removes_malformed_config_and_credentials(ctx: &mut AuthTestContext) {
-    let auth = ctx.server.auth(ctx.dir.path());
-    let config_path = ctx.dir.path().join("config.toml");
+async fn logout_removes_malformed_credentials(ctx: &mut AuthTestContext) {
     let credentials_path = tenant_dir(ctx.dir.path(), &ctx.server.url).join("credentials.toml");
     std::fs::create_dir_all(credentials_path.parent().unwrap()).unwrap();
-    for config in [b"invalid [".as_slice(), b"= true", b"[unclosed", b"\xff"] {
-        write(&config_path, config).unwrap();
-        write(&credentials_path, "existing credentials").unwrap();
-        auth.logout().await.unwrap();
-        auth.logout().await.unwrap();
-        assert!(!config_path.exists());
-        assert!(!credentials_path.exists());
-        assert!(tenant_dir(ctx.dir.path(), &ctx.server.url)
-            .join("session.lock")
-            .exists());
+    write(&credentials_path, "existing credentials").unwrap();
+    for _ in 0..2 {
+        ctx.server.auth(ctx.dir.path()).logout().await.unwrap();
     }
+    assert!(!credentials_path.exists());
+    assert!(tenant_dir(ctx.dir.path(), &ctx.server.url)
+        .join("session.lock")
+        .exists());
 }
 
 #[test_context(AuthTestContext)]
@@ -380,7 +336,9 @@ async fn file_storage_supports_login_refresh_and_logout(ctx: &mut AuthTestContex
         .request()
         .await
         .contains("grant_type=authorization_code"));
-    assert!(!ctx.dir.path().join("config.toml").exists());
+    assert!(!read_to_string(ctx.dir.path().join("config.toml"))
+        .unwrap()
+        .contains("token"));
     assert!(tenant_dir(ctx.dir.path(), &ctx.server.url)
         .join("credentials.toml")
         .exists());
@@ -418,8 +376,9 @@ async fn file_storage_supports_login_refresh_and_logout(ctx: &mut AuthTestContex
     assert_eq!(session["refresh_token"].as_str(), Some("rotated-refresh"));
     assert_eq!(auth.access_token().await.unwrap(), "renewed-access");
     assert!(ctx.server.requests.try_recv().is_err());
-    auth.logout().await.unwrap();
-    auth.logout().await.unwrap();
+    for _ in 0..2 {
+        ctx.server.auth(ctx.dir.path()).logout().await.unwrap();
+    }
     assert!(auth
         .access_token()
         .await
@@ -429,23 +388,21 @@ async fn file_storage_supports_login_refresh_and_logout(ctx: &mut AuthTestContex
     assert!(!tenant_dir(ctx.dir.path(), &ctx.server.url)
         .join("credentials.toml")
         .exists());
-    assert!(!ctx.dir.path().join("config.toml").exists());
+    assert_eq!(
+        read_to_string(ctx.dir.path().join("config.toml")).unwrap(),
+        "[profiles]\n"
+    );
 }
 
 #[test_context(AuthTestContext)]
 #[tokio::test]
 async fn switching_issuers_reuses_sessions(ctx: &mut AuthTestContext) {
     let mut second = Server::new().await;
-    let first_auth = ctx.server.auth(ctx.dir.path());
-    let second_auth = second.auth(ctx.dir.path());
-    for (server, auth, token) in [
-        (&ctx.server, &first_auth, "first-access"),
-        (&second, &second_auth, "second-access"),
-    ] {
+    for (server, token) in [(&ctx.server, "first-access"), (&second, "second-access")] {
         let mut reply = response(3600, Some("refresh"));
         reply["access_token"] = json!(jwt(token));
         server.reply(200, reply).await;
-        seed(auth).await;
+        seed(&server.auth(ctx.dir.path())).await;
     }
     ctx.server.request().await;
     second.request().await;
@@ -473,16 +430,13 @@ async fn logout_only_removes_the_current_issuer_session(ctx: &mut AuthTestContex
     let second = Server::new().await;
     let first_auth = ctx.server.auth(ctx.dir.path());
     let second_auth = second.auth(ctx.dir.path());
-    for (server, auth, token) in [
-        (&ctx.server, &first_auth, "first-access"),
-        (&second, &second_auth, "second-access"),
-    ] {
+    for (server, token) in [(&ctx.server, "first-access"), (&second, "second-access")] {
         let mut reply = response(3600, Some("refresh"));
         reply["access_token"] = json!(jwt(token));
         server.reply(200, reply).await;
-        seed(auth).await;
+        seed(&server.auth(ctx.dir.path())).await;
     }
-    first_auth.logout().await.unwrap();
+    ctx.server.auth(ctx.dir.path()).logout().await.unwrap();
     assert!(first_auth
         .access_token()
         .await
@@ -506,12 +460,12 @@ async fn logout_only_removes_the_current_issuer_session(ctx: &mut AuthTestContex
 async fn refreshing_one_issuer_does_not_block_another(ctx: &mut AuthTestContext) {
     let mut second = Server::new().await;
     let first_auth = Arc::new(ctx.server.auth(ctx.dir.path()));
-    let second_auth = second.auth(ctx.dir.path());
     ctx.server
         .reply(200, response(0, Some("first-refresh")))
         .await;
     seed(&first_auth).await;
     ctx.server.request().await;
+    let second_auth = second.auth(ctx.dir.path());
     second.reply(200, response(0, Some("second-refresh"))).await;
     seed(&second_auth).await;
     second.request().await;

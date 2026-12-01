@@ -2,32 +2,21 @@ use clap::{Args, Command, FromArgMatches};
 use rstest::rstest;
 use tempfile::TempDir;
 
-use topk::auth::OAuthConfig;
 use topk::commands::{project, region};
-use topk::config::Config;
 use topk::host::Host;
 use topk::output::Output;
 use topk::scope::ScopeArgs;
 
-use super::common::host;
-
-fn config(dir: &TempDir) -> Config {
-    let oauth = OAuthConfig {
-        issuer: "https://tenant.test/".parse().unwrap(),
-        client_id: "cli".into(),
-        audience: "https://api.test".into(),
-    };
-    Config::new(host(), oauth, dir.path().to_owned())
-}
+use super::common::{config_with, host, test_config};
 
 #[tokio::test]
 async fn defaults_persist_and_are_scoped_to_host_and_issuer() {
     let dir = TempDir::new().unwrap();
-    let config = config(&dir);
+    let config = test_config(dir.path());
     assert!(config.defaults().unwrap().project_id.is_none());
     config.set_project_id(Some("p1".parse().unwrap())).unwrap();
     config.set_region(Some("r1".into())).unwrap();
-    let loaded = Config::new(host(), config.oauth().clone(), dir.path().to_owned());
+    let loaded = test_config(dir.path());
     assert_eq!(
         loaded.defaults().unwrap().project_id.unwrap().as_str(),
         "p1"
@@ -39,7 +28,7 @@ async fn defaults_persist_and_are_scoped_to_host_and_issuer() {
         https: true,
     };
     assert!(
-        Config::new(other, config.oauth().clone(), dir.path().to_owned())
+        config_with(other, config.oauth().clone(), dir.path().to_owned())
             .defaults()
             .unwrap()
             .project_id
@@ -47,7 +36,7 @@ async fn defaults_persist_and_are_scoped_to_host_and_issuer() {
     );
     let mut oauth = config.oauth().clone();
     oauth.issuer = "https://other.test/".parse().unwrap();
-    assert!(Config::new(host(), oauth, dir.path().to_owned())
+    assert!(config_with(host(), oauth, dir.path().to_owned())
         .defaults()
         .unwrap()
         .project_id
@@ -63,7 +52,7 @@ async fn defaults_persist_and_are_scoped_to_host_and_issuer() {
 #[tokio::test]
 async fn current_and_clear_work_offline() {
     let dir = TempDir::new().unwrap();
-    let config = config(&dir);
+    let config = test_config(dir.path());
     config.set_project_id(Some("p1".parse().unwrap())).unwrap();
     let mut out = Vec::new();
     project::run(
@@ -107,7 +96,7 @@ async fn current_and_clear_work_offline() {
 #[tokio::test]
 async fn region_current_and_clear_work_offline() {
     let dir = TempDir::new().unwrap();
-    let config = config(&dir);
+    let config = test_config(dir.path());
     config.set_project_id(Some("p1".parse().unwrap())).unwrap();
     config.set_region(Some("r1".into())).unwrap();
     let run = |command| {
@@ -143,7 +132,7 @@ async fn project_and_region_resolve_in_order(
     #[case] expected: &str,
 ) {
     let dir = TempDir::new().unwrap();
-    let config = config(&dir);
+    let config = test_config(dir.path());
     config
         .set_project_id(Some("saved".parse().unwrap()))
         .unwrap();

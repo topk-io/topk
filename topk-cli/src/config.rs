@@ -1,27 +1,120 @@
 //! The CLI's configuration: which API to talk to, the login session, and the
 //! access tokens minted with it.
 
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::fmt;
 use std::fs::File;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
-use anyhow::{ensure, Context, Result};
+use anyhow::{ensure, Context, Error, Result};
 use serde::{Deserialize, Serialize};
-use toml::Table;
-use tracing::warn;
+use serde_with::{DeserializeFromStr, SerializeDisplay};
+use tracing::debug;
 
 use crate::auth::{OAuthArgs, OAuthConfig, Session};
 use crate::client::AccessToken;
-use crate::host::{Host, DEFAULT_HOST};
+use crate::host::{Host, HostArgs};
 use crate::ProjectId;
 
 pub use crate::storage::{lock, read, read_toml, write_secret_file, write_toml};
 
+const CONFIG_FILE: &str = "config.toml";
+pub const DEFAULT_PROFILE: ProfileName = ProfileName(Cow::Borrowed("default"));
+
+#[derive(clap::Args)]
+pub struct Args {
+    /// Use a named profile
+    #[arg(
+        long,
+        env = "TOPK_PROFILE",
+        global = true,
+        help_heading = "Global options"
+    )]
+    pub profile: Option<ProfileName>,
+
+    #[command(flatten)]
+    pub host: HostArgs,
+
+    #[command(flatten)]
+    pub oauth: OAuthArgs,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, SerializeDisplay, DeserializeFromStr)]
+pub struct ProfileName(Cow<'static, str>);
+
+impl Default for ProfileName {
+    fn default() -> Self {
+        DEFAULT_PROFILE
+    }
+}
+
+impl FromStr for ProfileName {
+    type Err = Error;
+
+    fn from_str(name: &str) -> Result<Self> {
+        ensure!(
+            name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_'),
+            "invalid profile name {name:?}: use lowercase letters, digits, `-` and `_`"
+        );
+        Ok(Self(name.to_owned().into()))
+    }
+}
+
+impl fmt::Display for ProfileName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Profile {
+    #[serde(flatten)]
+    pub host: Host,
+    #[serde(flatten)]
+    pub oauth: OAuthConfig,
+}
+
+impl Profile {
+    /// What is given applies first, then what `saved` holds, then the defaults.
+    async fn new(host: HostArgs, oauth: OAuthArgs, saved: Option<&Profile>) -> Result<Self> {
+        let host = match (&host.host, saved) {
+            (None, Some(saved)) => Host {
+                host: saved.host.host.clone(),
+                https: host.https.unwrap_or(saved.host.https),
+            },
+            _ => host.into(),
+        };
+        let oauth = match (oauth.config(), saved.filter(|saved| saved.host == host)) {
+            // Given on the command line
+            (Some(oauth), _) => oauth,
+            // Persisted in profile config
+            (None, Some(saved)) => saved.oauth.clone(),
+            // Built in or fetched from the host
+            (None, None) => OAuthConfig::resolve(&host).await?,
+        };
+        Ok(Self { host, oauth })
+    }
+}
+
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RawConfig {
+    selected_profile: Option<ProfileName>,
+    #[serde(default)]
+    profiles: BTreeMap<ProfileName, Profile>,
+}
+
 #[derive(Clone)]
 pub struct Config {
     dir: PathBuf,
-    host: Host,
-    oauth: OAuthConfig,
+    raw: RawConfig,
+    active_profile: ProfileName,
+    profile: Profile,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -31,42 +124,78 @@ pub struct Defaults {
 }
 
 impl Config {
-    pub fn new(host: Host, oauth: OAuthConfig, dir: PathBuf) -> Self {
-        Self { dir, host, oauth }
+    pub async fn load(args: Args, dir: PathBuf) -> Result<Self> {
+        let path = dir.join(CONFIG_FILE);
+        debug!(path = %path.display(), "loading config");
+        let raw = read_toml(&path)?.unwrap_or_default();
+        Self::new(args, raw, dir).await
     }
 
-    pub async fn load(host: Host, oauth: OAuthArgs, dir: PathBuf) -> Self {
-        let oauth = match oauth.config() {
-            Some(oauth) => oauth,
-            None => match Self::resolve_oauth(&host, &dir).await {
-                Ok(oauth) => oauth,
-                Err(e) => {
-                    warn!("cannot load login settings for {}: {e:#}", host.host);
-                    OAuthConfig::default()
-                }
-            },
+    pub async fn new(args: Args, raw: RawConfig, dir: PathBuf) -> Result<Self> {
+        let active_profile = match args.profile {
+            Some(name) => name,
+            None => raw.selected_profile.clone().unwrap_or_default(),
         };
-        Self { dir, host, oauth }
+        let profile =
+            Profile::new(args.host, args.oauth, raw.profiles.get(&active_profile)).await?;
+        Ok(Self {
+            dir,
+            raw,
+            active_profile,
+            profile,
+        })
     }
 
-    async fn resolve_oauth(host: &Host, dir: &Path) -> Result<OAuthConfig> {
-        let file = oauth_file(dir, host);
-        match read_toml(&file)? {
-            Some(cached) => Ok(cached),
-            None => {
-                let config = OAuthConfig::resolve(host).await?;
-                match host.host.as_str() {
-                    // Using the default host, don't cache the oauth config.
-                    DEFAULT_HOST => {}
-                    _ => write_toml(&file, &config)?,
-                }
-                Ok(config)
-            }
+    fn save(&self, raw: &RawConfig) -> Result<()> {
+        let path = self.config_file();
+        debug!(path = %path.display(), "saving config");
+        ensure!(
+            read_toml::<RawConfig>(&path)?.unwrap_or_default() == self.raw,
+            "{} was changed by another command; run this one again",
+            path.display()
+        );
+        write_toml(&path, raw)
+    }
+
+    pub async fn login(&self, session: Session) -> Result<()> {
+        self.session().await?.save(session)?;
+        // Clear cached access tokens
+        self.access_tokens().clear()?;
+        // Save the profile with flags and environment applied, so later commands use the same
+        // host and login settings: `topk login --host api.topk.io` saves that host.
+        let mut raw = self.raw.clone();
+        raw.profiles
+            .insert(self.active_profile.clone(), self.profile.clone());
+        self.save(&raw)
+    }
+
+    pub fn select_profile(&self, name: ProfileName) -> Result<()> {
+        ensure!(
+            self.raw.profiles.contains_key(&name),
+            "profile `{name}` not found; create it with `topk login --profile {name}`"
+        );
+        self.save(&RawConfig {
+            selected_profile: Some(name),
+            ..self.raw.clone()
+        })
+    }
+
+    pub fn clear_profile(&self) -> Result<()> {
+        self.save(&RawConfig {
+            selected_profile: None,
+            ..self.raw.clone()
+        })
+    }
+
+    pub async fn logout(&self) -> Result<()> {
+        self.session().await?.delete()?;
+        self.access_tokens().clear()?;
+        let mut raw = self.raw.clone();
+        raw.profiles.remove(&self.active_profile);
+        if raw.selected_profile.as_ref() == Some(&self.active_profile) {
+            raw.selected_profile = None;
         }
-    }
-
-    pub fn clear_oauth(&self) -> Result<()> {
-        remove(&oauth_file(&self.dir, &self.host))
+        self.save(&raw)
     }
 
     pub async fn session(&self) -> Result<LockedSession<'_>> {
@@ -89,34 +218,56 @@ impl Config {
             .context("no config directory")
     }
 
-    pub fn host(&self) -> &str {
-        &self.host.host
+    pub fn import_dir(&self) -> PathBuf {
+        self.profile_dir().join("import")
     }
 
-    pub fn hostname(&self) -> &str {
-        self.host
-            .host
-            .rsplit_once(':')
-            .map_or(&self.host.host, |(name, _)| name)
+    pub fn host(&self) -> &str {
+        &self.profile.host.host
     }
 
     pub fn port(&self) -> Option<u16> {
-        self.host
-            .host
+        self.host()
             .rsplit_once(':')
             .and_then(|(_, port)| port.parse().ok())
     }
 
     pub fn https(&self) -> bool {
-        self.host.https
+        self.profile.host.https
     }
 
     pub fn api_url(&self) -> String {
-        self.host.api_url()
+        self.profile.host.api_url()
+    }
+
+    pub fn code_login_url(&self) -> String {
+        self.api_url() + "/auth/code"
+    }
+
+    pub fn sql_host(&self, region: &str) -> String {
+        let name = self
+            .host()
+            .rsplit_once(':')
+            .map_or(self.host(), |(name, _)| name);
+        format!("{region}.sql.{name}")
     }
 
     pub fn oauth(&self) -> &OAuthConfig {
-        &self.oauth
+        &self.profile.oauth
+    }
+
+    pub fn active_profile(&self) -> &ProfileName {
+        &self.active_profile
+    }
+
+    pub fn profiles(&self) -> impl Iterator<Item = (&ProfileName, &Profile)> {
+        self.raw.profiles.iter()
+    }
+
+    fn profile_dir(&self) -> PathBuf {
+        self.dir
+            .join("profiles")
+            .join(self.active_profile.to_string())
     }
 
     pub fn defaults(&self) -> Result<Defaults> {
@@ -146,18 +297,20 @@ impl Config {
     }
 
     fn config_file(&self) -> PathBuf {
-        self.dir.join("config.toml")
+        self.dir.join(CONFIG_FILE)
     }
 
     fn defaults_file(&self) -> PathBuf {
         self.tenant_dir()
             .join("defaults")
-            .join(format!("{}.toml", self.host.key()))
+            .join(format!("{}.toml", self.profile.host.key()))
     }
 
     /// Everything scoped to this issuer's session lives here.
     fn tenant_dir(&self) -> PathBuf {
-        self.dir.join("tenants").join(self.oauth.issuer_key())
+        self.profile_dir()
+            .join("tenants")
+            .join(self.profile.oauth.issuer_key())
     }
 
     fn credentials_file(&self) -> PathBuf {
@@ -179,27 +332,19 @@ impl LockedSession<'_> {
         let credentials: Option<Credentials> =
             read_toml(&self.config.credentials_file()).context("stored credentials are corrupt")?;
         credentials
-            .map(|credentials| credentials.session(&self.config.oauth))
+            .map(|credentials| credentials.session(&self.config.profile.oauth))
             .transpose()
     }
 
     pub fn save(&self, session: Session) -> Result<()> {
-        let mut config: Table = read_toml(&self.config.config_file())
-            .context("invalid config.toml")?
-            .unwrap_or_default();
         write_toml(
             &self.config.credentials_file(),
-            &Credentials::new(&self.config.oauth, session),
-        )?;
-        if config.remove("api_key").is_some() {
-            write_toml(&self.config.config_file(), &config)?;
-        }
-        Ok(())
+            &Credentials::new(&self.config.profile.oauth, session),
+        )
     }
 
     pub fn delete(&self) -> Result<()> {
-        remove(&self.config.credentials_file())?;
-        remove(&self.config.config_file())
+        remove(&self.config.credentials_file())
     }
 }
 
@@ -269,10 +414,6 @@ impl Credentials {
         );
         Ok(self.session)
     }
-}
-
-fn oauth_file(dir: &Path, host: &Host) -> PathBuf {
-    dir.join("hosts").join(format!("{}.toml", host.key()))
 }
 
 fn remove(path: &Path) -> Result<()> {
