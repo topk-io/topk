@@ -2,7 +2,7 @@
 
 [![PyPI version](https://img.shields.io/pypi/v/topk-sdk.svg)](https://pypi.org/project/topk-sdk/)
 
-The TopK Python library provides convenient access to the TopK API from any Python 3.9+ application. The library includes type definitions for all request params and response fields, and features both synchronous and asynchronous clients.
+The TopK Python library provides convenient access to the TopK API from any Python 3.10+ application. The library includes type definitions for all request params and response fields, and features both synchronous and asynchronous clients.
 
 ## Documentation
 
@@ -245,4 +245,4 @@ client = Client(
 
 ## Requirements
 
-Python 3.9 or higher.
+Python 3.10 or higher.

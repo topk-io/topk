@@ -8,7 +8,7 @@ description = "Python SDK for topk.io"
 readme = "README.md"
 keywords = ["topk", "search", "vector", "keyword", "bm25"]
 license = { file = "LICENSE" }
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 classifiers = [
     "Programming Language :: Rust",
     "Programming Language :: Python :: Implementation :: CPython",
