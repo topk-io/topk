@@ -1,5 +1,5 @@
 use anyhow::{bail, Context, Result};
-use tracing::debug;
+use tracing::{debug, warn};
 
 use crate::auth::oauth::{Authorization, OAuthClient};
 use crate::config::Config;
@@ -48,7 +48,16 @@ impl Auth {
     }
 
     pub async fn logout(&self) -> Result<()> {
-        self.config.logout().await
+        let session = self.config.logout().await?;
+        if let Some(refresh_token) = session.and_then(|session| session.refresh_token) {
+            debug!("revoking session");
+            if let Err(e) = self.client.revoke(&refresh_token).await {
+                warn!(
+                    "cannot end the session on the server, it stays valid until it expires: {e:#}"
+                );
+            }
+        }
+        Ok(())
     }
 
     pub async fn access_token(&self) -> Result<String> {

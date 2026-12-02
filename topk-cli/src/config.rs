@@ -187,15 +187,19 @@ impl Config {
         })
     }
 
-    pub async fn logout(&self) -> Result<()> {
-        self.session().await?.delete()?;
+    pub async fn logout(&self) -> Result<Option<Session>> {
+        let store = self.session().await?;
+        // Corrupt credentials are still removed
+        let session = store.load().ok().flatten();
+        store.delete()?;
         self.access_tokens().clear()?;
         let mut raw = self.raw.clone();
         raw.profiles.remove(&self.active_profile);
         if raw.selected_profile.as_ref() == Some(&self.active_profile) {
             raw.selected_profile = None;
         }
-        self.save(&raw)
+        self.save(&raw)?;
+        Ok(session)
     }
 
     pub async fn session(&self) -> Result<LockedSession<'_>> {

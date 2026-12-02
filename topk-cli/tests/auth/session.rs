@@ -1,8 +1,9 @@
 use std::fs::{read_dir, read_to_string, write};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{json, Value};
 use test_context::test_context;
 use tokio::time::timeout;
 
@@ -67,6 +68,38 @@ async fn logout_waits_for_refresh_and_removes_rotated_session(ctx: &mut AuthTest
         .unwrap_err()
         .to_string()
         .contains("not logged in"));
+}
+
+#[test_context(AuthTestContext)]
+#[tokio::test]
+async fn logout_revokes_the_refresh_token(ctx: &mut AuthTestContext) {
+    let auth = ctx.server.auth(ctx.dir.path());
+    ctx.server.reply(200, response(3600, Some("refresh"))).await;
+    seed(&auth).await;
+    ctx.server.auth(ctx.dir.path()).logout().await.unwrap();
+    let revocation: Value =
+        serde_json::from_str(&ctx.server.revocations.try_recv().unwrap()).unwrap();
+    assert_eq!(
+        revocation,
+        json!({"client_id": "test-client", "token": "refresh"})
+    );
+    // Nothing left to revoke
+    ctx.server.auth(ctx.dir.path()).logout().await.unwrap();
+    assert!(ctx.server.revocations.try_recv().is_err());
+}
+
+#[test_context(AuthTestContext)]
+#[tokio::test]
+async fn logout_removes_session_when_revocation_fails(ctx: &mut AuthTestContext) {
+    let auth = ctx.server.auth(ctx.dir.path());
+    ctx.server.revoke_status.store(503, Ordering::Relaxed);
+    ctx.server.reply(200, response(3600, Some("refresh"))).await;
+    seed(&auth).await;
+    ctx.server.auth(ctx.dir.path()).logout().await.unwrap();
+    assert!(ctx.server.revocations.try_recv().is_ok());
+    assert!(!tenant_dir(ctx.dir.path(), &ctx.server.url)
+        .join("credentials.toml")
+        .exists());
 }
 
 #[test_context(AuthTestContext)]

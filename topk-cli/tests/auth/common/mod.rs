@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -59,6 +60,8 @@ pub struct Server {
     pub url: Url,
     pub requests: mpsc::Receiver<String>,
     pub replies: mpsc::Sender<(u16, String)>,
+    pub revocations: mpsc::Receiver<String>,
+    pub revoke_status: Arc<AtomicU16>,
     _shutdown: oneshot::Sender<()>,
 }
 
@@ -69,7 +72,18 @@ impl Server {
         let (requests_tx, requests) = mpsc::channel(32);
         let (replies, replies_rx) = mpsc::channel::<(u16, String)>(32);
         let replies_rx = Arc::new(Mutex::new(replies_rx));
-        let app = Router::new().route(
+        let (revocations_tx, revocations) = mpsc::channel(32);
+        let revoke_status = Arc::new(AtomicU16::new(200));
+        let status = revoke_status.clone();
+        let revoke = post(move |body: String| {
+            let revocations_tx = revocations_tx.clone();
+            let status = status.clone();
+            async move {
+                revocations_tx.send(body).await.unwrap();
+                StatusCode::from_u16(status.load(Ordering::Relaxed)).unwrap()
+            }
+        });
+        let app = Router::new().route("/oauth/revoke", revoke).route(
             "/oauth/token",
             post(move |body: String| {
                 let requests_tx = requests_tx.clone();
@@ -100,6 +114,8 @@ impl Server {
             url,
             requests,
             replies,
+            revocations,
+            revoke_status,
             _shutdown: shutdown,
         }
     }
