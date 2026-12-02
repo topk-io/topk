@@ -17,7 +17,7 @@ pub use config::ClientConfig;
 pub mod retry;
 
 mod transport;
-pub use transport::AsyncInterceptor;
+pub use transport::{AsyncInterceptor, Transport};
 
 // (client) max message size for all requests
 pub const MAX_DECODING_MESSAGE_SIZE: usize = 512 * 1024 * 1024; // 512MB
@@ -68,6 +68,11 @@ impl Client {
         &self.config
     }
 
+    /// Channel shared by every client built from this one. `create_client!` connects it on first use.
+    pub fn channel(&self) -> &Arc<OnceCell<Channel>> {
+        &self.channel
+    }
+
     pub fn collections(&self) -> CollectionsClient {
         CollectionsClient::new(self.config.clone(), self.channel.clone())
     }
@@ -88,8 +93,8 @@ impl Client {
 macro_rules! create_client {
     ($client:ident, $channel:expr, $config:expr) => {
         async {
-            use crate::client;
-            use crate::Error;
+            use $crate::client;
+            use $crate::Error;
 
             // Lazily connect the channel on first use
             let channel = $channel
@@ -118,7 +123,7 @@ macro_rules! create_client {
                 .await?;
 
             // Create transport
-            let transport = client::transport::Transport::new(channel.clone(), &$config)?;
+            let transport = client::Transport::new(channel.clone(), &$config)?;
 
             // Build client
             let client = $client::new(transport)
