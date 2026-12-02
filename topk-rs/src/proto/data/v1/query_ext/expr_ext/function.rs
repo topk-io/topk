@@ -66,6 +66,19 @@ impl FunctionExpr {
                 function_expr::SemanticSimilarity {
                     field: field.into(),
                     query: query.into(),
+                    doc: false,
+                },
+            )),
+        }
+    }
+
+    pub fn document_similarity(field: impl Into<String>, doc: impl Into<String>) -> Self {
+        FunctionExpr {
+            func: Some(function_expr::Func::SemanticSimilarity(
+                function_expr::SemanticSimilarity {
+                    field: field.into(),
+                    query: doc.into(),
+                    doc: true,
                 },
             )),
         }
