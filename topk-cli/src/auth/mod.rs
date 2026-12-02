@@ -48,16 +48,8 @@ impl Auth {
     }
 
     pub async fn logout(&self) -> Result<()> {
-        // Corrupt credentials have no token to revoke and are still removed
-        let refresh_token = self
-            .config
-            .session()
-            .await?
-            .load()
-            .ok()
-            .flatten()
-            .and_then(|session| session.refresh_token);
-        if let Some(refresh_token) = refresh_token {
+        let session = self.config.logout().await?;
+        if let Some(refresh_token) = session.and_then(|session| session.refresh_token) {
             debug!("revoking session");
             if let Err(e) = self.client.revoke(&refresh_token).await {
                 warn!(
@@ -65,7 +57,7 @@ impl Auth {
                 );
             }
         }
-        self.config.logout().await
+        Ok(())
     }
 
     pub async fn access_token(&self) -> Result<String> {
