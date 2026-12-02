@@ -23,14 +23,14 @@ pub trait AsyncInterceptor: Send + Sync {
 }
 
 #[derive(Clone)]
-pub(super) struct Transport {
+pub struct Transport {
     channel: Channel,
     headers: HeaderMap,
     interceptor: Option<Arc<dyn AsyncInterceptor>>,
 }
 
 impl Transport {
-    pub(super) fn new(channel: Channel, config: &ClientConfig) -> Result<Self, Error> {
+    pub fn new(channel: Channel, config: &ClientConfig) -> Result<Self, Error> {
         Ok(Self {
             channel,
             headers: config.try_into()?,
