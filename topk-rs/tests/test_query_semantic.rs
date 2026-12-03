@@ -104,6 +104,53 @@ async fn test_semantic_index_query_with_missing_index(ctx: &mut ProjectTestConte
 
 #[test_context(ProjectTestContext)]
 #[tokio::test]
+async fn test_semantic_index_query_document_similarity(ctx: &mut ProjectTestContext) {
+    let collection = dataset::semantic::setup(ctx).await;
+
+    let result = ctx
+        .client
+        .collection(&collection.name)
+        .query(
+            select([(
+                "sim",
+                fns::document_similarity("summary", "A story about love"),
+            )])
+            .sort((field("sim"), SortOrder::Desc))
+            .limit(3),
+            None,
+            None,
+        )
+        .await
+        .expect("could not query");
+
+    assert_eq!(result.len(), 3);
+}
+
+#[test_context(ProjectTestContext)]
+#[tokio::test]
+async fn test_semantic_index_query_document_similarity_with_missing_index(
+    ctx: &mut ProjectTestContext,
+) {
+    let collection = dataset::semantic::setup(ctx).await;
+
+    let err = ctx
+        .client
+        .collection(&collection.name)
+        .query(
+            select([("sim", fns::document_similarity("published_year", "dummy"))])
+                .sort((field("sim"), SortOrder::Desc))
+                .limit(3),
+            None,
+            None,
+        )
+        .await
+        .expect_err("should not query");
+
+    assert!(matches!(err, Error::InvalidArgument(_)));
+}
+
+#[test_context(ProjectTestContext)]
+#[tokio::test]
 async fn test_semantic_index_query_multiple_fields(ctx: &mut ProjectTestContext) {
     let collection = dataset::semantic::setup(ctx).await;
 

@@ -30,6 +30,10 @@ message FunctionExpr {
     string field = 1;
     // Query to embed and compute similarity with.
     string query = 2;
+    // Set to true if the provided query is a document.
+    // If set to true, semantic similarity represents the query as
+    // a document and computes doc <-> doc similarity.
+    bool doc = 3;
   }
 
   message MultiVectorDistance {
