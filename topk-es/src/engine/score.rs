@@ -165,7 +165,7 @@ pub fn ann_score(
                 };
                 (
                     spec,
-                    LogicalExpr::function(fns::semantic_similarity(&ann.field, text)),
+                    LogicalExpr::function(fns::semantic_similarity(&ann.field, text.as_str())),
                 )
             }
             AnnQuery::Vector {

@@ -68,7 +68,7 @@ pub mod query {
 
         pub fn semantic_similarity(
             field: impl Into<String>,
-            query: impl Into<String>,
+            query: impl Into<Value>,
         ) -> FunctionExpr {
             FunctionExpr::semantic_similarity(field, query)
         }
@@ -77,7 +77,7 @@ pub mod query {
         /// embedded as a document (not a query), giving doc <-> doc similarity.
         pub fn document_similarity(
             field: impl Into<String>,
-            doc: impl Into<String>,
+            doc: impl Into<Value>,
         ) -> FunctionExpr {
             FunctionExpr::document_similarity(field, doc)
         }

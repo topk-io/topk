@@ -60,24 +60,28 @@ impl FunctionExpr {
         }
     }
 
-    pub fn semantic_similarity(field: impl Into<String>, query: impl Into<String>) -> Self {
+    pub fn semantic_similarity(field: impl Into<String>, query: impl Into<Value>) -> Self {
         FunctionExpr {
             func: Some(function_expr::Func::SemanticSimilarity(
                 function_expr::SemanticSimilarity {
                     field: field.into(),
-                    query: query.into(),
+                    #[allow(deprecated)]
+                    query_str: String::new(),
+                    query: Some(query.into()),
                     doc: false,
                 },
             )),
         }
     }
 
-    pub fn document_similarity(field: impl Into<String>, doc: impl Into<String>) -> Self {
+    pub fn document_similarity(field: impl Into<String>, doc: impl Into<Value>) -> Self {
         FunctionExpr {
             func: Some(function_expr::Func::SemanticSimilarity(
                 function_expr::SemanticSimilarity {
                     field: field.into(),
-                    query: doc.into(),
+                    #[allow(deprecated)]
+                    query_str: String::new(),
+                    query: Some(doc.into()),
                     doc: true,
                 },
             )),
