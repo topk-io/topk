@@ -137,6 +137,44 @@ async fn test_semantic_query_standalone_orders_by_score(scope: &TestScope) {
 
 #[test_context(TestScope)]
 #[tokio::test]
+async fn test_semantic_doc_query_orders_by_score(scope: &TestScope) {
+    scope
+        .create_with_properties(json!({ "content": { "type": "semantic_text" } }))
+        .await;
+
+    scope.index_docs([
+        (
+            "1",
+            json!({ "content": "Two tiny kittens played with a ball of yarn." }),
+        ),
+        (
+            "2",
+            json!({ "content": "Rockets use liquid oxygen and kerosene for combustion during launch." }),
+        ),
+    ])
+    .await;
+
+    let body = scope
+        .search(json!({
+            "query": {
+                "semantic": {
+                    "field": "content",
+                    "query": "A kitten chased a ball of yarn across the floor.",
+                    "doc": true
+                }
+            },
+            "size": 2
+        }))
+        .await
+        .expect("search should succeed");
+    let ids = body.hit_ids();
+    assert_eq!(ids.len(), 2, "{body}");
+    assert!(body.score(&ids[0]) >= body.score(&ids[1]), "{body}");
+    assert_eq!(body.max_score(), body.score(&ids[0]), "{body}");
+}
+
+#[test_context(TestScope)]
+#[tokio::test]
 async fn test_semantic_multi_clause_scores_combine(scope: &TestScope) {
     scope
         .create_with_properties(json!({ "content": { "type": "semantic_text" } }))

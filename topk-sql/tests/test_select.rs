@@ -1058,6 +1058,36 @@ async fn vector_distance_order_by_inline() {
 }
 
 #[tokio::test]
+async fn document_similarity_search() {
+    let rows = BooksContext::with_scope(async |ctx| {
+        ctx.sql(
+            "SELECT _id, document_similarity(bio, 'A hobbit sets out on a long quest to destroy a ring.') AS sim \
+             FROM {{table}} ORDER BY sim DESC LIMIT 3",
+        )
+        .await
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(rows.len(), 3);
+    let scores: Vec<f32> = rows
+        .iter()
+        .map(|row| {
+            row.fields
+                .get("sim")
+                .and_then(Value::as_f32)
+                .expect("sim score should be present")
+        })
+        .collect();
+    for window in scores.windows(2) {
+        assert!(
+            window[0] >= window[1],
+            "scores not in descending order: {scores:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn semantic_similarity_search() {
     let rows = BooksContext::with_scope(async |ctx| {
         ctx.sql(
@@ -1245,6 +1275,10 @@ async fn semantic_similarity_search() {
 #[case::semantic_sim_too_few_args(
     "SELECT semantic_similarity(bio) AS s FROM {{table}} ORDER BY s LIMIT 1",
     "Invalid: semantic_similarity: expected 2 args, got 1"
+)]
+#[case::document_sim_too_few_args(
+    "SELECT document_similarity(bio) AS s FROM {{table}} ORDER BY s LIMIT 1",
+    "Invalid: document_similarity: expected 2 args, got 1"
 )]
 #[case::boost_too_few_args(
     "SELECT boost(rating, in_print) AS r FROM {{table}} LIMIT 1",

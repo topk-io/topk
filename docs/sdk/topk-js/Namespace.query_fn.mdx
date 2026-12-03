@@ -26,6 +26,46 @@ Computes the BM25 score for a keyword search.
 
 ***
 
+### documentSimilarity()
+
+```ts
+function documentSimilarity(field: string, doc: string): FunctionExpression;
+```
+
+Computes the semantic similarity between a field and a document.
+
+Unlike [`semanticSimilarity()`](#semanticsimilarity), which embeds its input as a search query,
+`documentSimilarity()` embeds its input as a document. Use it to find documents similar to
+a given piece of text, such as an existing article or passage.
+
+```javascript
+import { field, fn, select } from "topk-js/query";
+
+client.collection("books").query(
+  select({
+    title: field("title"),
+    summary_similarity: fn.documentSimilarity(
+      "summary",
+      "A young man drifts through New York after being expelled from school."
+    )
+  })
+  .sort(field("summary_similarity"), false).limit(10)
+)
+```
+
+**Parameters**
+
+| Parameter | Type |
+| ------ | ------ |
+| `field` | `string` |
+| `doc` | `string` |
+
+**Returns**
+
+[`FunctionExpression`](/sdk/topk-js/Namespace.query#functionexpression)
+
+***
+
 ### multiVectorDistance()
 
 ```ts

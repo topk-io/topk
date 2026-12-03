@@ -54,6 +54,10 @@ Each search query needs `ORDER BY … LIMIT n`, and every computed column needs 
 SELECT _id, title, semantic_similarity(body, 'how does ranking work') AS score
 FROM articles ORDER BY score DESC LIMIT 10;
 
+-- More like this: document_similarity() embeds its input as a document, not a query
+SELECT _id, title, document_similarity(body, 'Full text of an article to find similar ones to...') AS score
+FROM articles ORDER BY score DESC LIMIT 10;
+
 -- Keyword (bm25_score() requires match() or should() in WHERE)
 SELECT _id, title, bm25_score() AS score
 FROM articles WHERE match('ranking function', body)

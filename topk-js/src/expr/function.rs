@@ -31,6 +31,10 @@ pub enum FunctionExpressionUnion {
         field: String,
         query: String,
     },
+    DocumentSimilarity {
+        field: String,
+        doc: String,
+    },
 }
 
 impl From<FunctionExpression> for topk_rs::proto::v1::data::FunctionExpr {
@@ -53,6 +57,9 @@ impl From<FunctionExpression> for topk_rs::proto::v1::data::FunctionExpr {
             ),
             FunctionExpressionUnion::SemanticSimilarity { field, query } => {
                 topk_rs::proto::v1::data::FunctionExpr::semantic_similarity(field, query)
+            }
+            FunctionExpressionUnion::DocumentSimilarity { field, doc } => {
+                topk_rs::proto::v1::data::FunctionExpr::document_similarity(field, doc)
             }
         }
     }
