@@ -2,20 +2,16 @@
 //! `TOPK_WEB_OWNER_API_KEY` comes from `ddb-ctl cps auth create-api-key` for `[web.source]`.
 
 use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant};
 
 use assert_approx_eq::assert_approx_eq;
 use futures::TryStreamExt;
-use rstest::rstest;
-use tokio::time::sleep;
+use test_context::AsyncTestContext;
+use test_macros::rstest_ctx;
 use uuid::Uuid;
 
-use topk_rs::proto::v1::data::{Document, LogicalExpr, Query, Value};
+use topk_rs::proto::v1::data::{ConsistencyLevel, Document, LogicalExpr, Query, Value};
 use topk_rs::query::{field, filter, fns, select, SortOrder};
-use topk_rs::{Client, Error};
-
-mod common;
-use common::{client, owner, COLLECTION};
+use topk_rs::{Client, ClientConfig, Error};
 
 mod utils;
 use utils::dataset::web_pages::{self, TEXTS};
@@ -23,68 +19,100 @@ use utils::dataset::web_pages::{self, TEXTS};
 /// Results per query.
 const K: u32 = 3;
 
-/// Runs `query` on every partition of the web collection at default consistency.
-async fn in_partitions(owner: &Client, query: Query) -> Vec<Vec<Document>> {
-    let partitions: Vec<_> = owner
-        .collection(COLLECTION)
-        .list_partitions(None)
-        .await
-        .unwrap()
-        .try_collect()
-        .await
-        .unwrap();
+/// The default web collection.
+const COLLECTION: &str = "web";
 
-    let mut results = vec![];
-    for p in partitions {
-        let docs = owner
-            .collection(COLLECTION)
-            .partition(&p.name)
-            .query(query.clone(), None, None)
-            .await
-            .unwrap_or_else(|e| panic!("query {}: {e:?}", p.name));
-        results.push(docs);
-    }
-
-    results
+/// `owner` owns the web collection and has ingested `web_pages::docs(run)`; `customer` is
+/// another project.
+struct Ctx {
+    owner: Client,
+    customer: Client,
+    run: String,
 }
 
-#[tokio::test]
-async fn ingest_and_search() {
-    let owner = owner();
+impl Ctx {
+    /// `owner` sending `headers`.
+    fn owner_with(&self, headers: &[(&'static str, &str)]) -> Client {
+        Client::new(
+            self.owner
+                .config()
+                .clone()
+                .with_headers(headers.iter().map(|(k, v)| (*k, v.to_string()))),
+        )
+    }
 
-    let run = Uuid::new_v4().simple().to_string();
-    let docs = web_pages::docs(&run);
-    let in_run = || field("title").eq(Value::string(&run));
-    owner.web(None).ingest(docs.clone()).await.unwrap();
+    /// Runs `query` on every partition of the web collection.
+    async fn in_partitions(&self, query: Query) -> Vec<Vec<Document>> {
+        let partitions: Vec<_> = self
+            .owner
+            .collection(COLLECTION)
+            .list_partitions(None)
+            .await
+            .unwrap()
+            .try_collect()
+            .await
+            .unwrap();
 
-    // Search reads at default consistency, so wait until the router's WAL tail has every run
-    // document.
-    let deadline = Instant::now() + Duration::from_secs(120);
-    let placed = loop {
-        let query = filter(in_run())
-            .select([("title", field("title"))])
-            .limit(100);
-        let partitions = in_partitions(&owner, query).await;
-        let occupied = partitions.iter().filter(|docs| !docs.is_empty()).count();
-        let placed = partitions.concat();
-
-        if placed.len() == docs.len() {
-            assert!(occupied > 1, "fixture must exercise multiple partitions");
-            break placed;
+        let mut results = vec![];
+        for p in partitions {
+            let docs = self
+                .owner
+                .collection(COLLECTION)
+                .partition(&p.name)
+                .query(query.clone(), None, Some(ConsistencyLevel::Strong))
+                .await
+                .unwrap_or_else(|e| panic!("query {}: {e:?}", p.name));
+            results.push(docs);
         }
 
-        assert!(
-            Instant::now() < deadline,
-            "{} of {} placed",
-            placed.len(),
-            docs.len()
-        );
-        sleep(Duration::from_secs(1)).await;
-    };
+        results
+    }
+}
+
+impl AsyncTestContext for Ctx {
+    async fn setup() -> Self {
+        let env = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} not set"));
+        let client = |key_var: &str| {
+            Client::new(
+                ClientConfig::new(env(key_var), env("TOPK_REGION"))
+                    .with_host(env("TOPK_HOST"))
+                    .with_https(env("TOPK_HTTPS") == "true"),
+            )
+        };
+
+        let owner = client("TOPK_WEB_OWNER_API_KEY");
+        let run = Uuid::new_v4().simple().to_string();
+        owner.web(None).ingest(web_pages::docs(&run)).await.unwrap();
+
+        Self {
+            owner,
+            customer: client("TOPK_API_KEY"),
+            run,
+        }
+    }
+}
+
+#[rstest_ctx(Ctx)]
+async fn search(ctx: &Ctx) {
+    let run = &ctx.run;
+    let docs = web_pages::docs(run);
+    let in_run = || field("title").eq(Value::string(run));
+
+    let partitions = ctx
+        .in_partitions(
+            filter(in_run())
+                .select([("title", field("title"))])
+                .limit(100),
+        )
+        .await;
+    assert!(
+        partitions.iter().filter(|docs| !docs.is_empty()).count() > 1,
+        "fixture must exercise multiple partitions"
+    );
 
     // One partition per document, its `_id` prefixed with a sort key.
     let mut ids = vec![];
-    for doc in &placed {
+    for doc in partitions.concat() {
         let (sort_key, id) = doc.id().unwrap().split_once('#').unwrap();
         assert!(!sort_key.is_empty(), "{doc:?}");
         ids.push(id.to_string());
@@ -113,7 +141,7 @@ async fn ingest_and_search() {
             .iter()
             .map(|t| format!("{t} title:{run}{suffix}"))
             .collect();
-        let results = owner.web(None).search(queries, K).await.unwrap();
+        let results = ctx.owner.web(None).search(queries, K).await.unwrap();
         assert_eq!(results.len(), TEXTS.len());
 
         for (text, got) in TEXTS.iter().zip(&results) {
@@ -122,7 +150,8 @@ async fn ingest_and_search() {
                 .filter(filter.clone())
                 .sort((field("score"), SortOrder::Desc))
                 .limit(100);
-            let want: HashMap<String, f64> = in_partitions(&owner, query)
+            let want: HashMap<String, f64> = ctx
+                .in_partitions(query)
                 .await
                 .concat()
                 .iter()
@@ -175,7 +204,8 @@ async fn ingest_and_search() {
     // Results follow query order, duplicates included; a query matching nothing is empty.
     let none = Uuid::new_v4().simple().to_string();
     let query = format!("{} title:{run}", TEXTS[0]);
-    let results = owner
+    let results = ctx
+        .owner
         .web(None)
         .search(
             vec![query.clone(), format!("{} title:{none}", TEXTS[1]), query],
@@ -189,10 +219,8 @@ async fn ingest_and_search() {
     assert_eq!(results[0], results[2]);
 }
 
-#[tokio::test]
-async fn ingest_rejects_oversized_partition() {
-    let owner = owner();
-
+#[rstest_ctx(Ctx)]
+async fn ingest_rejects_oversized_partition(ctx: &Ctx) {
     // Identical texts get one assignment, so every document lands in one partition: ~36 MB of
     // text embeds to ~200 MB with the fake model, above a writer's request limit (buffer × 1.1).
     let text = "lorem ipsum ".repeat(333);
@@ -206,22 +234,23 @@ async fn ingest_rejects_oversized_partition() {
         })
         .collect();
 
-    let err = owner.web(None).ingest(docs).await.unwrap_err();
+    let err = ctx.owner.web(None).ingest(docs).await.unwrap_err();
     assert!(matches!(err, Error::InvalidArgument(_)), "{err:?}");
 }
 
-#[rstest]
+#[rstest_ctx(Ctx)]
 #[case::one_query(1, 1, true)]
 #[case::ten_queries_k10(10, 10, true)]
 #[case::no_queries(0, 1, false)]
 #[case::eleven_queries(11, 1, false)]
 #[case::k_zero(1, 0, false)]
 #[case::k_eleven(1, 11, false)]
-#[tokio::test]
-async fn search_bounds(#[case] queries: usize, #[case] k: u32, #[case] ok: bool) {
-    let owner = owner();
-
-    let result = owner.web(None).search(vec!["llm".into(); queries], k).await;
+async fn search_bounds(ctx: &Ctx, #[case] queries: usize, #[case] k: u32, #[case] ok: bool) {
+    let result = ctx
+        .owner
+        .web(None)
+        .search(vec!["llm".into(); queries], k)
+        .await;
     match (ok, result) {
         (true, Ok(results)) => assert_eq!(results.len(), queries),
         (false, Err(Error::InvalidArgument(_))) => {}
@@ -229,25 +258,21 @@ async fn search_bounds(#[case] queries: usize, #[case] k: u32, #[case] ok: bool)
     }
 }
 
-#[rstest]
+#[rstest_ctx(Ctx)]
 #[case::at_limit(4096, true)]
 #[case::over_limit(4097, false)]
-#[tokio::test]
-async fn search_text_length(#[case] len: usize, #[case] ok: bool) {
-    let owner = owner();
-
-    let result = owner.web(None).search(vec!["a".repeat(len)], 1).await;
+async fn search_text_length(ctx: &Ctx, #[case] len: usize, #[case] ok: bool) {
+    let result = ctx.owner.web(None).search(vec!["a".repeat(len)], 1).await;
     match (ok, result) {
         (true, Ok(_)) | (false, Err(Error::InvalidArgument(_))) => {}
         (_, result) => panic!("expected ok={ok}, got {result:?}"),
     }
 }
 
-#[tokio::test]
-async fn search_rejects_invalid_query() {
-    let owner = owner();
-
-    let err = owner
+#[rstest_ctx(Ctx)]
+async fn search_rejects_invalid_query(ctx: &Ctx) {
+    let err = ctx
+        .owner
         .web(None)
         .search(vec!["llm".into(), "llm nope:x".into()], 1)
         .await
@@ -258,23 +283,20 @@ async fn search_rejects_invalid_query() {
     );
 }
 
-#[rstest]
+#[rstest_ctx(Ctx)]
 #[case::default_collection(None)]
 #[case::pinned_collection(Some(COLLECTION))]
-#[tokio::test]
-async fn customer_searches_but_cannot_ingest(#[case] collection: Option<&str>) {
-    let customer = client("TOPK_API_KEY", &[]);
-
-    customer
+async fn customer_searches_but_cannot_ingest(ctx: &Ctx, #[case] collection: Option<&str>) {
+    ctx.customer
         .web(collection)
         .search(vec!["llm".into()], 1)
         .await
         .unwrap();
 
-    let run = Uuid::new_v4().simple().to_string();
-    let err = customer
+    let err = ctx
+        .customer
         .web(collection)
-        .ingest(web_pages::docs(&run))
+        .ingest(web_pages::docs(&ctx.run))
         .await
         .unwrap_err();
     assert!(
@@ -283,12 +305,9 @@ async fn customer_searches_but_cannot_ingest(#[case] collection: Option<&str>) {
     );
 }
 
-#[tokio::test]
-async fn forged_web_origin_is_rejected() {
-    let owner = client(
-        "TOPK_WEB_OWNER_API_KEY",
-        &[("x-topk-request-origin", "web")],
-    );
+#[rstest_ctx(Ctx)]
+async fn forged_web_origin_is_rejected(ctx: &Ctx) {
+    let owner = ctx.owner_with(&[("x-topk-request-origin", "web")]);
     let doc = Document::from([
         ("_id", Value::string(Uuid::new_v4().simple().to_string())),
         ("text", Value::string(TEXTS[0])),
@@ -304,14 +323,12 @@ async fn forged_web_origin_is_rejected() {
     assert!(matches!(err, Error::DocumentValidationError(_)), "{err:?}");
 }
 
-#[rstest]
+#[rstest_ctx(Ctx)]
 #[case::ingest_missing(false)]
 #[case::search_missing(true)]
-#[tokio::test]
-async fn missing_web_collection_is_not_default(#[case] search: bool) {
-    let owner = owner();
+async fn missing_web_collection_is_not_default(ctx: &Ctx, #[case] search: bool) {
     let collection = format!("missing-{}", Uuid::new_v4().simple());
-    let web = owner.web(Some(&collection));
+    let web = ctx.owner.web(Some(&collection));
 
     let error = if search {
         web.search(vec!["llm".into()], 1).await.map(|_| ())
@@ -323,9 +340,9 @@ async fn missing_web_collection_is_not_default(#[case] search: bool) {
     assert!(matches!(error, Error::NotFound), "{error:?}");
 }
 
-#[tokio::test]
-async fn ingest_rejects_explicit_partition() {
-    let owner = client("TOPK_WEB_OWNER_API_KEY", &[("x-topk-partition", "manual")]);
+#[rstest_ctx(Ctx)]
+async fn ingest_rejects_explicit_partition(ctx: &Ctx) {
+    let owner = ctx.owner_with(&[("x-topk-partition", "manual")]);
 
     let error = owner
         .web(Some(COLLECTION))
