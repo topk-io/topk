@@ -261,7 +261,7 @@ impl Ctx {
         spec: Spec,
         opts: (RunOptions, ExecuteOpts),
     ) -> Result<ImportStream, Error> {
-        let sink = self.dest().sink().await?;
+        let sink = self.dest().sink(opts.0.destination).await?;
         let plan = sink.plan(&source, &spec).await?;
         let run = self.start(plan, opts.0).await?;
         let retry = self.remote().await.client.config().retry_config().clone();
@@ -274,7 +274,7 @@ impl Ctx {
         source: Source,
         (options, execute): (RunOptions, ExecuteOpts),
     ) -> Result<ImportStream, Error> {
-        let sink = self.dest().sink().await?;
+        let sink = self.dest().sink(options.destination).await?;
         let run = self.start(plan, options).await?;
         let retry = self.remote().await.client.config().retry_config().clone();
         Ok(run.execute(source, sink, retry, execute))
@@ -312,7 +312,7 @@ impl Ctx {
         let args = args(&format!("--resume {} {flags}", run.id)).map_err(anyhow::Error::from)?;
         let (options, execute) = args.opts(Some(run.options()))?;
         run.set_options(options);
-        let sink = self.dest().sink().await?;
+        let sink = self.dest().sink(options.destination).await?;
         let retry = self.remote().await.client.config().retry_config().clone();
         Ok(run.execute(source, sink, retry, execute))
     }

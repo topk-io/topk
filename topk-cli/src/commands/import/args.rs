@@ -5,7 +5,7 @@ use clap::Args;
 
 use crate::import::source::{Format, Readers, Uri};
 
-use crate::import::{collection_name, Aimd, ExecuteOpts, RunId, RunOptions, Spec};
+use crate::import::{collection_name, Aimd, Destination, ExecuteOpts, RunId, RunOptions, Spec};
 use crate::scope::ScopeArgs;
 
 const DEFAULT_READERS: usize = 4;
@@ -84,6 +84,8 @@ pub struct ImportArgs {
         help = "Show the import plan and validate a sample without writing"
     )]
     pub dry_run: bool,
+    #[arg(long, hide = true, value_enum, conflicts_with = "resume")]
+    pub sink: Option<Destination>,
 
     #[command(flatten)]
     pub plan: Spec,
@@ -134,6 +136,10 @@ impl ImportArgs {
     /// The run's options from these flags; with `--resume`, `saved` gives every flag left out.
     pub fn opts(&self, saved: Option<RunOptions>) -> anyhow::Result<(RunOptions, ExecuteOpts)> {
         let options = RunOptions {
+            destination: saved
+                .map(|saved| saved.destination)
+                .or(self.sink)
+                .unwrap_or(Destination::Collection),
             write_buffer: self
                 .write_buffer
                 .map(|size| size.as_u64())

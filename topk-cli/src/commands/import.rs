@@ -51,7 +51,8 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
             }
             Either::Left(async move {
                 let retry = client.config().retry_config().clone();
-                let sink = Topk::open(client, &run.plan().collection).await?;
+                let sink =
+                    Topk::open(client, &run.plan().collection, run.options().destination).await?;
                 Ok(run.execute(source, sink, retry, execute))
             })
         }
@@ -101,7 +102,7 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
                 .as_deref()
                 .context("--to <collection> is required")?;
             let retry = client.config().retry_config().clone();
-            let sink = Topk::open(client, collection).await?;
+            let sink = Topk::open(client, collection, options.destination).await?;
             let plan = sink.plan(&source, &args.plan).await?;
             if args.dry_run {
                 ui.plan(&plan, &scope)?;

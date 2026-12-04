@@ -23,7 +23,7 @@ use tracing::{info, warn};
 
 use crate::import::error::Error;
 use crate::import::plan::Plan;
-use crate::import::sink::Sink;
+use crate::import::sink::{Destination, Sink};
 use crate::import::source::{Format, Readers, Resume, Source, Uri};
 use crate::storage;
 use crate::Scope;
@@ -276,6 +276,7 @@ impl Drop for Run {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunOptions {
+    pub destination: Destination,
     /// Nominal document bytes retained for queued and active writes.
     #[serde_as(deserialize_as = "FromInto<NonZeroU64>")]
     pub write_buffer: u64,
