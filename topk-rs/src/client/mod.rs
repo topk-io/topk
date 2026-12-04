@@ -11,7 +11,9 @@ mod collection;
 pub use collection::CollectionClient;
 pub use collection::DocumentStream;
 
+#[cfg(feature = "web")]
 mod web;
+#[cfg(feature = "web")]
 pub use web::WebClient;
 
 mod config;
@@ -91,6 +93,7 @@ impl Client {
     }
 
     /// Selects a managed web collection, or the server default when omitted.
+    #[cfg(feature = "web")]
     pub fn web(&self, collection: Option<&str>) -> WebClient {
         let config = self
             .config
