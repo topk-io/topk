@@ -22,6 +22,7 @@ fn build_topk_v1_protos() {
         "../protos/topk/data/v1/expr/aggregate.proto",
         "../protos/topk/data/v1/expr/logical.proto",
         "../protos/topk/data/v1/expr/text.proto",
+        "../protos/topk/web/v1/web.proto",
     ];
 
     // Rerun if any proto file changes
