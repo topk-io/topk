@@ -101,9 +101,11 @@ impl ImportOutput {
         if !plan.exclude.is_empty() {
             writeln!(out, "  Exclude    {}", plan.exclude.join(", "))?;
         }
+
         if plan.fields.is_empty() {
             return Ok(());
         }
+
         let columns = if plan
             .fields
             .values()
@@ -129,6 +131,7 @@ impl ImportOutput {
                 .take(columns)
                 .map(|name| Cell::new(name).add_attribute(Attribute::Bold)),
         );
+
         for (name, field) in &plan.fields {
             let ty = field
                 .schema
@@ -200,6 +203,7 @@ impl ImportOutput {
                 .take(columns),
             );
         }
+
         writeln!(out)?;
         for line in table.to_string().lines() {
             writeln!(out, " {}", line.trim_end())?;

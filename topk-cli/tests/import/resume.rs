@@ -9,10 +9,8 @@ use topk_rs::client::retry::RetryConfig;
 use topk_rs::proto::v1::control::{FieldIndex, FieldSpec, VectorDistanceMetric};
 use topk_rs::{doc, schema};
 
-use super::state::Refused;
-
 use crate::import::common::seed::Backend::Elasticsearch;
-use crate::import::common::{after, refused, Ctx};
+use crate::import::common::{after, refused, Ctx, Refused};
 
 #[rstest_ctx(Ctx)]
 async fn finished_run_resumes_without_importing(ctx: &Ctx) -> anyhow::Result<()> {
@@ -80,22 +78,16 @@ async fn expired_checkpoint_is_replaced_before_started(ctx: &Ctx) -> anyhow::Res
     drop(first);
     ctx.dest().create(schema!()).await;
     let path = ctx.path(&format!("state/{id}.toml"));
-    let mut state: toml::Table = toml::from_str(&std::fs::read_to_string(&path)?)?;
-    let stale = after(
-        Cursor::Page {
-            pit: "expired".into(),
-            sort: vec![1],
-        },
-        1,
-    );
-    state.insert(
-        "progress".into(),
-        toml::Value::Table(toml::Table::from_iter([(
-            "After".into(),
-            toml::Value::try_from(stale)?,
-        )])),
-    );
-    std::fs::write(&path, toml::to_string(&state)?)?;
+    ctx.checkpoint(
+        id,
+        after(
+            Cursor::Page {
+                pit: "expired".into(),
+                sort: vec![1],
+            },
+            1,
+        ),
+    )?;
     let run = ctx.saved_run().await?;
     assert_eq!(run.resumed_after(), Some(1));
     let source = ctx.connect(src).await;

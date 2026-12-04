@@ -73,10 +73,13 @@ impl Window {
         if slot.cut == self.cuts {
             self.settle = self.settle.saturating_sub(1);
         }
+
+        // A stale slot, or a full window with no probe to judge, has nothing to measure.
         if slot.generation != self.generation || (self.limit == self.max && self.previous.is_none())
         {
             return;
         }
+
         let start = match self.first_ack {
             Some(start) => start,
             None => {
@@ -84,6 +87,7 @@ impl Window {
                 return;
             }
         };
+
         self.bytes += bytes;
         self.acks += 1;
         let startup = self.cuts == 0;
@@ -94,6 +98,7 @@ impl Window {
         if self.acks < self.limit.saturating_mul(rounds) || now == start {
             return;
         }
+
         let rate = self.bytes as f64 / now.duration_since(start).as_secs_f64();
         let measured = self.limit;
         if let Some((limit, baseline)) = self.previous.take() {
@@ -109,6 +114,7 @@ impl Window {
             };
             self.limit = self.limit.saturating_add(step).min(self.max);
         }
+
         debug!(
             measured,
             bytes_per_sec = rate,

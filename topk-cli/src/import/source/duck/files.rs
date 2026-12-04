@@ -31,9 +31,7 @@ pub async fn discover(file: &File, sample: usize) -> Result<Table, Error> {
         let mut relation = sql::read(file.format, format!("'{}'", lit(&file.glob())));
         if matches!(file.format, Format::Json | Format::Parquet) {
             let (all, sample) = (list(&conn, &file)?, sample.max(2));
-            if all.is_empty() {
-                return Err(Error::InvalidArgument(format!("reading {from}: No files found")));
-            }
+            ensure!(!all.is_empty(), "reading {from}: No files found");
             if all.len() > sample {
                 complete = false;
                 relation = sql::files(&file, (0..sample).map(|i| all[i * (all.len() - 1) / (sample - 1)].as_str()));
@@ -48,9 +46,7 @@ pub async fn discover(file: &File, sample: usize) -> Result<Table, Error> {
         let mut columns = columns(&conn, &format!("SELECT {nulls} LIMIT 0"), &from)?;
         for (name, _) in &file.path_columns {
             if let Some((taken, _)) = columns.iter().find(|(column, _)| column.eq_ignore_ascii_case(name)) {
-                return Err(Error::InvalidArgument(format!(
-                    "{{{name}}} in {from}: the files already have a {taken:?} column; give the path column another name"
-                )));
+                bail!("{{{name}}} in {from}: the files already have a {taken:?} column; give the path column another name");
             }
             columns.push((name.clone(), FieldSpec::text(false)));
             file_schema.push((name.clone(), "VARCHAR".into()));
@@ -79,10 +75,7 @@ pub fn scan(
                 .iter()
                 .any(|part| !matches!(part, PartId::File(_)))
     }) {
-        return Err(Error::InvalidArgument(format!(
-            "resume cursor does not fit {}",
-            scan.from
-        )));
+        bail!("resume cursor does not fit {}", scan.from);
     }
     Ok(stream(move |tx, interrupts| async move {
         let (file, files) = {
@@ -187,11 +180,10 @@ fn connect(file: &File) -> Result<Connection, Error> {
         // Without an endpoint, duckdb resolves r2:// against
         // amazonaws.com — silently querying the wrong cloud.
         if file.path.starts_with("r2://") && std::env::var("AWS_ENDPOINT_URL").is_err() {
-            return Err(Error::InvalidArgument(
+            bail!(
                 "r2:// needs AWS_ENDPOINT_URL=https://<account-id>.r2.cloudflarestorage.com \
                  and R2 keys in AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY"
-                    .to_string(),
-            ));
+            );
         }
         install(&conn, "httpfs")?;
         secret(&conn, store)?;

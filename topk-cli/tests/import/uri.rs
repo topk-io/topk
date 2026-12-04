@@ -109,26 +109,6 @@ fn sqlite_paths(#[case] input: &str, #[case] expected: std::path::PathBuf) {
 }
 
 #[rstest]
-#[case::local_fragment("./books#edition.parquet")]
-#[case::http_fragment("https://example.com/books.parquet?token=x#part")]
-#[case::huggingface_file("hf://datasets/org/name@~parquet/default/train/*.parquet")]
-#[case::local_file("./books.parquet")]
-#[case::http_file("https://example.com/books.parquet")]
-#[case::bucket_file("s3://bucket/books.parquet")]
-fn routes_to_files(#[case] input: &str) {
-    match input.parse::<Uri>().unwrap() {
-        Uri::Files(file) => assert_eq!(
-            file.path,
-            match file.store {
-                None => std::path::absolute(input).unwrap().display().to_string(),
-                Some(_) => input.to_string(),
-            }
-        ),
-        uri => panic!("expected a file, got {uri:?}"),
-    }
-}
-
-#[rstest]
 #[case::collection_only("topk://books", None)]
 #[case::explicit_project("topk://source/books", Some("source"))]
 fn topk_targets(#[case] input: &str, #[case] project: Option<&str>) {
@@ -196,19 +176,33 @@ fn topk_targets(#[case] input: &str, #[case] project: Option<&str>) {
     Some(ObjectStore::Http),
     Format::Json
 )]
+#[case::local_fragment("./books#edition.parquet", None, Format::Parquet)]
+#[case::http_fragment(
+    "https://example.com/books.parquet?token=x#part",
+    Some(ObjectStore::Http),
+    Format::Parquet
+)]
+#[case::https_file(
+    "https://example.com/books.parquet",
+    Some(ObjectStore::Http),
+    Format::Parquet
+)]
 fn files(#[case] input: &str, #[case] store: Option<ObjectStore>, #[case] format: Format) {
-    assert_eq!(
-        input.parse::<File>().unwrap(),
-        File {
-            path: match store {
-                None => std::path::absolute(input).unwrap().display().to_string(),
-                Some(_) => input.into(),
-            },
-            store,
-            format,
-            path_columns: Vec::new(),
-        }
-    );
+    match input.parse::<Uri>().unwrap() {
+        Uri::Files(file) => assert_eq!(
+            file,
+            File {
+                path: match store {
+                    None => std::path::absolute(input).unwrap().display().to_string(),
+                    Some(_) => input.into(),
+                },
+                store,
+                format,
+                path_columns: Vec::new(),
+            }
+        ),
+        uri => panic!("expected a file, got {uri:?}"),
+    }
 }
 
 #[rstest]
@@ -260,6 +254,16 @@ fn file_home_expands(#[case] path: &str) {
 #[case::extra_segment("topk://source/books/other", "cannot contain")]
 #[case::all_collections("topk://", "exact collection name")]
 #[case::collection_glob("topk://books*", "exact collection name")]
+#[case::unknown_file_type("data.txt", "cannot tell the file type")]
+#[case::csv_file("data.csv.gz", "import does not read csv files")]
+#[case::no_extension("data/books", "cannot tell the file type")]
+#[case::huggingface_dataset("hf://datasets/org/name", "@~parquet")]
+#[case::elasticsearch_index("http://localhost:19200/articles", "use es://localhost:19200/articles")]
+#[case::elasticsearch_endpoint("https://es.example.com/", "use es+https://es.example.com/<index>")]
+#[case::sqlite_file("./notes.db", "use sqlite:./notes.db#<table>")]
+#[case::column_twice("{lang}/{lang}/x.parquet", "appears twice")]
+#[case::double_star_both_sides("**/{lang}/**/x.parquet", "`**` on both sides")]
+#[case::http_column("https://h/{lang}/x.parquet", "http(s) cannot list folders")]
 fn bad_uris(#[case] input: &str, #[case] fragment: &str) {
     let message = refused(input.parse::<Uri>());
     assert!(message.contains(fragment), "got: {message}");
@@ -274,22 +278,6 @@ fn malformed_uri_redacts_password() {
     assert!(message.contains("bad source uri"), "{message}");
     assert!(!message.contains("hunter2"), "{message}");
     assert_eq!(message.matches(&cause).count(), 1, "{message}");
-}
-
-#[rstest]
-#[case::unknown_file_type("data.txt", "cannot tell the file type")]
-#[case::csv_file("data.csv.gz", "import does not read csv files")]
-#[case::no_extension("data/books", "cannot tell the file type")]
-#[case::huggingface_dataset("hf://datasets/org/name", "@~parquet")]
-#[case::elasticsearch_index("http://localhost:19200/articles", "use es://localhost:19200/articles")]
-#[case::elasticsearch_endpoint("https://es.example.com/", "use es+https://es.example.com/<index>")]
-#[case::sqlite_file("./notes.db", "use sqlite:./notes.db#<table>")]
-#[case::column_twice("{lang}/{lang}/x.parquet", "appears twice")]
-#[case::double_star_both_sides("**/{lang}/**/x.parquet", "`**` on both sides")]
-#[case::http_column("https://h/{lang}/x.parquet", "http(s) cannot list folders")]
-fn bad_files(#[case] input: &str, #[case] fragment: &str) {
-    let message = refused(input.parse::<File>());
-    assert!(message.contains(fragment), "got: {message}");
 }
 
 #[rstest]

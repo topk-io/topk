@@ -16,10 +16,12 @@ impl Field {
             .data_type
             .as_ref()
             .and_then(|ty| ty.data_type.as_ref())
-            .ok_or_else(|| Error::InvalidArgument("field has no data type".into()))?;
+            .ok_or_else(|| invalid!("field has no data type"))?;
+
         if value.as_null().is_some() {
             return Ok(value.clone());
         }
+
         // Container types accept JSON in a string cell (TEXT columns).
         let value = match value.as_string().filter(|_| {
             !matches!(
@@ -112,15 +114,13 @@ impl Field {
                     Some(Inner::String(uri)) => image::Data::try_from(uri.clone())?.bytes().clone(),
                     _ => return Err(Error::CannotCoerce("image")),
                 };
-                let data = image::Data::from_bytes(bytes).ok_or_else(|| {
-                    Error::InvalidArgument("image bytes are not a JPEG or PNG".into())
-                })?;
-                if data.bytes().len() > MAX_IMAGE_BYTES {
-                    return Err(Error::InvalidArgument(format!(
-                        "image is {} bytes, over the {MAX_IMAGE_BYTES} byte limit",
-                        data.bytes().len()
-                    )));
-                }
+                let data = image::Data::from_bytes(bytes)
+                    .ok_or_else(|| invalid!("image bytes are not a JPEG or PNG"))?;
+                ensure!(
+                    data.bytes().len() <= MAX_IMAGE_BYTES,
+                    "image is {} bytes, over the {MAX_IMAGE_BYTES} byte limit",
+                    data.bytes().len()
+                );
                 Value::image(data)
             }
             DataType::Bytes(_) if value.as_binary().is_some() => value.into_owned(),
@@ -146,13 +146,12 @@ impl Field {
             }
             DataType::F32Vector(v) => match value.as_f32_list() {
                 Some(values) => {
-                    if values.len() != v.dimension as usize {
-                        return Err(Error::InvalidArgument(format!(
-                            "vector has {} values, declared dim={}",
-                            values.len(),
-                            v.dimension
-                        )));
-                    }
+                    ensure!(
+                        values.len() == v.dimension as usize,
+                        "vector has {} values, declared dim={}",
+                        values.len(),
+                        v.dimension
+                    );
                     for &number in values {
                         finite(f64::from(number))?;
                     }
@@ -229,10 +228,7 @@ impl Field {
                         None => return Err(Error::CannotCoerce("matrix")),
                     },
                     Some(Inner::Matrix(m)) => {
-                        return Err(Error::InvalidArgument(format!(
-                            "matrix has {} columns, declared cols={cols}",
-                            m.num_cols
-                        )))
+                        bail!("matrix has {} columns, declared cols={cols}", m.num_cols)
                     }
                     _ => {
                         // A flat numeric list as a matrix `cols` wide; multi-vector sources flatten
@@ -240,13 +236,12 @@ impl Field {
                         // `dim` the element width is ambiguous (16 KiB over cols=128 is 32 f32 rows
                         // or 64 f16 rows).
                         let nums = floats(&value).ok_or(Error::CannotCoerce("matrix"))?;
-                        if cols == 0 || nums.len() % cols as usize != 0 {
-                            return Err(Error::InvalidArgument(format!(
-                                "{} values do not divide into cols={cols} (a flat list becomes a matrix \
-                                 cols wide; rows follow from the length)",
-                                nums.len()
-                            )));
-                        }
+                        ensure!(
+                            cols != 0 && nums.len() % cols as usize == 0,
+                            "{} values do not divide into cols={cols} (a flat list becomes a matrix \
+                             cols wide; rows follow from the length)",
+                            nums.len()
+                        );
                         nums
                     }
                 };
@@ -266,14 +261,10 @@ impl Field {
                     MatrixValueType::I8 => {
                         Value::matrix(cols, coerce_numbers::<i8>(&nums, "i8_matrix")?)
                     }
-                    _ => {
-                        return Err(Error::InvalidArgument(
-                            "unsupported matrix element type".into(),
-                        ))
-                    }
+                    _ => bail!("unsupported matrix element type"),
                 }
             }
-            _ => return Err(Error::InvalidArgument("unsupported field type".into())),
+            _ => bail!("unsupported field type"),
         })
     }
 }
@@ -332,12 +323,11 @@ fn dense_floats(
         Some(bytes) => bytes,
         None => {
             let nums = floats(value).ok_or(Error::CannotCoerce(ty))?;
-            if nums.len() != dim as usize {
-                return Err(Error::InvalidArgument(format!(
-                    "vector has {} values, declared dim={dim}",
-                    nums.len()
-                )));
-            }
+            ensure!(
+                nums.len() == dim as usize,
+                "vector has {} values, declared dim={dim}",
+                nums.len()
+            );
             return Ok(nums);
         }
     };
@@ -352,7 +342,7 @@ fn dense_floats(
             .filter(|(width, _)| bytes.len() % width == 0)
             .map(|(width, name)| format!("{} as {name}", bytes.len() / width))
             .collect();
-        return Err(Error::InvalidArgument(format!(
+        bail!(
             "{} bytes does not divide into dim={dim} (a binary cell decodes as a packed \
              little-endian array{})",
             bytes.len(),
@@ -360,7 +350,7 @@ fn dense_floats(
                 true => String::new(),
                 false => format!("; this length is dim {}", dims.join(", ")),
             }
-        )));
+        );
     }
     let width = bytes.len() / dim;
     // Byte vectors read one byte per element; a wider cell would be lossy.
@@ -368,12 +358,11 @@ fn dense_floats(
         schema,
         DataType::U8Vector(_) | DataType::I8Vector(_) | DataType::BinaryVector(_)
     ) {
-        if width != 1 {
-            return Err(Error::InvalidArgument(format!(
-                "{} bytes over dim={dim} is {width} bytes per element, but {ty} reads 1",
-                bytes.len()
-            )));
-        }
+        ensure!(
+            width == 1,
+            "{} bytes over dim={dim} is {width} bytes per element, but {ty} reads 1",
+            bytes.len()
+        );
         return Ok(match schema {
             DataType::I8Vector(_) => bytes.iter().map(|&b| b as i8 as f64).collect(),
             _ => bytes.iter().map(|&b| f64::from(b)).collect(),
@@ -398,13 +387,11 @@ fn dense_floats(
             .iter()
             .map(|&c| f64::from_le_bytes(c))
             .collect(),
-        _ => {
-            return Err(Error::InvalidArgument(format!(
-                "{} bytes over dim={dim} is {width} bytes per element; a packed binary cell \
-                 holds 2 (f16), 4 (f32) or 8 (f64) bytes per element",
-                bytes.len()
-            )))
-        }
+        _ => bail!(
+            "{} bytes over dim={dim} is {width} bytes per element; a packed binary cell \
+             holds 2 (f16), 4 (f32) or 8 (f64) bytes per element",
+            bytes.len()
+        ),
     })
 }
 
@@ -438,13 +425,12 @@ fn sparse_pairs(value: &Value, ty: &'static str) -> Result<(Vec<u32>, Vec<f64>),
                 (Some(indices), Some(values)) => {
                     let indices = ints(indices).ok_or(Error::CannotCoerce(ty))?;
                     let values = floats(values).ok_or(Error::CannotCoerce(ty))?;
-                    if indices.len() != values.len() {
-                        return Err(Error::InvalidArgument(format!(
-                            "sparse vector has {} indices and {} values",
-                            indices.len(),
-                            values.len()
-                        )));
-                    }
+                    ensure!(
+                        indices.len() == values.len(),
+                        "sparse vector has {} indices and {} values",
+                        indices.len(),
+                        values.len()
+                    );
                     let mut pairs = Vec::with_capacity(indices.len());
                     for (index, value) in indices.into_iter().zip(values) {
                         let index = u32::try_from(index).map_err(|_| Error::CannotCoerce(ty))?;

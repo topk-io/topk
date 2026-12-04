@@ -47,10 +47,10 @@ impl FromStr for Filter {
 
     fn from_str(filter: &str) -> Result<Filter, Error> {
         serde_json::from_str(filter).map(Filter).map_err(|e| {
-            Error::InvalidArgument(format!(
+            invalid!(
                 "filter {filter:?} is not a JSON object — elasticsearch filters are query DSL \
                  objects, e.g. '{{\"range\": {{\"year\": {{\"gt\": 2000}}}}}}' ({e})"
-            ))
+            )
         })
     }
 }
@@ -82,9 +82,7 @@ impl Es {
         if let Some(credentials) = credentials {
             transport = transport.auth(credentials);
         }
-        let transport = transport
-            .build()
-            .map_err(|e| Error::InvalidArgument(e.to_string()))?;
+        let transport = transport.build().map_err(|e| invalid!("{e}"))?;
 
         Ok(Es {
             client: Elasticsearch::new(transport),
@@ -102,17 +100,16 @@ impl Es {
             .error_for_status_code()?
             .json()
             .await?;
-        if mappings.len() != 1 {
-            return Err(Error::InvalidArgument(format!(
-                "index {:?} resolves to {} indices; select exactly one",
-                self.index,
-                mappings.len()
-            )));
-        }
+        ensure!(
+            mappings.len() == 1,
+            "index {:?} resolves to {} indices; select exactly one",
+            self.index,
+            mappings.len()
+        );
         let (from, mapping) = mappings
             .into_iter()
             .next()
-            .ok_or_else(|| Error::InvalidArgument("index has no mapping".into()))?;
+            .ok_or_else(|| invalid!("index has no mapping"))?;
         let fields = mapping
             .into_iter()
             .map(|(name, field)| {
@@ -132,9 +129,7 @@ impl Es {
                 Ok((name, field))
             })
             .collect::<Result<BTreeMap<_, _>, topk_es::Error>>()
-            .map_err(|error| {
-                Error::InvalidArgument(format!("index {from:?}: unreadable mapping: {error}"))
-            })?;
+            .map_err(|error| invalid!("index {from:?}: unreadable mapping: {error}"))?;
         Ok(Table {
             file_schema: Vec::new(),
             from: SourceLocation::Object(from),
@@ -205,12 +200,7 @@ impl Es {
                 };
                 Some((current, page))
             }
-            Some(other) => {
-                return Err(Error::InvalidArgument(format!(
-                    "resume cursor {other} does not fit {}",
-                    scan.from
-                )))
-            }
+            Some(other) => bail!("resume cursor {other} does not fit {}", scan.from),
         };
         let open = start
             .as_ref()
@@ -249,10 +239,12 @@ impl Es {
                                 topk_rs::proto::v1::data::Value::string(hit.id),
                             )],
                             |mut row, (key, value)| {
-                                row.push((key, topk_rs::proto::v1::data::Value::try_from(value)?));
-                                Ok::<_, topk_rs::Error>(row)
+                                let value = topk_rs::proto::v1::data::Value::try_from(value)
+                                    .map_err(|e| Error::from(e).at(None, &key))?;
+                                row.push((key, value));
+                                Ok::<_, Error>(row)
                             },
-                        ).map_err(Error::from)
+                        )
                     }).collect();
                     yield ReadEvent::Rows { part: PartId::Scan, after, first: read, rows };
                     read += count;
@@ -325,9 +317,7 @@ impl Es {
                 });
             }
             if page.hits.hits.last().is_some_and(|hit| hit.sort.is_empty()) {
-                return Err(Error::InvalidArgument(
-                    "Elasticsearch page has no continuation sort key".into(),
-                ));
+                bail!("Elasticsearch page has no continuation sort key");
             }
             Ok(page)
         }

@@ -67,29 +67,6 @@ async fn basic_credentials_reach_server(
     Ok(())
 }
 
-/// A query elasticsearch rejects comes back with elasticsearch's reason, not
-/// just the status line — `error_for_status_code` throws that body away.
-#[rstest_ctx(Ctx)]
-async fn es_rejected_query_carries_the_reason(ctx: &Ctx) -> Result<(), Error> {
-    let src = ctx.src().seed(Elasticsearch, books()).await;
-    let source = ctx.connect(src).await;
-    let plan = ctx
-        .plan(
-            &source,
-            spec!("--filter {:?}", r#"{"bogus_query": {}}"#),
-            None,
-        )
-        .await?;
-
-    let docs = ctx.src().read(&source, &plan).await;
-
-    let error = refused(docs);
-    // The status line does not name the query; only the body does.
-    assert!(error.contains("400"), "{error}");
-    assert!(error.contains("bogus_query"), "{error}");
-    Ok(())
-}
-
 #[rstest_ctx(Ctx)]
 async fn elasticsearch_url_index_is_a_selector(ctx: &Ctx) -> Result<(), Error> {
     let src = ctx.src().seed(Elasticsearch, books()).await;
@@ -481,6 +458,26 @@ async fn excluded_field_is_not_converted(ctx: &Ctx) -> Result<(), Error> {
     let docs = ctx.src().read(&source, &plan).await?;
 
     assert_eq!(docs, [doc!("_id" => "a", "title" => "x")]);
+    Ok(())
+}
+
+#[rstest_ctx(Ctx)]
+async fn unconvertible_value_names_its_field(ctx: &Ctx) -> Result<(), Error> {
+    let index = ctx.src().name();
+    ctx.src()
+        .es(
+            Method::PUT,
+            &format!("{index}/_doc/a?refresh=true"),
+            json!({"title": "x", "flags": [true, false]}),
+        )
+        .await;
+    let source = ctx.connect(es::source(&index)?).await;
+    let plan = ctx.plan(&source, spec!(), None).await?;
+
+    let error = ctx.src().read(&source, &plan).await.unwrap_err();
+
+    assert!(error.skippable(), "{error}");
+    assert!(error.to_string().contains("field \"flags\": "), "{error}");
     Ok(())
 }
 

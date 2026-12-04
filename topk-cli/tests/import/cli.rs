@@ -85,10 +85,28 @@ async fn skipped_rows_are_listed(ctx: &Ctx, #[case] format: &str, #[case] snapsh
 }
 
 #[rstest_ctx(Ctx)]
-#[case::import_summary("", "--yes", "import_prints_a_summary")]
+async fn import_prints_a_summary(ctx: &Ctx) {
+    let src = ctx.src().docs(books());
+    let dst = ctx.dest();
+
+    let run = topk!(ctx, "import {src} --to {dst} --yes");
+
+    snap!(ctx, "import_prints_a_summary", run);
+    assert!(!run.stderr.contains("mockingbird"), "{run:?}");
+    assert!(!run.stderr.contains("Average:"), "{run:?}");
+    assert!(!run.stderr.contains("sample, up to"), "{run:?}");
+}
+
+#[rstest_ctx(Ctx)]
 #[case::plan_only("", "--partition author --dry-run", "dry_run_prints_the_plan")]
 #[case::api_key_dry_run("TOPK_API_KEY=unused -o json", "--dry-run", "dry_run_with_an_api_key")]
-async fn book_commands(
+#[case::dry_run_write_options(
+    "",
+    "--dry-run --yes --continue-on-error --concurrency 2 --batch-bytes 1MiB",
+    "dry_run_ignores_write_options"
+)]
+#[case::yes_without_tty("-o json", "", "yes_required_without_tty")]
+async fn book_commands_write_nothing(
     ctx: &Ctx,
     #[case] globals: &str,
     #[case] flags: &str,
@@ -103,6 +121,8 @@ async fn book_commands(
     assert!(!run.stderr.contains("mockingbird"), "{run:?}");
     assert!(!run.stderr.contains("Average:"), "{run:?}");
     assert!(!run.stderr.contains("sample, up to"), "{run:?}");
+    assert!(!ctx.path("state").exists());
+    assert_eq!(ctx.dest().schema().await, None);
 }
 
 #[rstest_ctx(Ctx)]
@@ -324,33 +344,6 @@ async fn dry_run_without_credentials(ctx: &Ctx) {
     let run = anon!(ctx, "import {src} --to c --dry-run");
 
     snap!(ctx, "dry_run_without_credentials", run);
-}
-
-#[rstest_ctx(Ctx)]
-async fn dry_run_ignores_write_options(ctx: &Ctx) {
-    let src = ctx.src().docs(books());
-    let dst = ctx.dest();
-
-    let run = topk!(
-        ctx,
-        "import {src} --to {dst} --dry-run --yes --continue-on-error --concurrency 2 --batch-bytes 1MiB"
-    );
-
-    snap!(ctx, "dry_run_ignores_write_options", run);
-    assert!(!ctx.path("state").exists());
-    assert_eq!(ctx.dest().schema().await, None);
-}
-
-#[rstest_ctx(Ctx)]
-async fn yes_required_without_tty(ctx: &Ctx) {
-    let src = ctx.src().docs(books());
-    let dst = ctx.dest();
-
-    let run = topk!(ctx, "-o json import {src} --to {dst}");
-
-    snap!(ctx, "yes_required_without_tty", run);
-    assert!(!ctx.path("state").exists());
-    assert_eq!(ctx.dest().schema().await, None);
 }
 
 #[rstest_ctx(Ctx)]

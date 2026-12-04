@@ -53,23 +53,21 @@ impl Uri {
         requested_format: Option<Format>,
     ) -> Result<Self, Error> {
         let saved = Self::parse(saved_source, format)
-            .map_err(|error| Error::InvalidArgument(format!("{error}; start a new import")))?;
+            .map_err(|error| invalid!("{error}; start a new import"))?;
         if let Some(requested) = requested_format {
-            if !matches!(&saved, Self::Files(file) if file.format == requested) {
-                return Err(Error::InvalidArgument(
-                    "cannot change the saved input format; start a new import".into(),
-                ));
-            }
+            ensure!(
+                matches!(&saved, Self::Files(file) if file.format == requested),
+                "cannot change the saved input format; start a new import"
+            );
         }
         let supplied = supplied
             .map(|source| Self::parse(source, format.or(requested_format)))
             .transpose()?;
         if let (Self::Files(saved), Some(Self::Files(supplied))) = (&saved, &supplied) {
-            if saved.format != supplied.format {
-                return Err(Error::InvalidArgument(
-                    "cannot change the saved input format; start a new import".into(),
-                ));
-            }
+            ensure!(
+                saved.format == supplied.format,
+                "cannot change the saved input format; start a new import"
+            );
         }
         let uri = match supplied {
             Some(uri) if uri.to_string() != saved_source => {
@@ -78,21 +76,17 @@ impl Uri {
                         && matches!((std::fs::canonicalize(&a.path), std::fs::canonicalize(&b.path)),
                             (Ok(a), Ok(b)) if a == b))
                 {
-                    return Err(Error::InvalidArgument(format!(
-                        "saved run reads {:?}, not {}",
-                        saved_source, uri
-                    )));
+                    bail!("saved run reads {:?}, not {}", saved_source, uri);
                 }
                 saved
             }
             Some(uri) => uri,
             None => saved,
         };
-        if uri.password() == Some("***") {
-            return Err(Error::InvalidArgument(
-                "saved run needs source credentials again; its saved URL omits the password".into(),
-            ));
-        }
+        ensure!(
+            uri.password() != Some("***"),
+            "saved run needs source credentials again; its saved URL omits the password"
+        );
         Ok(uri)
     }
 
@@ -125,14 +119,10 @@ impl FromStr for Uri {
 impl Uri {
     pub fn parse(s: &str, format: Option<Format>) -> Result<Self, Error> {
         let s = s.trim();
-        if s.is_empty() {
-            return Err(Error::InvalidArgument("empty source uri".into()));
-        }
+        ensure!(!s.is_empty(), "empty source uri");
         let non_file = |uri| match format {
             None => Ok(uri),
-            Some(_) => Err(Error::InvalidArgument(
-                "--format is only supported for file sources".into(),
-            )),
+            Some(_) => Err(invalid!("--format is only supported for file sources")),
         };
         let decode = |value: &str| -> Result<String, Error> {
             if value.as_bytes().iter().enumerate().any(|(i, b)| {
@@ -142,43 +132,44 @@ impl Uri {
                         .get(i + 1..i + 3)
                         .is_some_and(|bytes| bytes.iter().all(u8::is_ascii_hexdigit))
             }) {
-                return Err(Error::InvalidArgument(
-                    "invalid percent encoding in source path or object".into(),
-                ));
+                bail!("invalid percent encoding in source path or object");
             }
             percent_decode_str(value)
                 .decode_utf8()
                 .map(|value| value.into_owned())
-                .map_err(|_| Error::InvalidArgument("source path or object is not UTF-8".into()))
+                .map_err(|_| invalid!("source path or object is not UTF-8"))
         };
+
         if let Some(rest) = s.strip_prefix("topk://") {
-            if rest.contains('@') {
-                return Err(Error::InvalidArgument(
-                    "topk:// does not take an API key; use --project-id".into(),
-                ));
-            }
+            ensure!(
+                !rest.contains('@'),
+                "topk:// does not take an API key; use --project-id"
+            );
             let (collection, project_id) = match rest.split_once('/') {
                 Some((project, collection)) => (
                     collection,
-                    Some(project.parse::<ProjectId>().map_err(|_| {
-                        Error::InvalidArgument(format!("invalid project ID: {project:?}"))
-                    })?),
+                    Some(
+                        project
+                            .parse::<ProjectId>()
+                            .map_err(|_| invalid!("invalid project ID: {project:?}"))?,
+                    ),
                 ),
                 None => (rest, None),
             };
-            if collection.contains('/') {
-                return Err(Error::InvalidArgument(
-                    "topk:// collection names cannot contain '/'".into(),
-                ));
-            }
-            if collection.is_empty() || collection.contains(['*', '?']) {
-                return Err(Error::InvalidArgument("topk:// needs an exact collection name, e.g. topk://books or topk://project/books".into()));
-            }
+            ensure!(
+                !collection.contains('/'),
+                "topk:// collection names cannot contain '/'"
+            );
+            ensure!(
+                !collection.is_empty() && !collection.contains(['*', '?']),
+                "topk:// needs an exact collection name, e.g. topk://books or topk://project/books"
+            );
             return non_file(Uri::Topk {
                 collection: collection.to_string(),
                 project: project_id,
             });
         }
+
         let elastic = [
             ("elasticsearch://", "http"),
             ("elasticsearch+http://", "http"),
@@ -211,9 +202,7 @@ impl Uri {
                 || index == "_all"
                 || url.fragment().is_some()
             {
-                return Err(Error::InvalidArgument(
-                    "elasticsearch source requires one index, e.g. es://host/orders".into(),
-                ));
+                bail!("elasticsearch source requires one index, e.g. es://host/orders");
             }
             url.set_path("/");
             return non_file(Uri::Elasticsearch {
@@ -221,6 +210,7 @@ impl Uri {
                 index,
             });
         }
+
         if let Some(path) = s
             .strip_prefix("sqlite://")
             .or_else(|| s.strip_prefix("sqlite:"))
@@ -229,9 +219,7 @@ impl Uri {
                 .split_once('#')
                 .filter(|(_, object)| !object.is_empty())
                 .ok_or_else(|| {
-                    Error::InvalidArgument(format!(
-                        "sqlite source requires #<table>, e.g. sqlite:{path}#orders"
-                    ))
+                    invalid!("sqlite source requires #<table>, e.g. sqlite:{path}#orders")
                 })?;
             return non_file(Uri::Sqlite {
                 path: std::path::absolute(&*shellexpand::tilde(&decode(path)?))?
@@ -240,15 +228,14 @@ impl Uri {
                 object: decode(object)?,
             });
         }
+
         if matches!(
             s.split_once("://").map(|(scheme, _)| scheme),
             Some("postgres" | "postgresql" | "mysql" | "mariadb" | "mongodb" | "mongodb+srv")
         ) {
             let input = if matches!(s.split('#').next(), Some("mongodb://" | "mongodb+srv://")) {
                 let connection = std::env::var("MONGODB_URI").map_err(|_| {
-                    Error::InvalidArgument(
-                        "bare mongodb:// needs MONGODB_URI set, or pass the full URL".into(),
-                    )
+                    invalid!("bare mongodb:// needs MONGODB_URI set, or pass the full URL")
                 })?;
                 match s.split_once('#') {
                     Some((_, object)) => format!(
@@ -260,21 +247,18 @@ impl Uri {
             } else {
                 s.to_string()
             };
+
             if input.starts_with("mongodb://") || input.starts_with("mongodb+srv://") {
                 let (address, object) = input.split_once('#').unwrap_or((&input, ""));
                 let connection: ConnectionString = address.parse()?;
-                if connection.default_database.is_none() {
-                    return Err(Error::InvalidArgument(
-                        "mongodb url must include a database, e.g. mongodb://host/dbname#collection"
-                            .into(),
-                    ));
-                }
-                if object.is_empty() {
-                    return Err(Error::InvalidArgument(
-                        "mongodb source requires #<collection>, e.g. mongodb://host/db#products"
-                            .into(),
-                    ));
-                }
+                ensure!(
+                    connection.default_database.is_some(),
+                    "mongodb url must include a database, e.g. mongodb://host/dbname#collection"
+                );
+                ensure!(
+                    !object.is_empty(),
+                    "mongodb source requires #<collection>, e.g. mongodb://host/db#products"
+                );
                 let locator = match address.split_once('@') {
                     Some((userinfo, rest))
                         if connection
@@ -293,15 +277,16 @@ impl Uri {
                     object: decode(object)?,
                 });
             }
+
             let mut url = url(&input)?;
             let object = decode(
                 url.fragment()
                     .filter(|object| !object.is_empty())
                     .ok_or_else(|| {
-                        Error::InvalidArgument(format!(
+                        invalid!(
                             "{scheme} source requires #<table>, e.g. {scheme}://host/db#orders",
                             scheme = url.scheme()
-                        ))
+                        )
                     })?,
             )?;
             url.set_fragment(None);
@@ -316,6 +301,7 @@ impl Uri {
                 },
             });
         }
+
         Ok(Uri::Files(File::parse(s, format)?))
     }
 }

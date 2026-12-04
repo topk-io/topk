@@ -157,18 +157,16 @@ impl Query {
                 let mark = match &self.key {
                     Some(column) => {
                         let from = self.from.value();
-                        let array = batch.column_by_name(column).ok_or_else(|| {
-                            Error::InvalidArgument(format!(
-                                "{from}: missing SQL resume key {column:?}"
-                            ))
-                        })?;
+                        let array = batch
+                            .column_by_name(column)
+                            .ok_or_else(|| invalid!("{from}: missing SQL resume key {column:?}"))?;
                         Cursor::Sql {
                             column: column.clone(),
                             value: arrow::value(array, end - 1).and_then(text).map_err(
                                 |error| {
-                                    Error::InvalidArgument(format!(
+                                    invalid!(
                                         "{from}: cannot encode SQL resume key {column:?}: {error}"
-                                    ))
+                                    )
                                 },
                             )?,
                         }
@@ -182,7 +180,9 @@ impl Query {
                             .iter()
                             .zip(batch.columns())
                             .map(|(field, array)| {
-                                Ok((field.name().clone(), arrow::value(array, row)?))
+                                let value = arrow::value(array, row)
+                                    .map_err(|e| e.at(None, field.name()))?;
+                                Ok((field.name().clone(), value))
                             })
                             .collect::<Result<Record, Error>>()
                     })
