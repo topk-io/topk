@@ -31,9 +31,6 @@ use crate::proto::v1::control::{field_index::Index, field_type::DataType, FieldS
 use crate::proto::v1::data::LogicalExpr;
 use crate::query::field;
 
-mod parse;
-use parse::{Clause, Value};
-
 /// Longest query text, in characters.
 pub const MAX_TEXT_LENGTH: usize = 4096;
 /// Most filters in one query; a router expression takes at most 32 operands.
@@ -107,12 +104,192 @@ impl Kind {
     }
 }
 
+enum Clause {
+    Text(String),
+    Field(Field),
+}
+
+/// `-name:value`
+struct Field {
+    /// Byte offset of the clause in the input.
+    at: usize,
+    negated: bool,
+    name: String,
+    value: Value,
+}
+
+enum Value {
+    Literal(String),
+    /// At least one bound.
+    Range {
+        lo: Option<Bound>,
+        hi: Option<Bound>,
+    },
+}
+
+struct Bound {
+    value: String,
+    inclusive: bool,
+}
+
+struct Parser<'a> {
+    s: &'a str,
+    pos: usize,
+}
+
+impl Parser<'_> {
+    fn clause(&mut self) -> Result<Clause, Error> {
+        let at = self.pos;
+        let negated = self.eat('-');
+        match self.name() {
+            Some(name) => Ok(Clause::Field(Field {
+                at,
+                negated,
+                name,
+                value: self.value()?,
+            })),
+            None => {
+                self.pos = at;
+                Ok(Clause::Text(self.word()))
+            }
+        }
+    }
+
+    /// `name:` before a value. A name starts with a letter or `_`, so `16:9` is text, and so are
+    /// `x: …`, `x::y` and `x://y`.
+    fn name(&mut self) -> Option<String> {
+        let rest = self.rest();
+        if !rest.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+            return None;
+        }
+        let len = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))?;
+        let after = rest[len..].strip_prefix(':')?;
+        if after.is_empty()
+            || after.starts_with(char::is_whitespace)
+            || after.starts_with(':')
+            || after.starts_with("//")
+        {
+            return None;
+        }
+        let name = rest[..len].to_string();
+        self.pos += len + 1;
+        Some(name)
+    }
+
+    fn value(&mut self) -> Result<Value, Error> {
+        match self.peek() {
+            Some(q @ ('"' | '\'')) => Ok(Value::Literal(self.quoted(q)?)),
+            Some('>' | '<') => {
+                let greater = self.eat('>') || !self.eat('<');
+                let inclusive = self.eat('=');
+                let at = self.pos;
+                let value = self.word();
+                if value.is_empty() {
+                    return Err(Error::new(at, "expected a value"));
+                }
+                let bound = Some(Bound { value, inclusive });
+                Ok(match greater {
+                    true => Value::Range {
+                        lo: bound,
+                        hi: None,
+                    },
+                    false => Value::Range {
+                        lo: None,
+                        hi: bound,
+                    },
+                })
+            }
+            _ => {
+                let word = self.word();
+                let bound = |v: &str| {
+                    (!v.is_empty()).then(|| Bound {
+                        value: v.to_string(),
+                        inclusive: true,
+                    })
+                };
+                Ok(match word.split_once("..") {
+                    Some(("", "")) => return Err(Error::new(self.pos, "expected a value")),
+                    Some((lo, hi)) => Value::Range {
+                        lo: bound(lo),
+                        hi: bound(hi),
+                    },
+                    None => Value::Literal(word),
+                })
+            }
+        }
+    }
+
+    /// Reads `<q>…<q>`, where `\<q>` and `\\` are escapes; returns the unescaped text.
+    fn quoted(&mut self, q: char) -> Result<String, Error> {
+        let start = self.pos;
+        let mut text = String::new();
+        let mut escaped = false;
+        for (i, c) in self.s[start + 1..].char_indices() {
+            match (escaped, c) {
+                (false, '\\') => escaped = true,
+                (false, c) if c == q => {
+                    self.pos = start + 1 + i + 1;
+                    return Ok(text);
+                }
+                (true, c) if c != q && c != '\\' => {
+                    text.push('\\');
+                    text.push(c);
+                    escaped = false;
+                }
+                (_, c) => {
+                    text.push(c);
+                    escaped = false;
+                }
+            }
+        }
+        Err(Error::new(start, format!("unterminated `{q}`")))
+    }
+
+    fn word(&mut self) -> String {
+        let len = self
+            .rest()
+            .find(char::is_whitespace)
+            .unwrap_or(self.rest().len());
+        let word = self.rest()[..len].to_string();
+        self.pos += len;
+        word
+    }
+
+    fn eat(&mut self, c: char) -> bool {
+        let ok = self.peek() == Some(c);
+        if ok {
+            self.pos += c.len_utf8();
+        }
+        ok
+    }
+
+    fn skip_ws(&mut self) {
+        self.pos += self.rest().len() - self.rest().trim_start().len();
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.rest().chars().next()
+    }
+
+    fn rest(&self) -> &str {
+        &self.s[self.pos..]
+    }
+}
+
 /// Compiles `input` against `schema`.
 pub fn compile(input: &str, schema: &HashMap<String, FieldSpec>) -> Result<Search, Error> {
+    let mut p = Parser { s: input, pos: 0 };
     let mut text = vec![];
     let mut filters = vec![];
-    for clause in parse::parse(input)? {
-        let f = match clause {
+    loop {
+        p.skip_ws();
+        if p.rest().is_empty() {
+            break;
+        }
+        if p.rest().split_whitespace().next() == Some("OR") {
+            return Err(Error::new(p.pos, "OR is not supported"));
+        }
+        let f = match p.clause()? {
             Clause::Text(t) => {
                 text.push(t);
                 continue;
@@ -222,21 +399,30 @@ mod tests {
     #[rstest]
     #[case::text_only("large language models", "large language models", vec![])]
     #[case::quotes_and_url("\"diffusion model\" https://x.org", "\"diffusion model\" https://x.org", vec![])]
-    #[case::text_eq("llm title:\"Deep Learning\"", "llm", vec![field("title").eq("Deep Learning")])]
-    #[case::keyword_match("llm tags:\"rust async\"", "llm", vec![field("tags").match_all("rust async")])]
-    #[case::integer_range("llm date:2020..2023", "llm", vec![field("date").gte(2020_i64).and(field("date").lte(2023_i64))])]
-    #[case::open_bounds("llm date:>2020 date:<=2023", "llm", vec![field("date").gt(2020_i64), field("date").lte(2023_i64)])]
-    #[case::float_eq("llm rank:0.5", "llm", vec![field("rank").eq(0.5_f64)])]
-    #[case::negated_bool("llm -live:true", "llm", vec![LogicalExpr::not(field("live").eq(true))])]
-    #[case::text_around_filters("llm date:2020 agents", "llm agents", vec![field("date").eq(2020_i64)])]
+    #[case::unpaired_quote("\"diffusion", "\"diffusion", vec![])]
     #[case::parentheses("rust (programming language)", "rust (programming language)", vec![])]
     #[case::caret("x^2 equation", "x^2 equation", vec![])]
     #[case::leading_slash("/r/rust subreddit", "/r/rust subreddit", vec![])]
     #[case::double_colon("rust std::vec docs", "rust std::vec docs", vec![])]
     #[case::ratio("aspect ratio 16:9", "aspect ratio 16:9", vec![])]
     #[case::clock("meeting at 10:30", "meeting at 10:30", vec![])]
+    #[case::trailing_colon("llm note:", "llm note:", vec![])]
     #[case::leading_dash("temperature -5 degrees", "temperature -5 degrees", vec![])]
+    #[case::text_around_filters("llm date:2020 agents", "llm agents", vec![field("date").eq(2020_i64)])]
+    #[case::text_eq("llm title:\"Deep Learning\"", "llm", vec![field("title").eq("Deep Learning")])]
+    #[case::bare_value("llm title:1706.03762", "llm", vec![field("title").eq("1706.03762")])]
+    #[case::single_quoted("llm title:'Deep Learning'", "llm", vec![field("title").eq("Deep Learning")])]
+    #[case::escaped_quote("llm title:\"a \\\"b\\\"\"", "llm", vec![field("title").eq("a \"b\"")])]
+    #[case::escaped_single_quote("llm title:'don\\'t stop'", "llm", vec![field("title").eq("don't stop")])]
+    #[case::double_quote_in_single("llm title:'say \"hi\"'", "llm", vec![field("title").eq("say \"hi\"")])]
+    #[case::apostrophe_in_value("llm title:o'brien", "llm", vec![field("title").eq("o'brien")])]
     #[case::regex_chars_are_literal("llm title:/a.*/", "llm", vec![field("title").eq("/a.*/")])]
+    #[case::keyword_match("llm tags:\"rust async\"", "llm", vec![field("tags").match_all("rust async")])]
+    #[case::integer_range("llm date:2020..2023", "llm", vec![field("date").gte(2020_i64).and(field("date").lte(2023_i64))])]
+    #[case::open_range("llm date:2023..", "llm", vec![field("date").gte(2023_i64)])]
+    #[case::open_bounds("llm date:>2020 date:<=2023", "llm", vec![field("date").gt(2020_i64), field("date").lte(2023_i64)])]
+    #[case::float_eq("llm rank:0.5", "llm", vec![field("rank").eq(0.5_f64)])]
+    #[case::negated_bool("llm -live:true", "llm", vec![LogicalExpr::not(field("live").eq(true))])]
     fn test_compile(#[case] input: &str, #[case] text: &str, #[case] filters: Vec<LogicalExpr>) {
         let search = compile(input, &schema()).unwrap();
         assert_eq!(
@@ -249,9 +435,13 @@ mod tests {
     }
 
     #[rstest]
-    #[case::parse_error("llm title:\"abc", 10, "unterminated `\"`")]
-    #[case::empty_bound("llm date:>", 10, "expected a value")]
+    #[case::unterminated_quote("llm title:\"abc", 10, "unterminated `\"`")]
+    #[case::unterminated_single_quote("llm title:'abc", 10, "unterminated `'`")]
+    #[case::empty_greater("llm date:>", 10, "expected a value")]
+    #[case::empty_at_most("llm date:<=", 11, "expected a value")]
+    #[case::empty_range("llm date:..", 11, "expected a value")]
     #[case::unknown_field("llm yaer:2020", 4, "unknown field `yaer`")]
+    #[case::negated_offset("llm  -yaer:2020", 5, "unknown field `yaer`")]
     #[case::reserved_field("llm _secret:x", 4, "unknown field `_secret`")]
     #[case::semantic_field("llm text:\"x\"", 4, "`text` can't be filtered")]
     #[case::ngram_field("llm body:x", 4, "`body` can't be filtered")]
