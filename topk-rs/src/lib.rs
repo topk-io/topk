@@ -7,7 +7,6 @@ pub use error::Error;
 pub mod json;
 
 pub mod client;
-pub mod dsl;
 pub use client::Client;
 pub use client::ClientConfig;
 pub use client::CollectionClient;
