@@ -82,7 +82,7 @@ impl AsyncTestContext for Ctx {
 
         let owner = client("TOPK_WEB_OWNER_API_KEY");
         let run = Uuid::new_v4().simple().to_string();
-        owner.web(None).ingest(web_pages::docs(&run)).await.unwrap();
+        owner.web().ingest(web_pages::docs(&run)).await.unwrap();
 
         Self {
             owner,
@@ -93,6 +93,7 @@ impl AsyncTestContext for Ctx {
 }
 
 #[rstest_ctx(Ctx)]
+#[ignore = "needs the seeded web collection"]
 async fn search(ctx: &Ctx) {
     let run = &ctx.run;
     let docs = web_pages::docs(run);
@@ -141,7 +142,7 @@ async fn search(ctx: &Ctx) {
             .iter()
             .map(|t| format!("{t} title:{run}{suffix}"))
             .collect();
-        let results = ctx.owner.web(None).search(queries, K).await.unwrap();
+        let results = ctx.owner.web().search(queries, K).await.unwrap();
         assert_eq!(results.len(), TEXTS.len());
 
         for (text, got) in TEXTS.iter().zip(&results) {
@@ -206,7 +207,7 @@ async fn search(ctx: &Ctx) {
     let query = format!("{} title:{run}", TEXTS[0]);
     let results = ctx
         .owner
-        .web(None)
+        .web()
         .search(
             vec![query.clone(), format!("{} title:{none}", TEXTS[1]), query],
             K,
@@ -220,6 +221,7 @@ async fn search(ctx: &Ctx) {
 }
 
 #[rstest_ctx(Ctx)]
+#[ignore = "needs the seeded web collection"]
 async fn ingest_rejects_oversized_partition(ctx: &Ctx) {
     // Identical texts get one assignment, so every document lands in one partition: ~36 MB of
     // text embeds to ~200 MB with the fake model, above a writer's request limit (buffer × 1.1).
@@ -234,7 +236,7 @@ async fn ingest_rejects_oversized_partition(ctx: &Ctx) {
         })
         .collect();
 
-    let err = ctx.owner.web(None).ingest(docs).await.unwrap_err();
+    let err = ctx.owner.web().ingest(docs).await.unwrap_err();
     assert!(matches!(err, Error::InvalidArgument(_)), "{err:?}");
 }
 
@@ -245,12 +247,9 @@ async fn ingest_rejects_oversized_partition(ctx: &Ctx) {
 #[case::eleven_queries(11, 1, false)]
 #[case::k_zero(1, 0, false)]
 #[case::k_eleven(1, 11, false)]
+#[ignore = "needs the seeded web collection"]
 async fn search_bounds(ctx: &Ctx, #[case] queries: usize, #[case] k: u32, #[case] ok: bool) {
-    let result = ctx
-        .owner
-        .web(None)
-        .search(vec!["llm".into(); queries], k)
-        .await;
+    let result = ctx.owner.web().search(vec!["llm".into(); queries], k).await;
     match (ok, result) {
         (true, Ok(results)) => assert_eq!(results.len(), queries),
         (false, Err(Error::InvalidArgument(_))) => {}
@@ -261,8 +260,9 @@ async fn search_bounds(ctx: &Ctx, #[case] queries: usize, #[case] k: u32, #[case
 #[rstest_ctx(Ctx)]
 #[case::at_limit(4096, true)]
 #[case::over_limit(4097, false)]
+#[ignore = "needs the seeded web collection"]
 async fn search_text_length(ctx: &Ctx, #[case] len: usize, #[case] ok: bool) {
-    let result = ctx.owner.web(None).search(vec!["a".repeat(len)], 1).await;
+    let result = ctx.owner.web().search(vec!["a".repeat(len)], 1).await;
     match (ok, result) {
         (true, Ok(_)) | (false, Err(Error::InvalidArgument(_))) => {}
         (_, result) => panic!("expected ok={ok}, got {result:?}"),
@@ -270,10 +270,11 @@ async fn search_text_length(ctx: &Ctx, #[case] len: usize, #[case] ok: bool) {
 }
 
 #[rstest_ctx(Ctx)]
+#[ignore = "needs the seeded web collection"]
 async fn search_rejects_invalid_query(ctx: &Ctx) {
     let err = ctx
         .owner
-        .web(None)
+        .web()
         .search(vec!["llm".into(), "llm nope:x".into()], 1)
         .await
         .unwrap_err();
@@ -284,18 +285,17 @@ async fn search_rejects_invalid_query(ctx: &Ctx) {
 }
 
 #[rstest_ctx(Ctx)]
-#[case::default_collection(None)]
-#[case::pinned_collection(Some(COLLECTION))]
-async fn customer_searches_but_cannot_ingest(ctx: &Ctx, #[case] collection: Option<&str>) {
+#[ignore = "needs the seeded web collection"]
+async fn customer_searches_but_cannot_ingest(ctx: &Ctx) {
     ctx.customer
-        .web(collection)
+        .web()
         .search(vec!["llm".into()], 1)
         .await
         .unwrap();
 
     let err = ctx
         .customer
-        .web(collection)
+        .web()
         .ingest(web_pages::docs(&ctx.run))
         .await
         .unwrap_err();
@@ -306,6 +306,7 @@ async fn customer_searches_but_cannot_ingest(ctx: &Ctx, #[case] collection: Opti
 }
 
 #[rstest_ctx(Ctx)]
+#[ignore = "needs the seeded web collection"]
 async fn forged_web_origin_is_rejected(ctx: &Ctx) {
     let owner = ctx.owner_with(&[("x-topk-request-origin", "web")]);
     let doc = Document::from([
@@ -326,9 +327,10 @@ async fn forged_web_origin_is_rejected(ctx: &Ctx) {
 #[rstest_ctx(Ctx)]
 #[case::ingest_missing(false)]
 #[case::search_missing(true)]
+#[ignore = "needs the seeded web collection"]
 async fn missing_web_collection_is_not_default(ctx: &Ctx, #[case] search: bool) {
     let collection = format!("missing-{}", Uuid::new_v4().simple());
-    let web = ctx.owner.web(Some(&collection));
+    let web = ctx.owner_with(&[("x-topk-collection", &collection)]).web();
 
     let error = if search {
         web.search(vec!["llm".into()], 1).await.map(|_| ())
@@ -341,14 +343,11 @@ async fn missing_web_collection_is_not_default(ctx: &Ctx, #[case] search: bool) 
 }
 
 #[rstest_ctx(Ctx)]
+#[ignore = "needs the seeded web collection"]
 async fn ingest_rejects_explicit_partition(ctx: &Ctx) {
     let owner = ctx.owner_with(&[("x-topk-partition", "manual")]);
 
-    let error = owner
-        .web(Some(COLLECTION))
-        .ingest(vec![])
-        .await
-        .unwrap_err();
+    let error = owner.web().ingest(vec![]).await.unwrap_err();
 
     assert!(matches!(error, Error::InvalidArgument(_)), "{error:?}");
 }

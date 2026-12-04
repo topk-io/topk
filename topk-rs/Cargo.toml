@@ -11,7 +11,6 @@ documentation = "https://docs.topk.io"
 [features]
 json = []
 trace = ["dep:opentelemetry", "dep:tracing-opentelemetry"]
-web = []
 
 [dependencies]
 opentelemetry = { version = "0.30.0", optional = true }
@@ -49,10 +48,6 @@ uuid = { version = "1.10.0", features = ["v4"] }
 assert_approx_eq = "1.1.0"
 rstest = { version = "0.23.0" }
 test-macros = { path = "../utils/test-macros" }
-
-[[test]]
-name = "web"
-required-features = ["web"]
 
 [build-dependencies]
 tonic-prost-build = { version = "0.14.2" }
