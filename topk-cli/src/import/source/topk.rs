@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use futures::TryStreamExt;
 
 use topk_rs::proto::v1::data::Value;
@@ -8,32 +6,36 @@ use topk_rs::query::{field, filter, SortOrder};
 use super::scan::{Cursor, PartId, ReadEvent, ReadStream, Record, Scan, SourceLocation, Table};
 use crate::import::error::Error;
 use crate::import::value::ID;
+use crate::management::proto::Collection;
 use topk_rs::proto::v1::control::FieldSpec;
-use topk_rs::Client;
+use topk_rs::{Client, CollectionClient};
 
 pub struct Topk {
-    client: Client,
+    collection: CollectionClient,
     table: Table,
 }
 
 impl Topk {
-    pub fn new(client: Client, name: String, schema: HashMap<String, FieldSpec>) -> Topk {
+    pub fn new(client: Client, collection: Collection) -> Topk {
+        let reader = client.collection(&collection.name);
         let table = Table {
             columns: std::iter::once((ID.to_string(), FieldSpec::text(false)))
-                .chain(schema)
+                .chain(collection.schema)
                 .collect(),
             file_schema: Vec::new(),
-            from: SourceLocation::Object(name),
+            from: SourceLocation::Object(collection.name),
             key: Some(ID.to_string()),
             complete: false,
         };
-        Topk { client, table }
+        Topk {
+            collection: reader,
+            table,
+        }
     }
 
     pub async fn discover(&self) -> Result<Table, Error> {
         if self
-            .client
-            .collection(self.table.from.value())
+            .collection
             .list_partitions(None)
             .await?
             .try_next()
@@ -41,7 +43,7 @@ impl Topk {
             .is_some()
         {
             return Err(Error::InvalidArgument(format!(
-                "collection {:?} has named partitions; copying partitioned collections is not supported",
+                "collection \"{}\" has named partitions; copying partitioned collections is not supported",
                 self.table.from
             )));
         }
@@ -72,14 +74,14 @@ impl Topk {
                 )))
             }
         };
-        let collection = self.client.collection(scan.from.value());
-        let mut remaining = scan.limit;
+        let collection = self.collection.clone();
+        let limit = scan.limit;
 
         let stream = async_stream::try_stream! {
             yield ReadEvent::Open { part: PartId::Scan, after };
-            while remaining != Some(0) {
+            while limit != Some(first) {
                 // 10k is the server's cap on a sorted `limit`.
-                let size = remaining.unwrap_or(10_000).min(10_000);
+                let size = limit.map_or(10_000, |limit| limit - first).min(10_000);
                 let documents = collection
                     .query(
                         filter(field(ID).gt(cursor.clone()))
@@ -91,9 +93,6 @@ impl Topk {
                     )
                     .await?;
                 let count = documents.len() as u64;
-                if let Some(remaining) = &mut remaining {
-                    *remaining -= count;
-                }
                 if let Some(last) = documents.last() {
                     cursor = last.fields.get(ID).and_then(Value::as_string)
                         .ok_or_else(|| Error::InvalidArgument("TopK page has no valid continuation id".into()))?

@@ -400,7 +400,7 @@ mod tests {
         output.tick();
         output
             .event(Event::Completed {
-                outcome: Outcome::new().success(100),
+                outcome: Outcome::default().success(100),
                 elapsed: Duration::from_secs(2),
                 bytes: 1_048_576,
                 rejected_rows: 0,

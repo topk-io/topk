@@ -5,8 +5,11 @@ use test_macros::rstest_ctx;
 use tokio::time::timeout;
 use topk::import::source::{Cursor, PartId, Resume};
 use topk::import::{Error, Event, Outcome};
+use topk_rs::client::retry::RetryConfig;
 use topk_rs::proto::v1::control::{FieldIndex, FieldSpec, VectorDistanceMetric};
-use topk_rs::{doc, schema, Client, ClientConfig};
+use topk_rs::{doc, schema};
+
+use super::state::Refused;
 
 use crate::import::common::seed::Backend::Elasticsearch;
 use crate::import::common::{after, refused, Ctx};
@@ -16,18 +19,18 @@ async fn finished_run_resumes_without_importing(ctx: &Ctx) -> anyhow::Result<()>
     let src = ctx.src().docs([doc!("id" => 1, "title" => "dune")]);
     let run = ctx.finished_run(src.to_string(), src.clone()).await?;
     let saved = ctx.path(&format!("state/{}.toml", run.id));
-    let client = Client::new(ClientConfig::new("unused", "unused"));
     let source = ctx.connect(src).await;
 
     let outcome = timeout(
         Duration::from_secs(5),
-        run.execute(source, client, None, opts!(ctx).1).drain(),
+        run.execute(source, Refused, RetryConfig::default(), opts!(ctx).1)
+            .drain(),
     )
     .await;
 
     assert_eq!(
         outcome.expect("finished without importing")?,
-        Outcome::new()
+        Outcome::default()
     );
     assert!(!saved.exists());
     Ok(())
@@ -50,10 +53,10 @@ async fn started_saves_before_creating_collection(ctx: &Ctx) -> Result<(), Error
     drop(events);
     let run = ctx.saved_run().await?;
     assert_eq!(run.id, id);
-    let source = ctx.connect(run.source(None)?).await;
+    let source = ctx.connect(run.source(None, None)?).await;
     let outcome = ctx.resume(run, source, "").await?.drain().await?;
 
-    assert_eq!(outcome, Outcome::new().success(1));
+    assert_eq!(outcome, Outcome::default().success(1));
     assert_eq!(ctx.dest().docs().await, [doc!("_id" => "one")]);
     assert!(ctx.runs().is_empty());
     Ok(())
@@ -104,7 +107,7 @@ async fn expired_checkpoint_is_replaced_before_started(ctx: &Ctx) -> anyhow::Res
     let state: toml::Table = toml::from_str(&std::fs::read_to_string(path)?)?;
     assert!(!state.contains_key("progress"));
     assert!(ctx.dest().docs().await.is_empty());
-    assert_eq!(resumed.drain().await?, Outcome::new().success(2));
+    assert_eq!(resumed.drain().await?, Outcome::default().success(2));
     assert_eq!(ctx.dest().ids().await.len(), 2);
     assert!(ctx.runs().is_empty());
     Ok(())
@@ -172,7 +175,7 @@ async fn corrected_source_resumes_into_declared_vector(ctx: &Ctx) -> Result<(), 
         [doc!("id" => "one", "embedding" => vec![1.0_f32, 0.0, 0.0])],
     );
     let run = ctx.saved_run().await?;
-    let source = ctx.connect(run.source(Some(&src))?).await;
+    let source = ctx.connect(run.source(Some(&src.to_string()), None)?).await;
     let saved = run.plan().fields["embedding"].schema.clone();
 
     let outcome = ctx.resume(run, source, "").await?.drain().await?;
@@ -185,7 +188,7 @@ async fn corrected_source_resumes_into_declared_vector(ctx: &Ctx) -> Result<(), 
             .await
             .map(|schema| schema["embedding"].clone())
     );
-    assert_eq!(outcome, Outcome::new().success(1));
+    assert_eq!(outcome, Outcome::default().success(1));
     assert_eq!(
         ctx.dest().docs().await,
         [doc!("_id" => "one", "embedding" => vec![1.0_f32, 0.0, 0.0])]
@@ -214,7 +217,7 @@ async fn stopped_files_resume_every_row(ctx: &Ctx) -> Result<(), Error> {
             .await,
     );
     let run = ctx.saved_run().await?;
-    let source = ctx.connect(run.source(Some(&src))?).await;
+    let source = ctx.connect(run.source(Some(&src.to_string()), None)?).await;
 
     let outcome = ctx
         .resume(run, source, &format!("{sizes} --continue-on-error"))
@@ -275,7 +278,7 @@ async fn stopped_import_resumes_after_its_checkpoint(
         .await,
     );
     let run = ctx.saved_run().await?;
-    let source = ctx.connect(run.source(Some(&src))?).await;
+    let source = ctx.connect(run.source(Some(&src.to_string()), None)?).await;
 
     let outcome = ctx
         .resume(run, source, "-b 1B -c 2 --readers 1 --continue-on-error")
@@ -286,7 +289,10 @@ async fn stopped_import_resumes_after_its_checkpoint(
     assert!(error.contains("id is null"), "{error}");
     assert_eq!(
         outcome,
-        Outcome::new().success(written).failed(1).resumed_after(11)
+        Outcome::default()
+            .success(written)
+            .failed(1)
+            .resumed_after(11)
     );
     assert_eq!(ctx.dest().partition("tenant_0").ids().await, tenant_0);
     assert_eq!(ctx.dest().partition("tenant_1").ids().await, tenant_1);
@@ -308,7 +314,7 @@ async fn resume_needs_its_collection(ctx: &Ctx) -> Result<(), Error> {
         .unwrap_err();
     ctx.dest().delete().await;
     let run = ctx.saved_run().await?;
-    let source = ctx.connect(run.source(Some(&src))?).await;
+    let source = ctx.connect(run.source(Some(&src.to_string()), None)?).await;
 
     let outcome = ctx
         .resume(run, source, "--continue-on-error")
@@ -353,7 +359,7 @@ async fn rejected_rows_listed_once_after_resume(ctx: &Ctx) -> Result<(), Error> 
         .drain()
         .await?;
 
-    assert_eq!(outcome, Outcome::new().success(1).failed(2));
+    assert_eq!(outcome, Outcome::default().success(1).failed(2));
     assert_eq!(
         ctx.rejected()
             .iter()

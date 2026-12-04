@@ -14,7 +14,12 @@ use topk_rs::{doc, schema};
 use crate::import::common::{after, refused, Ctx};
 
 #[rstest_ctx(Ctx)]
-async fn limited_copy_resumes_at_last_row(ctx: &Ctx) -> Result<(), Error> {
+#[case::unlimited_resume(None)]
+#[case::limited_resume(Some(10002))]
+async fn limited_copy_resumes_at_last_row(
+    ctx: &Ctx,
+    #[case] limit: Option<u64>,
+) -> Result<(), Error> {
     let src = ctx
         .src()
         .topk(
@@ -37,7 +42,7 @@ async fn limited_copy_resumes_at_last_row(ctx: &Ctx) -> Result<(), Error> {
     );
     assert_eq!(cursor, Cursor::Key("r10000".into()));
 
-    plan.scan.limit = None;
+    plan.scan.limit = limit;
     let rest = ctx
         .src()
         .chunks(&source, &plan, readers, Some(after(cursor, 10001)))
@@ -162,7 +167,7 @@ async fn copy_skips_rows_without_required_field(ctx: &Ctx) -> Result<(), Error> 
         .drain()
         .await?;
 
-    assert_eq!(outcome, Outcome::new().success(1).failed(1));
+    assert_eq!(outcome, Outcome::default().success(1).failed(1));
     assert_eq!(
         ctx.dest().docs().await,
         [doc!("_id" => "one", "year" => 1965_i64)]

@@ -24,13 +24,9 @@ async fn imports_every_row(ctx: &Ctx) -> Result<(), Error> {
     let plan = ctx.plan(&source, spec!(), existing.as_ref()).await?;
     assert_eq!(existing, None);
 
-    let outcome = ctx
-        .execute(plan, source, existing, opts!(ctx))
-        .await?
-        .drain()
-        .await?;
+    let outcome = ctx.execute(plan, source, opts!(ctx)).await?.drain().await?;
 
-    assert_eq!(outcome, Outcome::new().success(3));
+    assert_eq!(outcome, Outcome::default().success(3));
     assert_eq!(
         ctx.dest().docs().await,
         [
@@ -67,7 +63,7 @@ async fn sparse_partition_flushes_before_input_ends(ctx: &Ctx) -> Result<(), Err
     }
 
     assert_eq!(ctx.dest().partition("rare").ids().await, ["0"]);
-    assert_eq!(import.drain().await?, Outcome::new().success(51));
+    assert_eq!(import.drain().await?, Outcome::default().success(51));
     Ok(())
 }
 
@@ -86,7 +82,7 @@ async fn oversized_document_is_skipped(ctx: &Ctx) -> Result<(), Error> {
         .drain()
         .await?;
 
-    assert_eq!(outcome, Outcome::new().success(2).failed(1));
+    assert_eq!(outcome, Outcome::default().success(2).failed(1));
     assert_eq!(
         ctx.dest().docs().await,
         [
@@ -123,7 +119,7 @@ async fn skipped_rows_are_reported(ctx: &Ctx) -> Result<(), Error> {
         .drain()
         .await?;
 
-    assert_eq!(outcome, Outcome::new().success(2).failed(5));
+    assert_eq!(outcome, Outcome::default().success(2).failed(5));
     assert_eq!(
         ctx.rejected(),
         [2, 4, 5, 6, 7].map(|row| json!({"file": null, "row": row, "id": row.to_string(), "field": "n", "error": format!("doc \"{row}\" field \"n\": cannot coerce \"no\" to int")}))
@@ -158,7 +154,7 @@ async fn row_breaking_two_fields_is_reported_once(ctx: &Ctx) -> Result<(), Error
         .drain()
         .await?;
 
-    assert_eq!(outcome, Outcome::new().success(1).failed(1));
+    assert_eq!(outcome, Outcome::default().success(1).failed(1));
     let rejected = ctx.rejected();
     assert!(
         matches!(&rejected[..], [row] if row["id"] == "bad" && (row["field"] == "a" || row["field"] == "b")),
@@ -247,7 +243,7 @@ async fn backend_rejections(
             Event::Completed { outcome, bytes, .. } => Some((outcome.clone(), *bytes)),
             _ => None,
         }),
-        Some((Outcome::new().success(valid).failed(invalid), bytes))
+        Some((Outcome::default().success(valid).failed(invalid), bytes))
     );
     let progress: Vec<_> = events
         .iter()
@@ -341,17 +337,14 @@ async fn matching_collection_created_after_plan(ctx: &Ctx) -> Result<(), Error> 
     let source = ctx.connect(src).await;
     let existing = ctx.dest().schema().await;
     let plan = ctx.plan(&source, spec!(), existing.as_ref()).await?;
+    let import = ctx.execute(plan, source, opts!(ctx)).await?;
     ctx.dest()
         .create(schema!("title" => FieldSpec::text(false)))
         .await;
 
-    let outcome = ctx
-        .execute(plan, source, existing, opts!(ctx))
-        .await?
-        .drain()
-        .await?;
+    let outcome = import.drain().await?;
 
-    assert_eq!(outcome, Outcome::new().success(1));
+    assert_eq!(outcome, Outcome::default().success(1));
     assert_eq!(
         ctx.dest().docs().await,
         [doc!("_id" => "1", "title" => "one")]
@@ -365,16 +358,12 @@ async fn conflicting_collection_created_after_plan(ctx: &Ctx) -> Result<(), Erro
     let source = ctx.connect(src).await;
     let existing = ctx.dest().schema().await;
     let plan = ctx.plan(&source, spec!(), existing.as_ref()).await?;
+    let import = ctx.execute(plan, source, opts!(ctx)).await?;
     ctx.dest()
         .create(schema!("title" => FieldSpec::integer(false)))
         .await;
 
-    let error = ctx
-        .execute(plan, source, existing, opts!(ctx))
-        .await?
-        .drain()
-        .await
-        .unwrap_err();
+    let error = import.drain().await.unwrap_err();
 
     assert!(matches!(error, Error::SchemaMismatch(_)), "{error}");
     assert_eq!(ctx.dest().docs().await, []);
@@ -399,7 +388,7 @@ async fn chosen_fields_reimport(ctx: &Ctx) -> Result<(), Error> {
         .drain()
         .await?;
 
-    assert_eq!(vec![first, again], vec![Outcome::new().success(1); 2]);
+    assert_eq!(vec![first, again], vec![Outcome::default().success(1); 2]);
     assert!(Field::new(
         FieldSpec::text(false).with_index(FieldIndex::keyword(KeywordIndexType::Text))
     )
@@ -462,14 +451,10 @@ async fn field_choices_import(ctx: &Ctx) -> Result<(), Error> {
     let planned = plan.fields.clone();
     let sampled = ctx.src().read(&source, &plan).await?;
 
-    let outcome = ctx
-        .execute(plan, source, existing, opts!(ctx))
-        .await?
-        .drain()
-        .await?;
+    let outcome = ctx.execute(plan, source, opts!(ctx)).await?.drain().await?;
 
     let schema = ctx.dest().schema().await.expect("collection");
-    assert_eq!(outcome, Outcome::new().success(1));
+    assert_eq!(outcome, Outcome::default().success(1));
     for (name, _, choice) in choices {
         assert!(
             planned[name].matches(&schema[name]),
@@ -498,7 +483,7 @@ async fn keyword_list_reimports(ctx: &Ctx) -> Result<(), Error> {
         .drain()
         .await?;
 
-    assert_eq!(vec![first, again], vec![Outcome::new().success(1); 2]);
+    assert_eq!(vec![first, again], vec![Outcome::default().success(1); 2]);
     assert_eq!(
         ctx.dest().docs().await,
         [doc!("_id" => "one", "tags" => vec!["a", "b"])]
@@ -521,7 +506,7 @@ async fn semantic_image_import(ctx: &Ctx) -> Result<(), Error> {
         .drain()
         .await?;
 
-    assert_eq!(outcome, Outcome::new().success(1));
+    assert_eq!(outcome, Outcome::default().success(1));
     assert!(
         Field::new(FieldSpec::image(false).with_index(FieldIndex::semantic()))
             .matches(&ctx.dest().schema().await.expect("collection")["value"])
@@ -563,7 +548,7 @@ async fn reimport_replaces_fields(ctx: &Ctx) -> Result<(), Error> {
 
     assert_eq!(
         vec![first, narrowed, full],
-        vec![Outcome::new().success(3); 3]
+        vec![Outcome::default().success(3); 3]
     );
     assert_eq!(
         titles,
@@ -603,7 +588,7 @@ async fn failed_first_write_keeps_collection(ctx: &Ctx) -> Result<(), Error> {
     assert!(error.contains("title"), "{error}");
     assert!(schema.is_some());
     assert_eq!(docs, []);
-    assert_eq!(outcome, Outcome::new().success(1));
+    assert_eq!(outcome, Outcome::default().success(1));
     assert_eq!(
         ctx.dest().docs().await,
         [doc!("_id" => "one", "title" => vec![1.0_f32, 0.0, 0.0])]
@@ -624,7 +609,7 @@ async fn skipped_rows_create_collection(ctx: &Ctx) -> Result<(), Error> {
         .drain()
         .await?;
 
-    assert_eq!(outcome, Outcome::new().failed(3));
+    assert_eq!(outcome, Outcome::default().failed(3));
     assert!(ctx.dest().schema().await.is_some());
     Ok(())
 }
@@ -724,7 +709,7 @@ async fn many_files_import_every_row(ctx: &Ctx) -> Result<(), Error> {
         .drain()
         .await?;
 
-    assert_eq!(outcome, Outcome::new().success(1800));
+    assert_eq!(outcome, Outcome::default().success(1800));
     assert_eq!(ctx.dest().ids().await, ids);
     Ok(())
 }

@@ -1,14 +1,15 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use futures::TryStreamExt;
 use test_macros::rstest_ctx;
-use topk::import::source::{Cursor, PartId, Resume};
-use topk::import::{Error, Event, Outcome, Run, Sink};
+use tokio::sync::{mpsc, oneshot};
+use topk::import::source::{Cursor, PartId, Resume, Uri};
+use topk::import::{Error, Event, Outcome, Run, RunOptions, Sink};
 use topk::Scope;
-use topk_rs::client::retry::RetryConfig;
+use topk_rs::client::retry::{BackoffConfig, RetryConfig};
 use topk_rs::proto::v1::data::Document;
-use topk_rs::{Client, ClientConfig};
 
 use crate::import::common::{books, refused, Ctx};
 
@@ -35,7 +36,7 @@ impl Sink for Collected {
     }
 }
 
-struct Refused;
+pub struct Refused;
 
 impl Sink for Refused {
     async fn write(
@@ -45,6 +46,249 @@ impl Sink for Refused {
     ) -> Result<(), topk_rs::Error> {
         Err(topk_rs::Error::PermissionDenied)
     }
+}
+
+struct PendingWrites(mpsc::UnboundedSender<oneshot::Sender<Result<(), topk_rs::Error>>>);
+
+impl Sink for PendingWrites {
+    async fn write(
+        &self,
+        _partition: Option<&str>,
+        _docs: Vec<Document>,
+    ) -> Result<(), topk_rs::Error> {
+        let (ack, done) = oneshot::channel();
+        self.0.send(ack).unwrap();
+        done.await.unwrap()
+    }
+}
+
+#[rstest_ctx(Ctx)]
+#[case::byte_ceiling("--write-buffer 1B", 1)]
+#[case::request_ceiling("--concurrency 1", 1)]
+#[case::two_batches("--write-buffer 2B", 2)]
+async fn run_owns_write_capacity(
+    ctx: &Ctx,
+    #[case] flags: &str,
+    #[case] capacity: usize,
+) -> anyhow::Result<()> {
+    let mut run = ctx.local_run(spec!()).await?;
+    run.set_options(opts!(ctx, "--batch-bytes 1B {flags}").0);
+    let source = ctx.connect(run.source(None, None)?).await;
+    let (sent, mut writes) = mpsc::unbounded_channel();
+    let mut import = Box::pin(
+        run.execute(
+            source,
+            PendingWrites(sent),
+            RetryConfig::default(),
+            opts!(ctx, "--write-buffer 8B --batch-bytes 1B").1,
+        )
+        .drain(),
+    );
+
+    let first = tokio::select! {
+        first = writes.recv() => first.unwrap(),
+        result = &mut import => panic!("completed before a write: {result:?}"),
+    };
+    assert!(futures::poll!(&mut import).is_pending());
+    assert_eq!(writes.len() + 1, capacity);
+    first.send(Ok(())).unwrap();
+
+    let outcome = loop {
+        tokio::select! {
+            result = &mut import => break result?,
+            Some(ack) = writes.recv() => ack.send(Ok(())).unwrap(),
+        }
+    };
+    assert_eq!(outcome, Outcome::default().success(3));
+    Ok(())
+}
+
+#[rstest_ctx(Ctx)]
+#[case::active_attempt(false)]
+#[case::retry_backoff(true)]
+async fn write_deadline_keeps_checkpoint(ctx: &Ctx, #[case] retry: bool) -> anyhow::Result<()> {
+    let mut run = ctx.local_run(spec!()).await?;
+    let id = run.id;
+    let options = opts!(
+        ctx,
+        "--batch-bytes 1B --chunk-bytes 1B --readers 1 --concurrency 1"
+    );
+    run.set_options(options.0);
+    let source = ctx.connect(run.source(None, None)?).await;
+    let (sent, mut writes) = mpsc::unbounded_channel();
+    let import = run.execute(
+        source,
+        PendingWrites(sent),
+        RetryConfig {
+            timeout: Duration::from_secs(1),
+            backoff: BackoffConfig {
+                init_backoff: Duration::from_secs(10),
+                max_backoff: Duration::from_secs(10),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        options.1,
+    );
+
+    let (result, (held, started)) = tokio::time::timeout(Duration::from_secs(5), async {
+        futures::join!(import.drain(), async {
+            writes.recv().await.unwrap().send(Ok(())).unwrap();
+            let started = tokio::time::Instant::now();
+            let second = writes.recv().await.unwrap();
+            let held = if retry {
+                second
+                    .send(Err(topk_rs::Error::SlowDown("held".into())))
+                    .unwrap();
+                None
+            } else {
+                Some(second)
+            };
+            (held, started)
+        })
+    })
+    .await?;
+
+    assert!(
+        started.elapsed() >= Duration::from_secs(1),
+        "ended before the deadline"
+    );
+    match (retry, result) {
+        (true, Err(Error::Topk(topk_rs::Error::SlowDown(message)))) => assert_eq!(message, "held"),
+        (false, Err(Error::Topk(topk_rs::Error::RetryTimeout))) => {}
+        (_, result) => panic!("unexpected deadline result: {result:?}"),
+    }
+    assert!(held.is_none_or(|ack| ack.is_closed()));
+    assert!(writes.try_recv().is_err(), "dispatched after the deadline");
+    assert_eq!(
+        Run::load(&ctx.path("state"), id).await?.resumed_after(),
+        Some(1)
+    );
+    Ok(())
+}
+
+#[rstest_ctx(Ctx)]
+#[case::zero_batch(0, 8, None)]
+#[case::zero_buffer(8, 0, None)]
+#[case::undersized_buffer(8, 7, None)]
+#[case::zero_concurrency(8, 8, Some(0))]
+async fn invalid_capacity_is_rejected(
+    ctx: &Ctx,
+    #[case] batch_bytes: u64,
+    #[case] write_buffer: u64,
+    #[case] concurrency: Option<usize>,
+) -> anyhow::Result<()> {
+    let mut run = ctx.local_run(spec!()).await?;
+    let id = run.id;
+    run.set_options(RunOptions {
+        batch_bytes,
+        write_buffer,
+        concurrency,
+        ..run.options()
+    });
+    let source = ctx.connect(run.source(None, None)?).await;
+
+    let result = run
+        .execute(source, Refused, RetryConfig::default(), opts!(ctx).1)
+        .drain()
+        .await;
+
+    assert!(
+        matches!(result, Err(Error::InvalidArgument(_))),
+        "{result:?}"
+    );
+    assert!(!ctx.path(&format!("state/{id}.toml")).exists());
+    Ok(())
+}
+
+#[rstest_ctx(Ctx)]
+async fn destination_starts_without_collection(ctx: &Ctx) -> anyhow::Result<()> {
+    let source = ctx.connect(ctx.src().docs(books())).await;
+    let sink = ctx.dest().sink().await?;
+    let plan = sink.plan(&source, &spec!()).await?;
+    let run = ctx.start(plan, opts!(ctx).0).await?;
+    let mut events = run.execute(source, sink, RetryConfig::default(), opts!(ctx).1);
+
+    assert!(matches!(
+        events.try_next().await?,
+        Some(Event::Started { .. })
+    ));
+    assert_eq!(ctx.dest().schema().await, None);
+    Ok(())
+}
+
+#[rstest_ctx(Ctx)]
+async fn destination_must_match_saved_collection(ctx: &Ctx) -> anyhow::Result<()> {
+    let source = ctx.connect(ctx.src().docs(books())).await;
+    let sink = ctx.dest().sink().await?;
+    let mut plan = sink.plan(&source, &spec!()).await?;
+    plan.collection.push_str("-other");
+    let run = ctx.start(plan, opts!(ctx).0).await?;
+    let id = run.id;
+
+    let error = refused(
+        run.execute(source, sink, RetryConfig::default(), opts!(ctx).1)
+            .drain()
+            .await,
+    );
+
+    assert!(
+        error.contains("destination collection does not match the saved run"),
+        "{error}"
+    );
+    assert!(!ctx.path(&format!("state/{id}.toml")).exists());
+    assert_eq!(ctx.dest().schema().await, None);
+    Ok(())
+}
+
+#[rstest_ctx(Ctx)]
+async fn resume_does_not_recreate_destination(ctx: &Ctx) -> anyhow::Result<()> {
+    let source = ctx.connect(ctx.src().docs(books())).await;
+    let plan = ctx.plan(&source, spec!(), None).await?;
+    let options = opts!(
+        ctx,
+        "--batch-bytes 1B --chunk-bytes 1B --readers 1 --concurrency 1"
+    );
+    let run = ctx.start(plan, options.0).await?;
+    let id = run.id;
+    let mut events = run.execute(
+        source,
+        Collected::default(),
+        RetryConfig::default(),
+        options.1,
+    );
+    while !matches!(
+        events
+            .try_next()
+            .await?
+            .expect("progress before completion"),
+        Event::Progress { written: 2, .. }
+    ) {}
+    drop(events);
+
+    let run = Run::load(&ctx.path("state"), id).await?;
+    assert_eq!(run.resumed_after(), Some(1));
+    let source = ctx.connect(run.source(None, None)?).await;
+    let error = refused(
+        run.execute(
+            source,
+            ctx.dest().sink().await?,
+            RetryConfig::default(),
+            opts!(ctx).1,
+        )
+        .drain()
+        .await,
+    );
+
+    assert!(
+        error.contains("does not exist, but the saved run is 1 rows in"),
+        "{error}"
+    );
+    assert_eq!(
+        Run::load(&ctx.path("state"), id).await?.resumed_after(),
+        Some(1)
+    );
+    Ok(())
 }
 
 #[rstest_ctx(Ctx)]
@@ -79,10 +323,10 @@ async fn resume_uses_saved_project(ctx: &Ctx) -> anyhow::Result<()> {
         .finished_run("topk://books".into(), ctx.src().docs(books()))
         .await?;
 
-    let source = run.source(None)?;
+    let source = run.source(None, None)?;
 
     assert_eq!(source.to_string(), "topk://p1/books");
-    assert!(refused(run.source(Some(&"topk://other".parse()?))).contains("saved run reads"));
+    assert!(refused(run.source(Some("topk://other"), None)).contains("saved run reads"));
     Ok(())
 }
 
@@ -126,15 +370,10 @@ batch_bytes = 1048576
 async fn checkpoint_past_limit(ctx: &Ctx) -> anyhow::Result<()> {
     let run = ctx.local_run(spec!("--limit 5")).await?;
     let id = run.id;
-    let src = run.source(None)?;
+    let src = run.source(None, None)?;
     let path = ctx.path(&format!("state/{id}.toml"));
     let source = ctx.connect(src.clone()).await;
-    let mut events = run.execute(
-        source,
-        Client::new(ClientConfig::new("unused", "unused")),
-        None,
-        opts!(ctx).1,
-    );
+    let mut events = run.execute(source, Refused, RetryConfig::default(), opts!(ctx).1);
     assert!(matches!(
         events.try_next().await?,
         Some(Event::Started { .. })
@@ -168,14 +407,9 @@ async fn checkpoint_past_limit(ctx: &Ctx) -> anyhow::Result<()> {
 #[case::rejected_rows("rejected.jsonl")]
 async fn unwritable_run_files_fail(ctx: &Ctx, #[case] extension: &str) -> Result<(), Error> {
     let run = ctx.local_run(spec!()).await?;
-    let source = ctx.connect(run.source(None)?).await;
+    let source = ctx.connect(run.source(None, None)?).await;
     std::fs::create_dir(ctx.path(&format!("state/{}.{}", run.id, extension)))?;
-    let mut events = run.execute(
-        source,
-        Client::new(ClientConfig::new("unused", "unused")),
-        None,
-        opts!(ctx).1,
-    );
+    let mut events = run.execute(source, Refused, RetryConfig::default(), opts!(ctx).1);
 
     assert!(events.try_next().await.is_err());
     Ok(())
@@ -192,14 +426,14 @@ async fn saved_run_lifecycle(
 ) -> anyhow::Result<()> {
     let run = ctx.local_run(spec!("--limit 5 -f title=keyword")).await?;
     let id = run.id;
-    let uri = run.source(None)?;
+    let uri = run.source(None, None)?;
     let plan = toml::to_string(run.plan())?;
     let options = run.options();
     let path = ctx.path(&format!("state/{id}.toml"));
     let mut events = run.execute(
         ctx.connect(uri.clone()).await,
-        Client::new(ClientConfig::new("unused", "unused")),
-        None,
+        Refused,
+        RetryConfig::default(),
         opts!(ctx).1,
     );
     assert!(matches!(
@@ -232,7 +466,7 @@ async fn saved_run_lifecycle(
     assert_eq!(run.scope().project_id.as_str(), "p1");
     assert_eq!(run.scope().region, "unused");
     assert_eq!(run.options(), options);
-    assert_eq!(run.source(None)?.to_string(), uri.to_string());
+    assert_eq!(run.source(None, None)?.to_string(), uri.to_string());
     assert_eq!(run.resumed_after(), consumed);
     assert_eq!(run.remove_if_done()?, done);
     assert_eq!(path.exists(), !done);
@@ -283,11 +517,11 @@ async fn sink_receives_documents(
     let docs = Arc::clone(&sink.0);
 
     let outcome = run
-        .execute_into(source, sink, RetryConfig::default(), options.1)
+        .execute(source, sink, RetryConfig::default(), options.1)
         .drain()
         .await?;
 
-    assert_eq!(outcome, Outcome::new().success(3));
+    assert_eq!(outcome, Outcome::default().success(3));
     let expected = books()
         .into_iter()
         .zip(["Lee", "Orwell", "Austen"])
@@ -323,10 +557,10 @@ async fn sink_failure_keeps_checkpoint(
         }
     );
     run.set_options(options.0);
-    let source = ctx.connect(run.source(None)?).await;
+    let source = ctx.connect(run.source(None, None)?).await;
 
     let result = run
-        .execute_into(source, Refused, RetryConfig::default(), options.1)
+        .execute(source, Refused, RetryConfig::default(), options.1)
         .drain()
         .await;
 
@@ -336,9 +570,9 @@ async fn sink_failure_keeps_checkpoint(
     ));
     let run = Run::load(&ctx.path("state"), id).await?;
     assert_eq!(run.resumed_after().unwrap_or(0), 0);
-    let source = ctx.connect(run.source(None)?).await;
+    let source = ctx.connect(run.source(None, None)?).await;
     let outcome = run
-        .execute_into(
+        .execute(
             source,
             Collected::default(),
             RetryConfig::default(),
@@ -346,7 +580,7 @@ async fn sink_failure_keeps_checkpoint(
         )
         .drain()
         .await?;
-    assert_eq!(outcome, Outcome::new().success(3));
+    assert_eq!(outcome, Outcome::default().success(3));
     Ok(())
 }
 
@@ -366,7 +600,12 @@ async fn interrupted_input_format_resume(
     let path = ctx.path(name);
     std::fs::rename(original.to_string(), &path)?;
     let args = args!("{path:?} --to books --format parquet --batch-bytes 1B --concurrency 1")?;
-    let source = ctx.connect(args.uri(None)?.unwrap()).await;
+    let source = ctx
+        .connect(Uri::parse(
+            args.source.as_ref().unwrap().as_ref(),
+            args.format,
+        )?)
+        .await;
     let plan = ctx.plan(&source, args.plan.clone(), None).await?;
     let options = args.opts(None)?;
     let run = Run::start(
@@ -380,7 +619,7 @@ async fn interrupted_input_format_resume(
     )
     .await?;
     let id = run.id;
-    let mut events = run.execute_into(
+    let mut events = run.execute(
         source,
         Collected::default(),
         RetryConfig::default(),
@@ -407,17 +646,20 @@ async fn interrupted_input_format_resume(
         String::new()
     };
     let changed = args!("{source_arg} --resume {id} --format json")?;
-    assert!(refused(changed.uri(Some(run.plan()))).contains("cannot change the saved input format"));
+    assert!(
+        refused(run.source(changed.source.as_ref().map(AsRef::as_ref), changed.format))
+            .contains("cannot change the saved input format")
+    );
     let args = args!("{source_arg} --resume {id}")?;
     let source = ctx
-        .connect(run.source(args.uri(Some(run.plan()))?.as_ref())?)
+        .connect(run.source(args.source.as_ref().map(AsRef::as_ref), args.format)?)
         .await;
     let consumed = run.resumed_after().unwrap_or(0);
     let sink = Collected::default();
     let docs = Arc::clone(&sink.0);
 
     let outcome = run
-        .execute_into(source, sink, RetryConfig::default(), args.opts(None)?.1)
+        .execute(source, sink, RetryConfig::default(), args.opts(None)?.1)
         .drain()
         .await?;
 

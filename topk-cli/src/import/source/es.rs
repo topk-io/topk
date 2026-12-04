@@ -158,9 +158,7 @@ impl Es {
         let unfiltered = filter.is_none();
         let Filter(query) = filter.unwrap_or_default();
         let mut start = after.cloned();
-        let mut remaining = scan
-            .limit
-            .map(|limit| limit - after.map_or(0, |resume| resume.consumed));
+        let limit = scan.limit;
         let cursor = start
             .as_mut()
             .and_then(|resume| resume.open.first_mut())
@@ -174,7 +172,11 @@ impl Es {
                     &mut current,
                     &query,
                     Some(sort),
-                    remaining.unwrap_or(1000).min(1000),
+                    limit
+                        .map_or(1000, |limit| {
+                            limit - after.map_or(0, |resume| resume.consumed)
+                        })
+                        .min(1000),
                 )
                 .await
                 {
@@ -196,7 +198,6 @@ impl Es {
                         )
                         .await?;
                         start = None;
-                        remaining = scan.limit;
                         warn!("resume cursor expired, restarting from the beginning");
                         page
                     }
@@ -227,7 +228,7 @@ impl Es {
             let mut cursor = None;
 
             loop {
-                let size = remaining.unwrap_or(1000).min(1000);
+                let size = limit.map_or(1000, |limit| limit - read).min(1000);
                 let page = match pending.take() {
                     Some(page) => page,
                     None => Self::fetch_page(&client, &mut pit, &query, cursor.as_deref(), size).await?,
@@ -235,10 +236,7 @@ impl Es {
                 let hits = page.hits.hits;
                 let count = hits.len() as u64;
                 let eof = count < size;
-                if let Some(remaining) = &mut remaining {
-                    *remaining -= count;
-                }
-                if eof || remaining == Some(0) {
+                if eof || limit == Some(read + count) {
                     Self::close_pit(&client, &pit).await;
                 }
                 if let Some(last) = hits.last() {
@@ -263,7 +261,7 @@ impl Es {
                     yield ReadEvent::Eof { part: PartId::Scan };
                     break;
                 }
-                if remaining == Some(0) {
+                if limit == Some(read) {
                     break;
                 }
             }

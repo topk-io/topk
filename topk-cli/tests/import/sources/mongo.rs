@@ -93,6 +93,50 @@ async fn resume_uses_native_id(ctx: &Ctx) -> Result<(), Error> {
 }
 
 #[rstest_ctx(Ctx)]
+#[case::limited_resume(3, 2, false)]
+#[case::source_exhausted(10, 4, true)]
+async fn resumed_limit(
+    ctx: &Ctx,
+    #[case] limit: u64,
+    #[case] count: usize,
+    #[case] eof: bool,
+) -> Result<(), Error> {
+    let src = ctx
+        .src()
+        .mongo((0..5).map(|id| bson::doc! { "_id": id }))
+        .await;
+    let source = ctx.connect(src).await;
+    let plan = ctx.plan(&source, spec!("--limit {limit}"), None).await?;
+    let resume = after(
+        Cursor::Mongo(Bson::Int32(0).into_canonical_extjson().to_string()),
+        1,
+    );
+    let events = source
+        .scan(&plan.scan, plan.projection(), Some(&resume), Readers::one())
+        .await?
+        .events
+        .try_collect::<Vec<_>>()
+        .await?;
+
+    assert!(matches!(&events[0], ReadEvent::Open { after: Some(_), .. }));
+    match &events[1] {
+        ReadEvent::Rows { first, rows, .. } => {
+            assert_eq!(*first, 1);
+            assert_eq!(rows.len(), count);
+            assert_eq!(rows[0].as_ref().unwrap()[0].1, Value::i64(1));
+        }
+        _ => panic!("expected rows"),
+    }
+    assert_eq!(
+        events
+            .iter()
+            .any(|event| matches!(event, ReadEvent::Eof { .. })),
+        eof
+    );
+    Ok(())
+}
+
+#[rstest_ctx(Ctx)]
 async fn missing_continuation_id_fails_scan(ctx: &Ctx) -> Result<(), Error> {
     let name = ctx.src().name();
     let db = mongo::client().await.database(&name);

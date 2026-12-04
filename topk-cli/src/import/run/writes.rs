@@ -17,33 +17,31 @@ use crate::import::sink::Sink;
 
 use super::input::Batch;
 use super::positions::ChunkId;
-use super::window::{Aimd, Slot, Window};
+use super::window::{Slot, Window};
 
 pub struct Writes<S> {
     sink: Arc<S>,
     retry: RetryConfig,
     continue_on_error: bool,
-    capacity: usize,
     window: Window,
-    inflight: FuturesUnordered<BoxFuture<'static, (Write<S>, Slot, Result<(), topk_rs::Error>)>>,
-    waiting: VecDeque<Write<S>>,
+    inflight: FuturesUnordered<BoxFuture<'static, (Write, Slot, Result<(), topk_rs::Error>)>>,
+    waiting: VecDeque<Write>,
 }
 
 impl<S: Sink> Writes<S> {
-    pub fn new(sink: S, retry: RetryConfig, aimd: Aimd, continue_on_error: bool) -> Self {
+    pub fn new(sink: S, retry: RetryConfig, window: Window, continue_on_error: bool) -> Self {
         Self {
             sink: Arc::new(sink),
             retry,
             continue_on_error,
-            capacity: aimd.max,
-            window: Window::new(aimd),
+            window,
             inflight: FuturesUnordered::new(),
             waiting: VecDeque::new(),
         }
     }
 
     pub fn can_accept(&self) -> bool {
-        self.inflight.len() + self.waiting.len() < self.capacity
+        self.inflight.len() + self.waiting.len() < self.window.max
     }
 
     pub fn is_empty(&self) -> bool {
@@ -52,7 +50,6 @@ impl<S: Sink> Writes<S> {
 
     pub fn push(&mut self, partition: Option<String>, batch: Batch) {
         self.waiting.push_back(Write {
-            sink: Arc::clone(&self.sink),
             partition,
             docs: Documents::Batch(batch.docs),
             bytes: batch.bytes,
@@ -75,9 +72,36 @@ impl<S: Sink> Writes<S> {
                 write.deadline.is_some_and(|deadline| deadline <= now)
                     || self.window.admits(self.inflight.len()) && write.ready <= now
             }) {
-                if let Some(write) = self.waiting.remove(index) {
-                    self.inflight
-                        .push(write.send(self.window.slot(), self.retry.timeout).boxed());
+                if let Some(mut write) = self.waiting.remove(index) {
+                    let sink = Arc::clone(&self.sink);
+                    let slot = self.window.slot();
+                    let timeout = self.retry.timeout;
+                    let attempt = async move {
+                        let deadline = *write
+                            .deadline
+                            .get_or_insert_with(|| Deadline::now() + timeout);
+                        let result = if Deadline::now() < deadline {
+                            timeout_at(
+                                deadline,
+                                sink.write(
+                                    write.partition.as_deref(),
+                                    write.docs.as_slice().to_vec(),
+                                ),
+                            )
+                            .await
+                            .ok()
+                        } else {
+                            None
+                        };
+                        let result = result.unwrap_or_else(|| {
+                            Err(write
+                                .last_error
+                                .take()
+                                .unwrap_or(topk_rs::Error::RetryTimeout))
+                        });
+                        (write, slot, result)
+                    };
+                    self.inflight.push(attempt.boxed());
                 }
             }
             if self.waiting.iter().any(|write| write.ready <= now)
@@ -173,8 +197,7 @@ pub struct BatchOutcome {
     pub error: Option<Error>,
 }
 
-struct Write<S> {
-    sink: Arc<S>,
+struct Write {
     partition: Option<String>,
     docs: Documents,
     bytes: u64,
@@ -185,7 +208,7 @@ struct Write<S> {
     last_error: Option<topk_rs::Error>,
 }
 
-impl<S: Sink> Write<S> {
+impl Write {
     fn restart(&mut self) {
         self.bytes = self
             .docs
@@ -197,34 +220,6 @@ impl<S: Sink> Write<S> {
         self.ready = Deadline::now();
         self.delay = Duration::ZERO;
         self.last_error = None;
-    }
-
-    async fn send(
-        mut self,
-        slot: Slot,
-        timeout: Duration,
-    ) -> (Self, Slot, Result<(), topk_rs::Error>) {
-        let deadline = *self
-            .deadline
-            .get_or_insert_with(|| Deadline::now() + timeout);
-        let result = if Deadline::now() < deadline {
-            timeout_at(
-                deadline,
-                self.sink
-                    .write(self.partition.as_deref(), self.docs.as_slice().to_vec()),
-            )
-            .await
-            .ok()
-        } else {
-            None
-        };
-        let result = result.unwrap_or_else(|| {
-            Err(self
-                .last_error
-                .take()
-                .unwrap_or(topk_rs::Error::RetryTimeout))
-        });
-        (self, slot, result)
     }
 }
 

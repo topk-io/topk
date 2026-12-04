@@ -129,42 +129,30 @@ fn write_options(
 }
 
 #[rstest]
-#[case::explicit_window("--write-buffer 16MiB", None, 4, 2)]
-#[case::single_batch("--write-buffer 8MiB", None, 4, 1)]
-#[case::smaller_batches("--write-buffer 16MiB -b 1MiB", None, 4, 16)]
-#[case::request_ceiling("--write-buffer 16MiB -b 1MiB -c 2", None, 4, 2)]
-#[case::byte_ceiling("--write-buffer 8MiB -c 8", None, 4, 1)]
-#[case::named_readers("--write-buffer 16MiB --readers 3", None, 3, 2)]
-#[case::resume_keeps_saved("", Some((8 << 20, 8 << 20)), 4, 1)]
-#[case::resume_flag_replaces("--write-buffer 32MiB", Some((8 << 20, 32 << 20)), 4, 4)]
-fn write_window(
+#[case::defaults("", None, 8 << 30, 4)]
+#[case::explicit_buffer("--write-buffer 16MiB", None, 16 << 20, 4)]
+#[case::named_readers("--readers 3", None, 8 << 30, 3)]
+#[case::resume_keeps_saved("", Some(8 << 20), 8 << 20, 4)]
+#[case::resume_flag_replaces("--write-buffer 32MiB", Some(8 << 20), 32 << 20, 4)]
+fn buffer_and_readers(
     #[case] flags: &str,
-    #[case] saved: Option<(u64, u64)>,
+    #[case] saved: Option<u64>,
+    #[case] write_buffer: u64,
     #[case] readers: usize,
-    #[case] window: usize,
 ) -> anyhow::Result<()> {
     let defaults = args!("x.parquet --to c")?.opts(None)?.0;
     let args = match saved {
         Some(_) => args!("--resume 12345678-1234-4234-8234-123456789abc {flags}"),
         None => args!("x.parquet --to c {flags}"),
     }?;
-    let (options, execute) = args.opts(saved.map(|(write_buffer, _)| RunOptions {
+    let (options, execute) = args.opts(saved.map(|write_buffer| RunOptions {
         write_buffer,
         ..defaults
     }))?;
 
-    if let Some((_, expected)) = saved {
-        assert_eq!(options.write_buffer, expected);
-    }
-
-    assert_eq!(
-        (
-            execute.readers.count,
-            execute.readers.chunk_bytes,
-            execute.window.max
-        ),
-        (readers, 32 << 20, window)
-    );
+    assert_eq!(options.write_buffer, write_buffer);
+    assert_eq!(execute.readers.count, readers);
+    assert_eq!(execute.readers.chunk_bytes, 32 << 20);
     Ok(())
 }
 

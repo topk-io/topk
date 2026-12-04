@@ -1,7 +1,6 @@
 use std::path::is_separator;
 
 use duckdb::Connection;
-use tokio::runtime::Handle;
 use tokio::task::{spawn_blocking, JoinSet};
 use topk_rs::proto::v1::control::FieldSpec;
 use tracing::debug;
@@ -85,32 +84,25 @@ pub fn scan(
             scan.from
         )));
     }
-    Ok(stream(move |tx, interrupts| {
-        let registered = interrupts.register(connect(&file)?)?;
-        let mut files = list(&registered.conn, &file)?;
-        drop(registered);
-        if let Some(shard) = scan.shard {
-            let depth = file.fixed_depth();
-            files.retain(|path| {
-                shard.takes(path.splitn(depth + 1, is_separator).last().unwrap_or(path))
-            });
-        }
-        // Globs list in byte order, which is how the cursor compares.
-        let mut planned = files.into_iter().filter_map(|file| match after.as_ref() {
-            None => Some((file, 0)),
-            Some(resume) => match resume.open.iter().find(|(part, _)| matches!(part, PartId::File(path) if path.as_ref() == file)) {
-                Some((_, Cursor::Offset(rows))) => Some((file, *rows)),
-                _ if resume
-                    .open
-                    .first()
-                    .is_some_and(|(first, _)| matches!(first, PartId::File(path) if file.as_str() < path.as_ref())) =>
-                {
-                    None
+    Ok(stream(move |tx, interrupts| async move {
+        let (file, files) = {
+            let interrupts = interrupts.clone();
+            spawn_blocking(move || {
+                let registered = interrupts.register(connect(&file)?)?;
+                let mut files = list(&registered.conn, &file)?;
+                drop(registered);
+                if let Some(shard) = scan.shard {
+                    let depth = file.fixed_depth();
+                    files.retain(|path| {
+                        shard.takes(path.splitn(depth + 1, is_separator).last().unwrap_or(path))
+                    });
                 }
-                _ if resume.done.iter().any(|part| matches!(part, PartId::File(path) if path.as_ref() == file)) => None,
-                _ => Some((file, 0)),
-            },
-        });
+                Ok::<_, Error>((file, files))
+            })
+            .await??
+        };
+        // Globs list in byte order, which is how the cursor compares.
+        let mut planned = files.into_iter();
         // A limit is a running budget: the next query depends on the previous count.
         let count = match scan.limit {
             Some(_) => 1,
@@ -120,9 +112,19 @@ pub fn scan(
         let mut readers = JoinSet::new();
         loop {
             while readers.len() < count && remaining != Some(0) {
-                let (path, offset) = match planned.next() {
+                tokio::task::consume_budget().await;
+                let path = match planned.next() {
                     Some(next) => next,
                     None => break,
+                };
+                let offset = match after.as_ref() {
+                    None => 0,
+                    Some(resume) => match resume.open.iter().find(|(part, _)| matches!(part, PartId::File(file) if file.as_ref() == path)) {
+                        Some((_, Cursor::Offset(rows))) => *rows,
+                        _ if resume.open.first().is_some_and(|(first, _)| matches!(first, PartId::File(file) if path.as_str() < file.as_ref())) => continue,
+                        _ if resume.done.iter().any(|part| matches!(part, PartId::File(file) if file.as_ref() == path)) => continue,
+                        _ => 0,
+                    },
                 };
                 // The consumer learns of the file before a later file's rows reach it.
                 let part = PartId::File(path.as_str().into());
@@ -130,7 +132,7 @@ pub fn scan(
                     part: part.clone(),
                     after: Some(Cursor::Offset(offset)),
                 };
-                if tx.blocking_send(open).is_err() {
+                if tx.send(open).await.is_err() {
                     return Ok(());
                 }
                 let (file, tx, scan, exclude) =
@@ -152,12 +154,11 @@ pub fn scan(
                     Ok::<_, Error>((part, read))
                 });
             }
-            let (part, read) = match Handle::current().block_on(readers.join_next()) {
+            let (part, read) = match readers.join_next().await {
                 Some(reader) => reader??,
                 None => break,
             };
-            if remaining.is_none_or(|n| read < n)
-                && tx.blocking_send(ReadEvent::Eof { part }).is_err()
+            if remaining.is_none_or(|n| read < n) && tx.send(ReadEvent::Eof { part }).await.is_err()
             {
                 return Ok(());
             }
