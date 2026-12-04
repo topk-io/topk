@@ -11,9 +11,7 @@ mod collection;
 pub use collection::CollectionClient;
 pub use collection::DocumentStream;
 
-#[cfg(feature = "web")]
 mod web;
-#[cfg(feature = "web")]
 pub use web::WebClient;
 
 mod config;
@@ -92,15 +90,9 @@ impl Client {
         CollectionClient::new(config, self.channel.clone(), self.channel.clone())
     }
 
-    /// Selects a managed web collection, or the server default when omitted.
-    #[cfg(feature = "web")]
-    pub fn web(&self, collection: Option<&str>) -> WebClient {
-        let config = self
-            .config
-            .clone()
-            .with_headers(collection.map(|name| ("x-topk-collection", name)));
-
-        WebClient::new(config, self.channel.clone())
+    /// The server's web collection.
+    pub fn web(&self) -> WebClient {
+        WebClient::new(self.config.clone(), self.channel.clone())
     }
 }
 
