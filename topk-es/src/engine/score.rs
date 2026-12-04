@@ -168,8 +168,8 @@ pub fn ann_score(
                     _ => spec,
                 };
                 let scorer = match doc {
-                    true => fns::document_similarity(&ann.field, text),
-                    false => fns::semantic_similarity(&ann.field, text),
+                    true => fns::document_similarity(&ann.field, text.as_str()),
+                    false => fns::semantic_similarity(&ann.field, text.as_str()),
                 };
                 (spec, LogicalExpr::function(scorer))
             }
