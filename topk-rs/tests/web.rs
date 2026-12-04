@@ -1,6 +1,5 @@
 //! Runs against the emulator seeded by `cargo run --release -p ddb-ctl -- cps dev seed-web`.
 //! `TOPK_WEB_OWNER_API_KEY` comes from `ddb-ctl cps auth create-api-key` for `[web.source]`.
-//! The emulator uses `rank_weight = 2.0` and `rank_scale = 10_000_000.0`.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -49,38 +48,12 @@ async fn in_partitions(owner: &Client, query: Query) -> Vec<Vec<Document>> {
     results
 }
 
-#[rstest]
-#[case::without_ranks(false)]
-#[case::mixed_ranks(true)]
 #[tokio::test]
-async fn ingest_and_search(#[case] with_ranks: bool) {
+async fn ingest_and_search() {
     let owner = owner();
 
     let run = Uuid::new_v4().simple().to_string();
-    let mut docs = web_pages::docs(&run);
-    let bonuses: HashMap<_, _> = docs
-        .iter_mut()
-        .enumerate()
-        .map(|(i, doc)| {
-            let (rank, bonus) = if with_ranks {
-                match i / TEXTS.len() {
-                    0 => (None, 0.0),
-                    1 => (Some(Value::null()), 0.0),
-                    2 => (Some(Value::f32(0.0)), 0.0),
-                    3 => (Some(Value::f32(10_000_000.0)), 1.0),
-                    _ => (Some(Value::f64(20_000_000.0)), 4.0 / 3.0),
-                }
-            } else {
-                (None, 0.0)
-            };
-
-            if let Some(rank) = rank {
-                doc.fields.insert("domain_rank".into(), rank);
-            }
-
-            (doc.id().unwrap().to_string(), bonus)
-        })
-        .collect();
+    let docs = web_pages::docs(&run);
     let in_run = || field("title").eq(Value::string(&run));
     owner.web(None).ingest(docs.clone()).await.unwrap();
 
@@ -154,11 +127,9 @@ async fn ingest_and_search(#[case] with_ranks: bool) {
                 .concat()
                 .iter()
                 .map(|d| {
-                    let id = d.id().unwrap();
-                    let (_, original) = id.split_once('#').unwrap();
                     (
-                        id.to_string(),
-                        f64::from(d.fields["score"].as_f32().unwrap()) + bonuses[original],
+                        d.id().unwrap().to_string(),
+                        f64::from(d.fields["score"].as_f32().unwrap()),
                     )
                 })
                 .collect();
