@@ -16,7 +16,6 @@
 //! | field               | `v` / `"v"`  | range                     |
 //! |---------------------|--------------|---------------------------|
 //! | text, no index      | `eq`         |                           |
-//! | text, keyword index | `match_all`  |                           |
 //! | integer, float      | `eq`         | `gt`, `gte`, `lt`, `lte`  |
 //! | boolean             | `eq`         |                           |
 //!
@@ -27,7 +26,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use crate::proto::v1::control::{field_index::Index, field_type::DataType, FieldSpec};
+use crate::proto::v1::control::{field_type::DataType, FieldSpec};
 use crate::proto::v1::data::LogicalExpr;
 use crate::query::field;
 
@@ -74,7 +73,6 @@ impl fmt::Display for Error {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Kind {
     Text,
-    Keyword,
     Integer,
     Float,
     Boolean,
@@ -86,7 +84,6 @@ impl Kind {
         let index = spec.index.as_ref().and_then(|i| i.index.as_ref());
         match (spec.data_type.as_ref()?.data_type.as_ref()?, index) {
             (DataType::Text(_), None) => Some(Kind::Text),
-            (DataType::Text(_), Some(Index::KeywordIndex(_))) => Some(Kind::Keyword),
             (DataType::Integer(_), None) => Some(Kind::Integer),
             (DataType::Float(_), None) => Some(Kind::Float),
             (DataType::Boolean(_), None) => Some(Kind::Boolean),
@@ -96,7 +93,7 @@ impl Kind {
 
     fn literal(self, value: &str) -> Option<LogicalExpr> {
         match self {
-            Kind::Text | Kind::Keyword => Some(value.into()),
+            Kind::Text => Some(value.into()),
             Kind::Integer => value.parse::<i64>().ok().map(Into::into),
             Kind::Float => value.parse::<f64>().ok().map(Into::into),
             Kind::Boolean => value.parse::<bool>().ok().map(Into::into),
@@ -318,7 +315,6 @@ pub fn compile(input: &str, schema: &HashMap<String, FieldSpec>) -> Result<Searc
                 .ok_or_else(|| Error::new(f.at, format!("invalid value `{v}` for `{}`", f.name)))
         };
         let filter = match (kind, f.value) {
-            (Kind::Keyword, Value::Literal(v)) => field(&f.name).match_all(v),
             (_, Value::Literal(v)) => field(&f.name).eq(literal(&v)?),
             (Kind::Integer | Kind::Float, Value::Range { lo, hi }) => {
                 let mut bounds = vec![];
@@ -417,7 +413,6 @@ mod tests {
     #[case::double_quote_in_single("llm title:'say \"hi\"'", "llm", vec![field("title").eq("say \"hi\"")])]
     #[case::apostrophe_in_value("llm title:o'brien", "llm", vec![field("title").eq("o'brien")])]
     #[case::regex_chars_are_literal("llm title:/a.*/", "llm", vec![field("title").eq("/a.*/")])]
-    #[case::keyword_match("llm tags:\"rust async\"", "llm", vec![field("tags").match_all("rust async")])]
     #[case::integer_range("llm date:2020..2023", "llm", vec![field("date").gte(2020_i64).and(field("date").lte(2023_i64))])]
     #[case::open_range("llm date:2023..", "llm", vec![field("date").gte(2023_i64)])]
     #[case::open_bounds("llm date:>2020 date:<=2023", "llm", vec![field("date").gt(2020_i64), field("date").lte(2023_i64)])]
@@ -444,6 +439,7 @@ mod tests {
     #[case::negated_offset("llm  -yaer:2020", 5, "unknown field `yaer`")]
     #[case::reserved_field("llm _secret:x", 4, "unknown field `_secret`")]
     #[case::semantic_field("llm text:\"x\"", 4, "`text` can't be filtered")]
+    #[case::keyword_field("llm tags:x", 4, "`tags` can't be filtered")]
     #[case::ngram_field("llm body:x", 4, "`body` can't be filtered")]
     #[case::vector_field("llm embedding:x", 4, "`embedding` can't be filtered")]
     #[case::or("llm title:a OR date:1", 12, "OR is not supported")]
@@ -459,10 +455,7 @@ mod tests {
     #[test]
     fn test_unknown_field_hint() {
         let err = compile("llm yaer:2020", &schema()).unwrap_err();
-        assert_eq!(
-            err.hint.as_deref(),
-            Some("fields: date, live, rank, tags, title")
-        );
+        assert_eq!(err.hint.as_deref(), Some("fields: date, live, rank, title"));
     }
 
     #[test]
