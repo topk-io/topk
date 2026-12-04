@@ -15,6 +15,11 @@ path = "src/lib.rs"
 name = "topk"
 path = "src/main.rs"
 
+[[bench]]
+name = "import"
+harness = false
+required-features = ["import"]
+
 [features]
 default = ["import"]
 import = [
@@ -25,7 +30,6 @@ import = [
     "dep:float8",
     "dep:half",
     "dep:indexmap",
-    "dep:strum",
     "dep:topk-es",
 ]
 
@@ -41,7 +45,7 @@ half = { version = "2", optional = true }
 indexmap = { version = "2", features = ["serde"], optional = true }
 prost = { version = "0.14" }
 rand = "0.8.5"
-strum = { version = "0.26", features = ["derive"], optional = true }
+uuid = { version = "1", features = ["v4"] }
 thiserror = "1"
 topk-es = { path = "../topk-es", optional = true }
 percent-encoding = "2"
@@ -55,10 +59,11 @@ tokio-stream = { version = "0.1" }
 anyhow = { version = "1" }
 serde_json = { version = "1" }
 tracing-indicatif = { version = "0.3.14" }
+indicatif = "0.18"
 tracing = { version = "0.1" }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 futures = { version = "0.3" }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_with = { version = "3", default-features = false, features = ["macros"] }
 bytesize = { version = "1", features = ["serde"] }
 chrono = { version = "0.4", features = ["serde"] }
@@ -85,7 +90,6 @@ sqlx = { version = "0.8", default-features = false, features = [
     "json",
     "tls-rustls-ring-native-roots",
 ] }
-sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -94,10 +98,13 @@ libc = "0.2"
 tonic-prost-build = "0.14.2"
 
 [dev-dependencies]
+arrow = { version = "58", default-features = false, features = ["ipc"] }
+criterion = { version = "0.5.1", features = ["async_tokio"] }
 tokio-stream = { version = "0.1", features = ["net"] }
 async-trait = "0.1"
+insta = { version = "1", features = ["filters"] }
 rstest = "0.23"
+shlex = "1"
 sqlx = { version = "0.8", features = ["mysql", "sqlite"] }
 test-macros = { path = "../utils/test-macros" }
 test-context = { version = "0.3" }
-uuid = { version = "1", features = ["v4"] }

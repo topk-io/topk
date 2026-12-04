@@ -2,20 +2,16 @@ use std::str::FromStr;
 
 use futures::TryStreamExt;
 use indexmap::IndexMap;
-use mongodb::bson::{doc, Bson as Wire, Document as BsonDoc};
+use mongodb::bson::{self, doc, Bson as Wire, Document as BsonDoc};
+use mongodb::options::{ClientOptions, ConnectionString};
 use mongodb::{Client, Database};
 use topk_rs::proto::v1::control::{field_type_list::ListValueType, FieldSpec};
 use topk_rs::proto::v1::data::Value;
-use url::Url;
 
+use super::scan::{Cursor, PartId, ReadEvent, ReadStream, Record, Scan, SourceLocation, Table};
 use crate::import::error::Error;
-use crate::import::plan::Target;
-use crate::import::source::Record;
-use crate::import::ID;
+use crate::import::value::ID;
 
-use super::{Chunk, ChunkStream, SourceLocation, Table};
-
-#[derive(Clone)]
 pub struct Mongo {
     db: Database,
     pub object: String,
@@ -34,20 +30,20 @@ impl FromStr for Filter {
             .and_then(|json| mongodb::bson::to_document(&json).map_err(|e| e.to_string()))
             .map(Filter)
             .map_err(|e| {
-                Error::InvalidArgument(format!(
+                invalid!(
                     "filter {filter:?} is not a mongodb query document, \
                      e.g. '{{\"year\": {{\"$gt\": 2000}}}}' ({e})"
-                ))
+                )
             })
     }
 }
 
 impl Mongo {
-    pub async fn connect(url: &Url, object: String) -> Result<Mongo, Error> {
-        let client = Client::with_uri_str(url.as_str()).await?;
+    pub async fn connect(connection: ConnectionString, object: String) -> Result<Mongo, Error> {
+        let client = Client::with_options(ClientOptions::parse(connection).await?)?;
         let db = client
             .default_database()
-            .ok_or_else(|| Error::InvalidArgument(format!("{url} names no database")))?;
+            .ok_or_else(|| invalid!("mongodb source names no database"))?;
         Ok(Mongo { db, object })
     }
 
@@ -97,6 +93,7 @@ impl Mongo {
             })
             .collect();
         Ok(Table {
+            file_schema: Vec::new(),
             from: SourceLocation::Object(self.object.clone()),
             columns,
             key: Some(ID.to_string()),
@@ -105,91 +102,80 @@ impl Mongo {
     }
 
     /// Ordered by the id (`_id` is always indexed); the cursor is the last id as
-    /// canonical extended JSON, which keeps its BSON type.
-    pub fn chunks(
+    /// canonical extended JSON, which keeps its BSON type. `exclude` names fields dropped
+    /// before conversion.
+    pub fn scan(
         &self,
-        target: &Target,
-        after: Option<super::Cursor>,
-    ) -> Result<ChunkStream, Error> {
-        let Filter(mut filter) = target
+        scan: &Scan,
+        exclude: Vec<String>,
+        after: Option<Cursor>,
+        mut first: u64,
+    ) -> Result<ReadStream, Error> {
+        let limit = scan.limit;
+        let Filter(mut filter) = scan
             .filter
             .as_deref()
             .map(str::parse)
             .transpose()?
             .unwrap_or_default();
-        if let Some(cursor) = after {
+        if let Some(cursor) = &after {
             let key = match cursor {
-                super::Cursor::Mongo(key) => key,
-                super::Cursor::Key(key) if target.id == ID => key,
-                super::Cursor::Key(_) => {
-                    return Err(Error::InvalidArgument(
-                        "legacy Mongo checkpoint uses a custom id column; start a new import"
-                            .into(),
-                    ))
-                }
-                other => {
-                    return Err(Error::InvalidArgument(format!(
-                        "resume cursor {other} is not a Mongo key"
-                    )))
-                }
+                Cursor::Mongo(key) => key,
+                other => bail!("resume cursor {other} does not fit {}", scan.from),
             };
-            let value = Wire::try_from(serde_json::from_str::<serde_json::Value>(&key)?).map_err(
-                |error| Error::InvalidArgument(format!("bad resume cursor {key:?}: {error}")),
-            )?;
+            let value = Wire::try_from(serde_json::from_str::<serde_json::Value>(key)?)
+                .map_err(|error| invalid!("bad resume cursor {key:?}: {error}"))?;
             filter =
                 doc! { "$and": [filter, { "$expr": { "$gt": ["$_id", { "$literal": value }] } }] };
         }
-        let collection = self.db.collection::<BsonDoc>(&target.from.value());
-        let limit = target.limit;
+        let collection = self.db.collection::<BsonDoc>(&scan.from.value());
 
-        let stream = async_stream::stream! {
+        let stream = async_stream::try_stream! {
+            yield ReadEvent::Open { part: PartId::Scan, after };
             // No 10m idle timeout under sink backpressure.
             let mut find = collection
                 .find(filter)
                 .sort(doc! { ID: 1 })
                 .no_cursor_timeout(true);
-            // Mongo reads `limit(0)` as no limit; a resume at its limit has nothing left.
-            match limit {
-                Some(0) => return,
-                Some(n) => find = find.limit(n as i64),
-                None => {}
+            if let Some(n) = limit.and_then(|n| i64::try_from(n - first).ok()) {
+                find = find.limit(n);
             }
-            let mut cursor = match find.await {
-                Ok(cursor) => cursor,
-                Err(e) => {
-                    yield Err(e.into());
-                    return;
-                }
-            };
-            let mut rows: Vec<Result<Record, Error>> = Vec::new();
-            let mut mark = None;
-            loop {
-                match cursor.try_next().await {
-                    Ok(Some(document)) => {
-                        mark = document
-                            .get(ID)
-                            .map(|value| super::Cursor::Mongo(value.clone().into_canonical_extjson().to_string()));
-                        let row = document
-                            .into_iter()
-                            .map(|(key, value)| Ok((key, self::value(value)?)))
-                            .collect::<Result<Record, Error>>();
-                        rows.push(row);
-                        if rows.len() == 1000 {
-                            yield Ok(Chunk { rows: std::mem::take(&mut rows), cursor: mark.take(), last: false });
-                        }
+            let mut cursor = find.await?;
+            while limit != Some(first) {
+                let mut rows = Vec::new();
+                let mut after = None;
+                let end = loop {
+                    if rows.len() == 1000 || limit == Some(first + rows.len() as u64) {
+                        break Ok(false);
                     }
-                    Ok(None) => break,
-                    Err(e) => {
-                        if !rows.is_empty() {
-                            yield Ok(Chunk { rows: std::mem::take(&mut rows), cursor: mark.take(), last: false });
-                        }
-                        yield Err(e.into());
-                        return;
-                    }
+                    let document = match cursor.try_next().await {
+                        Ok(Some(document)) => document,
+                        Ok(None) => break Ok(true),
+                        Err(error) => break Err(Error::from(error)),
+                    };
+                    let key = match document.get(ID) {
+                        Some(value) => value.clone().into_canonical_extjson().to_string(),
+                        None => break Err(invalid!("MongoDB document has no continuation _id")),
+                    };
+                    after = Some(Cursor::Mongo(key));
+                    rows.push(document
+                        .into_iter()
+                        .filter(|(key, _)| !exclude.contains(key))
+                        .map(|(key, value)| {
+                            let value = self::value(value).map_err(|e| e.at(None, &key))?;
+                            Ok((key, value))
+                        })
+                        .collect::<Result<Record, Error>>());
+                };
+                if let Some(after) = after {
+                    let count = rows.len() as u64;
+                    yield ReadEvent::Rows { part: PartId::Scan, after, first, rows };
+                    first += count;
                 }
-            }
-            if !rows.is_empty() {
-                yield Ok(Chunk { rows, cursor: mark, last: false });
+                if end? {
+                    yield ReadEvent::Eof { part: PartId::Scan };
+                    break;
+                }
             }
         };
         Ok(Box::pin(stream))
@@ -202,30 +188,44 @@ fn ty(input: &Wire) -> FieldSpec {
         Wire::Int32(_) | Wire::Int64(_) => FieldSpec::integer(false),
         Wire::Double(_) => FieldSpec::float(false),
         Wire::Decimal128(_) => FieldSpec::text(false),
+        Wire::DateTime(_) => FieldSpec::timestamp(false),
         Wire::Binary(_) => FieldSpec::bytes(false),
         Wire::Document(_) => FieldSpec::r#struct(false, Vec::<(String, FieldSpec)>::new()),
-        Wire::Array(items) if items.is_empty() => FieldSpec::list(false, ListValueType::Float),
-        Wire::Array(items) => {
-            if items
-                .iter()
-                .all(|b| matches!(b, Wire::Int32(_) | Wire::Int64(_)))
-            {
-                FieldSpec::list(false, ListValueType::Integer)
-            } else if items.iter().all(|b| {
-                matches!(
-                    b,
-                    Wire::Int32(_) | Wire::Int64(_) | Wire::Double(_) | Wire::Decimal128(_)
-                )
-            }) {
-                FieldSpec::list(false, ListValueType::Float)
-            } else if items.iter().all(|b| matches!(b, Wire::String(_))) {
-                FieldSpec::list(false, ListValueType::String)
-            } else {
-                FieldSpec::text(false)
-            }
-        }
+        Wire::Array(items) => list_type(items)
+            .map(|kind| FieldSpec::list(false, kind))
+            .unwrap_or_else(|| FieldSpec::text(false)),
         _ => FieldSpec::text(false),
     }
+}
+
+fn list_type(items: &[Wire]) -> Option<ListValueType> {
+    if items.is_empty() {
+        return Some(ListValueType::Float);
+    }
+    if items
+        .iter()
+        .all(|b| matches!(b, Wire::Int32(_) | Wire::Int64(_)))
+    {
+        return Some(ListValueType::Integer);
+    }
+    if items
+        .iter()
+        .all(|b| matches!(b, Wire::Int32(_) | Wire::Int64(_) | Wire::Double(_)))
+    {
+        return Some(ListValueType::Float);
+    }
+    // CONVENTION: a Decimal128 among numbers → text_list; f64 can't hold its precision
+    if items.iter().all(|b| matches!(b, Wire::String(_)))
+        || items.iter().all(|b| {
+            matches!(
+                b,
+                Wire::Int32(_) | Wire::Int64(_) | Wire::Double(_) | Wire::Decimal128(_)
+            )
+        })
+    {
+        return Some(ListValueType::String);
+    }
+    None
 }
 
 fn value(input: Wire) -> Result<Value, Error> {
@@ -252,45 +252,26 @@ fn value(input: Wire) -> Result<Value, Error> {
         }
         // Empty lists default to float, same as the Arrow path.
         Wire::Array(items) if items.is_empty() => Value::list(Vec::<f32>::new()),
-        Wire::Array(items) => {
-            if let Some(values) = items
-                .iter()
-                .map(|b| match b {
-                    Wire::Int32(v) => Some(i64::from(*v)),
-                    Wire::Int64(v) => Some(*v),
-                    _ => None,
-                })
-                .collect::<Option<Vec<_>>>()
-            {
-                return Ok(Value::list(values));
-            }
-            if let Some(values) = items
-                .iter()
-                .map(|b| match b {
-                    Wire::Int32(v) => Some(f64::from(*v)),
-                    Wire::Int64(v) => Some(*v as f64),
-                    Wire::Double(v) => Some(*v),
-                    Wire::Decimal128(d) => d.to_string().parse().ok(),
-                    _ => None,
-                })
-                .collect::<Option<Vec<_>>>()
-            {
-                return Ok(Value::list(values));
-            }
-            if let Some(values) = items
-                .into_iter()
-                .map(|b| match b {
-                    Wire::String(s) => Some(s),
-                    _ => None,
-                })
-                .collect::<Option<Vec<String>>>()
-            {
-                return Ok(Value::list(values));
-            }
-            return Err(Error::InvalidArgument(
-                "list mixes types; TopK lists hold numbers or strings, not both".to_string(),
-            ));
-        }
+        Wire::Array(items) => match list_type(&items) {
+            Some(ListValueType::Integer) => Value::list(
+                bson::from_bson::<Vec<i64>>(Wire::Array(items))
+                    .map_err(|error| invalid!("{error}"))?,
+            ),
+            Some(ListValueType::Float) => Value::list(
+                bson::from_bson::<Vec<f64>>(Wire::Array(items))
+                    .map_err(|error| invalid!("{error}"))?,
+            ),
+            Some(ListValueType::String) => Value::list(
+                items
+                    .into_iter()
+                    .map(|b| match b {
+                        Wire::String(s) => s,
+                        other => other.to_string(),
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            _ => bail!("list mixes types; TopK lists hold numbers or strings, not both"),
+        },
         other => Value::string(other.to_string()),
     })
 }

@@ -20,6 +20,31 @@ pub struct IndexMapping {
     mappings: Option<Mappings>,
 }
 
+impl IntoIterator for IndexMapping {
+    type Item = (String, FieldMapping);
+    type IntoIter = std::collections::hash_map::IntoIter<String, FieldMapping>;
+
+    /// The mapping of each top-level field.
+    fn into_iter(self) -> Self::IntoIter {
+        self.mappings
+            .and_then(|mapping| mapping.properties)
+            .unwrap_or_default()
+            .0
+            .into_iter()
+    }
+}
+
+impl TryFrom<IndexMapping> for HashMap<String, FieldSpec> {
+    type Error = Error;
+
+    fn try_from(mapping: IndexMapping) -> Result<Self, Self::Error> {
+        mapping
+            .into_iter()
+            .map(|(name, field)| field.try_into().map(|field| (name, field)))
+            .collect()
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Mappings {
@@ -303,21 +328,6 @@ impl TryFrom<MultiVectorQuantization> for Quantization {
                 "Invalid multi-vector quantization".into(),
             )),
         }
-    }
-}
-
-impl TryFrom<IndexMapping> for HashMap<String, FieldSpec> {
-    type Error = Error;
-
-    fn try_from(mapping: IndexMapping) -> Result<Self, Self::Error> {
-        mapping
-            .mappings
-            .and_then(|m| m.properties)
-            .unwrap_or_default()
-            .0
-            .into_iter()
-            .map(|(name, spec)| spec.try_into().map(|field| (name, field)))
-            .collect()
     }
 }
 
