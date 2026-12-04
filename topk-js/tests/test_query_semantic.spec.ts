@@ -162,6 +162,52 @@ describe("Semantic Index", () => {
     expect(result.length).toBe(3);
   });
 
+  test("semantic index query with document similarity", async () => {
+    const ctx = getContext();
+    const collection = await ctx.createCollection("semantic", {
+      title: text()
+        .required()
+        .index(semanticIndex()),
+      summary: text()
+        .required()
+        .index(semanticIndex()),
+      published_year: int(),
+    });
+
+    await ctx.client.collection(collection.name).upsert([
+      {
+        _id: "catcher",
+        title: "The Catcher in the Rye",
+        summary: "A story about a young man",
+        published_year: 1951,
+      },
+      {
+        _id: "gatsby",
+        title: "The Great Gatsby",
+        summary: "A story about love and wealth",
+        published_year: 1925,
+      },
+      {
+        _id: "moby",
+        title: "Moby Dick",
+        summary: "A story about a whale",
+        published_year: 1851,
+      },
+    ]);
+
+    const result = await ctx.client
+      .collection(collection.name)
+      .query(
+        select({
+          sim: fn.documentSimilarity("summary", "A story about love"),
+        })
+          .sort(field("sim"), false)
+          .limit(3)
+      );
+
+    expect(result.length).toBe(3);
+  });
+
   test("semantic index query with text filter", async () => {
     const ctx = getContext();
     const collection = await ctx.createCollection("semantic", {

@@ -30,6 +30,31 @@ def test_semantic_index_query(ctx: ProjectContext):
     assert len(result) == 3
 
 
+def test_semantic_index_query_document_similarity(ctx: ProjectContext):
+    collection = dataset.semantic.setup(ctx)
+
+    result = ctx.client.collection(collection.name).query(
+        select(sim=fn.document_similarity("summary", "A story about love"))
+        .sort(field("sim"), False)
+        .limit(3)
+    )
+
+    assert len(result) == 3
+
+
+def test_semantic_index_query_document_similarity_with_missing_index(
+    ctx: ProjectContext,
+):
+    collection = dataset.semantic.setup(ctx)
+
+    with pytest.raises(error.InvalidArgumentError):
+        ctx.client.collection(collection.name).query(
+            select(sim=fn.document_similarity("published_year", "dummy"))
+            .sort(field("sim"), False)
+            .limit(3)
+        )
+
+
 def test_semantic_index_query_with_text_filter(ctx: ProjectContext):
     collection = dataset.semantic.setup(ctx)
 

@@ -305,6 +305,57 @@ Let's break down the example above:
 
 This works **out of the box**—no embedding pipeline, no vector store, no reranking service to manage.
 
+### Find similar documents
+
+To find documents similar to a piece of text you already have, such as an article, a passage or the text of another document, use [`fn.document_similarity()`](/sdk/topk-py/query#document_similarity). It embeds its input as a document instead of a search query, so it scores document-to-document similarity:
+
+<CodeGroup>
+
+```python Python
+from topk_sdk.query import select, field, fn
+
+docs = client.collection("books").query(
+    select(
+        "title",
+        summary_similarity=fn.document_similarity(
+            "summary",
+            "A young man drifts through New York after being expelled from school.",
+        ),
+    )
+    .sort(field("summary_similarity"), asc=False)
+    .limit(10)
+)
+```
+
+```typescript Javascript
+import { select, field, fn } from "topk-js/query";
+
+const docs = await client.collection("books").query(
+  select({
+    title: field("title"),
+    summary_similarity: fn.documentSimilarity(
+      "summary",
+      "A young man drifts through New York after being expelled from school."
+    ),
+  })
+    .sort(field("summary_similarity"), false)
+    .limit(10)
+);
+```
+
+```sql SQL
+SELECT
+  title,
+  document_similarity(summary, 'A young man drifts through New York after being expelled from school.') AS summary_similarity
+FROM books
+ORDER BY summary_similarity DESC
+LIMIT 10;
+```
+
+</CodeGroup>
+
+Use `semantic_similarity()` for questions and keyword-style queries, and `document_similarity()` when the input is itself a document.
+
 ## Searching images
 
 `semantic_index()` also works on [`image()`](/sdk/topk-py/schema#image) fields, so you can search images with a free-form text query. TopK embeds the images for you with the same model it uses for text: topk-embed-v1 is multimodal.

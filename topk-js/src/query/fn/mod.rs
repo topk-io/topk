@@ -72,6 +72,31 @@ pub fn semantic_similarity(field: String, query: String) -> FunctionExpression {
     FunctionExpression(FunctionExpressionUnion::SemanticSimilarity { field, query })
 }
 
+/// Computes the semantic similarity between a field and a document.
+///
+/// Unlike [`semanticSimilarity()`](#semanticsimilarity), which embeds its input as a search query,
+/// `documentSimilarity()` embeds its input as a document. Use it to find documents similar to
+/// a given piece of text, such as an existing article or passage.
+///
+/// ```javascript
+/// import { field, fn, select } from "topk-js/query";
+///
+/// client.collection("books").query(
+///   select({
+///     title: field("title"),
+///     summary_similarity: fn.documentSimilarity(
+///       "summary",
+///       "A young man drifts through New York after being expelled from school."
+///     )
+///   })
+///   .sort(field("summary_similarity"), false).limit(10)
+/// )
+/// ```
+#[napi(namespace = "query_fn", ts_return_type = "query.FunctionExpression")]
+pub fn document_similarity(field: String, doc: String) -> FunctionExpression {
+    FunctionExpression(FunctionExpressionUnion::DocumentSimilarity { field, doc })
+}
+
 /// Calculate the multi-vector distance between a field and a query matrix.
 ///
 /// The query matrix can be an array of number arrays (defaults to f32),
