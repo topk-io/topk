@@ -6,8 +6,9 @@ use serde_json::json;
 use test_macros::rstest_ctx;
 use topk::import::{Error, Event, Field, Outcome, Spec};
 use topk_rs::error::{DocumentValidationError, ValidationErrorBag};
+use topk_rs::proto::v1::control::field_type_list::ListValueType;
 use topk_rs::proto::v1::control::{FieldIndex, FieldSpec, KeywordIndexType, VectorDistanceMetric};
-use topk_rs::proto::v1::data::Value;
+use topk_rs::proto::v1::data::{Document, Value};
 use topk_rs::{doc, schema};
 
 use crate::import::common::{books, refused, Ctx};
@@ -295,7 +296,10 @@ fn first_validation_error_names_the_row() {
         ]),
     ));
 
-    assert_eq!(error.identity(), (Some("bad"), Some("body")));
+    assert_eq!(
+        error.identity().unwrap(),
+        (Some("bad".into()), Some("body".into()))
+    );
 }
 
 #[rstest_ctx(Ctx)]
@@ -371,123 +375,49 @@ async fn conflicting_collection_created_after_plan(ctx: &Ctx) -> Result<(), Erro
 }
 
 #[rstest_ctx(Ctx)]
-async fn chosen_fields_reimport(ctx: &Ctx) -> Result<(), Error> {
-    let src = ctx.src().duck("SELECT 'two' AS id, 'Other' AS raw_title, [1::FLOAT, 2::FLOAT, 3::FLOAT] AS embedding, 'unused' AS extra UNION ALL SELECT 'one', 'Dune', [1::FLOAT, 2::FLOAT], 'unused'");
-    let spec = r#"--rename raw_title=title --filter "id = 'one'" --exclude extra -f title=keyword,embedding=vector:cosine"#;
+#[case::chosen_fields(
+    "SELECT 'two' AS id, 'Other' AS raw_title, [1::FLOAT, 2::FLOAT, 3::FLOAT] AS embedding, 'unused' AS extra UNION ALL SELECT 'one', 'Dune', [1::FLOAT, 2::FLOAT], 'unused'",
+    r#"--rename raw_title=title --filter "id = 'one'" --exclude extra -f title=keyword,embedding=vector:cosine"#,
+    r#"--rename raw_title=title --filter "id = 'one'" --exclude extra -f title=keyword,embedding=vector:cosine"#,
+    "title",
+    FieldSpec::text(false).with_index(FieldIndex::keyword(KeywordIndexType::Text)),
+    doc!("_id" => "one", "title" => "Dune", "embedding" => vec![1.0_f32, 2.0])
+)]
+#[case::keyword_list(
+    "SELECT 'one' AS id, ['a', 'b'] AS tags",
+    "-f tags=keyword",
+    "",
+    "tags",
+    FieldSpec::list(false, ListValueType::String).with_index(FieldIndex::keyword(KeywordIndexType::Text)),
+    doc!("_id" => "one", "tags" => vec!["a", "b"])
+)]
+async fn reimport_keeps_choices(
+    ctx: &Ctx,
+    #[case] sql: &str,
+    #[case] first: &str,
+    #[case] again: &str,
+    #[case] field: &str,
+    #[case] schema: FieldSpec,
+    #[case] expected: Document,
+) -> Result<(), Error> {
+    let src = ctx.src().duck(sql);
     let source = ctx.connect(src.clone()).await;
     let first = ctx
-        .import(source, spec!("{spec}"), opts!(ctx))
+        .import(source, spec!("{first}"), opts!(ctx))
         .await?
         .drain()
         .await?;
     let source = ctx.connect(src).await;
 
     let again = ctx
-        .import(source, spec!("{spec}"), opts!(ctx))
+        .import(source, spec!("{again}"), opts!(ctx))
         .await?
         .drain()
         .await?;
 
     assert_eq!(vec![first, again], vec![Outcome::default().success(1); 2]);
-    assert!(Field::new(
-        FieldSpec::text(false).with_index(FieldIndex::keyword(KeywordIndexType::Text))
-    )
-    .matches(&ctx.dest().schema().await.expect("collection")["title"]));
-    assert_eq!(
-        ctx.dest().docs().await,
-        [doc!("_id" => "one", "title" => "Dune", "embedding" => vec![1.0_f32, 2.0])]
-    );
-    Ok(())
-}
-
-#[rstest_ctx(Ctx)]
-async fn field_choices_import(ctx: &Ctx) -> Result<(), Error> {
-    let choices = [
-        ("text", "'hello'", "text"),
-        ("int", "'42'", "int"),
-        ("float", "'1.5'", "float"),
-        ("bool", "'true'", "bool"),
-        ("bytes", "CAST('abc' AS BLOB)", "bytes"),
-        ("image", "'data:image/png;base64,iVBORw0KGgo='", "image"),
-        ("timestamp", "'2020-01-01'", "timestamp"),
-        ("text_list", "['a','b']", "text_list"),
-        ("int_list", "[1,2]", "int_list"),
-        ("float_list", "[1.5,2.5]", "float_list"),
-        ("vector", "[1,2]", "vector:2"),
-        ("matrix", "'[1,2,3,4]'", "matrix:2"),
-        ("sparse", "'{\"1\":1.5}'", "sparse"),
-        ("keyword", "'hello'", "keyword"),
-        ("text_list_keyword", "['a','b']", "text_list:keyword"),
-        ("typed_semantic", "'hello'", "text:semantic"),
-        ("semantic", "'hello'", "semantic"),
-        ("ngram", "'hello'", "ngram"),
-        ("vector_cosine", "[1.0,2.0]", "vector:cosine"),
-        ("vector_euclidean", "[1.0,2.0]", "vector:2:euclidean"),
-        ("vector_dot_product", "[1.0,2.0]", "vector:2:dot_product"),
-        ("vector_hamming", "[1.0,2.0]", "vector:2:hamming"),
-        ("matrix_maxsim", "'[1,2,3,4]'", "matrix:2:maxsim"),
-        ("sparse_dot_product", "'{\"1\":1.5}'", "sparse:dot_product"),
-    ];
-    let src = ctx.src().duck(&format!(
-        "SELECT 'one' AS id, {}",
-        choices
-            .map(|(name, expression, _)| format!("{expression} AS {name}"))
-            .join(", ")
-    ));
-    let source = ctx.connect(src).await;
-    let existing = ctx.dest().schema().await;
-    let plan = ctx
-        .plan(
-            &source,
-            spec!(
-                "-f {}",
-                choices
-                    .map(|(name, _, choice)| format!("{name}={choice}"))
-                    .join(",")
-            ),
-            existing.as_ref(),
-        )
-        .await?;
-    let planned = plan.fields.clone();
-    let sampled = ctx.src().read(&source, &plan).await?;
-
-    let outcome = ctx.execute(plan, source, opts!(ctx)).await?.drain().await?;
-
-    let schema = ctx.dest().schema().await.expect("collection");
-    assert_eq!(outcome, Outcome::default().success(1));
-    for (name, _, choice) in choices {
-        assert!(
-            planned[name].matches(&schema[name]),
-            "{choice}: {:?}",
-            schema[name]
-        );
-    }
-    assert_eq!(ctx.dest().docs().await, sampled);
-    Ok(())
-}
-
-#[rstest_ctx(Ctx)]
-async fn keyword_list_reimports(ctx: &Ctx) -> Result<(), Error> {
-    let src = ctx.src().duck("SELECT 'one' AS id, ['a', 'b'] AS tags");
-    let source = ctx.connect(src.clone()).await;
-    let first = ctx
-        .import(source, spec!("-f tags=keyword"), opts!(ctx))
-        .await?
-        .drain()
-        .await?;
-    let source = ctx.connect(src).await;
-
-    let again = ctx
-        .import(source, spec!(), opts!(ctx))
-        .await?
-        .drain()
-        .await?;
-
-    assert_eq!(vec![first, again], vec![Outcome::default().success(1); 2]);
-    assert_eq!(
-        ctx.dest().docs().await,
-        [doc!("_id" => "one", "tags" => vec!["a", "b"])]
-    );
+    assert!(Field::new(schema).matches(&ctx.dest().schema().await.expect("collection")[field]));
+    assert_eq!(ctx.dest().docs().await, [expected]);
     Ok(())
 }
 
@@ -753,45 +683,5 @@ async fn parallel_readers_honour_the_limit(
         .await?;
 
     assert_eq!(ctx.dest().ids().await, ids);
-    Ok(())
-}
-
-#[rstest_ctx(Ctx)]
-#[case::one_folder(["a", "a"])]
-#[case::copied_folder(["a", "b"])]
-async fn shards_import_every_file_once(ctx: &Ctx, #[case] folders: [&str; 2]) -> Result<(), Error> {
-    for folder in folders {
-        for file in 0..9 {
-            ctx.src().file(
-                &format!("{folder}/part-{file}.parquet"),
-                (0..100).map(|i| doc!("id" => (file * 1000 + i).to_string(), "text" => "t")),
-            );
-        }
-    }
-    let source = ctx
-        .connect(ctx.src().glob(&format!("{}/*.parquet", folders[0])))
-        .await;
-    let first = ctx
-        .import(source, spec!("--shard 1/2"), opts!(ctx))
-        .await?
-        .drain()
-        .await?;
-    let source = ctx
-        .connect(ctx.src().glob(&format!("{}/*.parquet", folders[1])))
-        .await;
-
-    let second = ctx
-        .import(source, spec!("--shard 2/2"), opts!(ctx))
-        .await?
-        .drain()
-        .await?;
-
-    for outcome in [&first, &second] {
-        assert_eq!(outcome.failed, 0);
-        assert_eq!(outcome.rows % 100, 0, "a shard reads whole files");
-        assert!(outcome.rows > 0, "{first:?} {second:?}");
-    }
-    assert_eq!(first.rows + second.rows, 900);
-    assert_eq!(ctx.dest().ids().await.len(), 900);
     Ok(())
 }

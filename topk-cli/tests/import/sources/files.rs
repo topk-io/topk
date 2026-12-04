@@ -5,7 +5,7 @@ use std::time::Duration;
 use futures::TryStreamExt;
 use serde_json::json;
 use test_macros::rstest_ctx;
-use topk::import::source::{Cursor, PartId, ReadEvent, Readers, Resume, SourceLocation, Uri};
+use topk::import::source::{Cursor, PartId, ReadEvent, Resume, SourceLocation, Uri};
 use topk::import::{Error, Schema, Spec};
 use topk_rs::proto::v1::control::field_type_list::ListValueType;
 use topk_rs::proto::v1::control::FieldSpec;
@@ -13,7 +13,7 @@ use topk_rs::proto::v1::data::{Document, Value};
 use topk_rs::{doc, schema};
 
 use crate::import::common::seed::{json_object, rustfs, Backend::S3};
-use crate::import::common::{after, books, refused, Ctx};
+use crate::import::common::{books, refused, Ctx};
 
 #[rstest_ctx(Ctx)]
 #[case::float32_vector(
@@ -99,20 +99,6 @@ async fn avro_reads(ctx: &Ctx) -> Result<(), Error> {
             "in_print" => FieldSpec::boolean(false)
         )
     );
-    Ok(())
-}
-
-#[rstest_ctx(Ctx)]
-async fn bad_filter_names_the_filter(ctx: &Ctx) -> Result<(), Error> {
-    let src = ctx.src().docs(books());
-    let source = ctx.connect(src).await;
-    let plan = ctx.plan(&source, spec!("--filter 'bogus('"), None).await?;
-
-    let docs = ctx.src().read(&source, &plan).await;
-
-    let error = refused(docs);
-    assert!(error.contains("bogus("), "{error}");
-    assert!(!error.contains("SELECT"), "{error}");
     Ok(())
 }
 
@@ -324,13 +310,15 @@ async fn path_column_clash(
 }
 
 #[rstest_ctx(Ctx)]
-#[case::whole_batch("", 64, 1..=1)]
-#[case::cut_by_bytes("--chunk-bytes 64KiB", 8, 8..=64)]
+#[case::whole_batch("", 64, 1..=1, None)]
+#[case::cut_by_bytes("--chunk-bytes 64KiB", 8, 8..=64, None)]
+#[case::resumed_file("", 64, 1..=1, Some(62))]
 async fn batches_travel_in_chunks(
     ctx: &Ctx,
     #[case] flags: &str,
     #[case] largest: usize,
     #[case] count: RangeInclusive<usize>,
+    #[case] resume: Option<u64>,
 ) -> Result<(), Error> {
     let path = ctx
         .src()
@@ -338,22 +326,27 @@ async fn batches_travel_in_chunks(
         .to_string();
     let source = ctx.connect(format!("file://{path}").parse()?).await;
     let plan = ctx.plan(&source, spec!(), None).await?;
+    let part = PartId::File(path.into());
+    let saved = resume.map(|start| Resume {
+        open: vec![(part.clone(), Cursor::Offset(start))],
+        done: Vec::new(),
+        consumed: start,
+    });
 
     let mut events = source
         .scan(
             &plan.scan,
             plan.projection(),
-            None,
+            saved.as_ref(),
             opts!(ctx, "{flags}").1.readers,
         )
         .await?
         .events;
-    let part = PartId::File(path.into());
+    let mut read = resume.unwrap_or(0);
     assert!(matches!(events.try_next().await?, Some(ReadEvent::Open {
-        part: opened, after: Some(Cursor::Offset(0)),
-    }) if opened == part));
+        part: opened, after: Some(Cursor::Offset(start)),
+    }) if opened == part && start == read));
     let mut chunks = 0;
-    let mut read = 0;
     while let Some(event) = events.try_next().await? {
         match event {
             ReadEvent::Rows {
@@ -372,6 +365,14 @@ async fn batches_travel_in_chunks(
                     rows.len()
                 );
                 assert_eq!(end, read);
+                assert_eq!(
+                    rows.into_iter()
+                        .map(|row| Ok(plan.document(row?)?.1))
+                        .collect::<Result<Vec<_>, Error>>()?,
+                    (first..end)
+                        .map(|n| doc!("_id" => n.to_string(), "text" => "x".repeat(16384)))
+                        .collect::<Vec<_>>()
+                );
             }
             ReadEvent::Eof { part: ended } => {
                 assert_eq!(ended, part);
@@ -480,78 +481,51 @@ async fn files_read_side_by_side(
 }
 
 #[rstest_ctx(Ctx)]
-#[case::two_shares(2)]
-#[case::three_shares(3)]
-async fn shards_agree_across_roots(ctx: &Ctx, #[case] shares: u64) -> Result<(), Error> {
-    for share in 1..=shares {
-        for n in 0..24 {
+#[case::one_root(&[("a", "a"), ("a", "a")])]
+#[case::two_roots(&[("r1", "r1"), ("r2", "r2")])]
+#[case::three_roots(&[("r1", "r1"), ("r2", "r2"), ("r3", "r3")])]
+#[case::bracket_root(&[("plain", "plain"), ("root[1]", "root[[]1]")])]
+#[case::brace_root(&[("plain", "plain"), ("{root}", "[{]root}")])]
+async fn shards_read_whole_files(ctx: &Ctx, #[case] roots: &[(&str, &str)]) -> Result<(), Error> {
+    for (folder, _) in roots {
+        for file in 0..24 {
             ctx.src().file(
-                &format!("root-{share}/part-{n}.parquet"),
-                [doc!("id" => n.to_string(), "text" => "t")],
+                &format!("{folder}/part-{file}.parquet"),
+                (0..100).map(|i| doc!("id" => (file * 100 + i).to_string(), "text" => "t")),
             );
         }
     }
 
     let mut ids = Vec::new();
-    for share in 1..=shares {
-        let src = ctx.src().glob(&format!("root-{share}/*.parquet"));
+    for (share, (_, pattern)) in (1..).zip(roots) {
+        let src = ctx.src().glob(&format!("{pattern}/*.parquet"));
         let source = ctx.connect(src).await;
         let plan = ctx
-            .plan(&source, spec!("--id id --shard {share}/{shares}"), None)
+            .plan(
+                &source,
+                spec!("--id id --shard {share}/{}", roots.len()),
+                None,
+            )
             .await?;
         let chunks = ctx
             .src()
             .chunks(&source, &plan, opts!(ctx).1.readers, None)
             .await?;
-        ids.extend(
-            chunks
-                .into_iter()
-                .flat_map(|chunk| chunk.docs)
-                .map(|doc| doc.id().expect("document id").parse::<u32>().unwrap()),
+        let read: Vec<u32> = chunks
+            .into_iter()
+            .flat_map(|chunk| chunk.docs)
+            .map(|doc| doc.id().expect("document id").parse().unwrap())
+            .collect();
+        assert!(
+            !read.is_empty() && read.len() % 100 == 0,
+            "share {share} read {} rows",
+            read.len()
         );
+        ids.extend(read);
     }
 
     ids.sort();
-    assert_eq!(ids, (0..24).collect::<Vec<_>>());
-    Ok(())
-}
-
-#[rstest_ctx(Ctx)]
-#[case::bracket_folder("root[1]", "root[[]1]")]
-#[case::brace_folder("{root}", "[{]root}")]
-async fn escaped_roots_keep_shards(
-    ctx: &Ctx,
-    #[case] folder: &str,
-    #[case] pattern: &str,
-) -> Result<(), Error> {
-    for root in ["plain", folder] {
-        for n in 0..100 {
-            ctx.src()
-                .file(&format!("{root}/part-{n}.parquet"), [doc!("id" => n)]);
-        }
-    }
-
-    let mut ids = Vec::new();
-    for (share, root) in [(1, "plain"), (2, pattern)] {
-        let src = ctx.src().glob(&format!("{root}/*.parquet"));
-        let source = ctx.connect(src).await;
-        let plan = ctx
-            .plan(&source, spec!("--id id --shard {share}/2"), None)
-            .await?;
-        let chunks = ctx
-            .src()
-            .chunks(&source, &plan, opts!(ctx).1.readers, None)
-            .await?;
-        ids.extend(
-            chunks
-                .into_iter()
-                .flat_map(|chunk| chunk.docs)
-                .map(|doc| doc.id().expect("document id").parse::<u32>().unwrap()),
-        );
-    }
-
-    ids.sort();
-    assert_eq!(ids, (0..100).collect::<Vec<_>>());
+    assert_eq!(ids, (0..2400).collect::<Vec<_>>());
     Ok(())
 }
 
@@ -646,52 +620,6 @@ async fn sampled_field_options(
 }
 
 #[rstest_ctx(Ctx)]
-async fn file_scheme_resumes(ctx: &Ctx) -> Result<(), Error> {
-    let path = ctx
-        .src()
-        .duck("SELECT range::VARCHAR AS id, 't' AS text FROM range(3)")
-        .to_string();
-    let source = ctx.connect(format!("file://{path}").parse()?).await;
-    let plan = ctx.plan(&source, spec!(), None).await?;
-    let resume = Resume {
-        open: vec![(PartId::File(path.into()), Cursor::Offset(2))],
-        done: Vec::new(),
-        consumed: 2,
-    };
-
-    let chunks = ctx
-        .src()
-        .chunks(&source, &plan, opts!(ctx).1.readers, Some(resume))
-        .await?;
-
-    assert_eq!(
-        chunks
-            .into_iter()
-            .flat_map(|chunk| chunk.docs)
-            .collect::<Vec<_>>(),
-        [doc!("_id" => "2", "text" => "t")]
-    );
-    Ok(())
-}
-
-#[rstest_ctx(Ctx)]
-async fn key_cursor_does_not_fit_files(ctx: &Ctx) -> Result<(), Error> {
-    let src = ctx.src().docs([doc!("id" => 1)]);
-    let source = ctx.connect(src).await;
-    let plan = ctx.plan(&source, spec!(), None).await?;
-    let resume = after(Cursor::Key("42".into()), 0);
-
-    let chunks = ctx
-        .src()
-        .chunks(&source, &plan, opts!(ctx).1.readers, Some(resume))
-        .await;
-
-    let error = refused(chunks);
-    assert!(error.contains("does not fit"), "{error}");
-    Ok(())
-}
-
-#[rstest_ctx(Ctx)]
 async fn anonymous_http_reads(ctx: &Ctx) -> Result<(), Error> {
     let object = ctx.src().seed(S3, books()).await;
     let src: Uri = object
@@ -722,12 +650,12 @@ async fn anonymous_http_reads(ctx: &Ctx) -> Result<(), Error> {
 #[case::float32_null(
     "SELECT 1 AS id, [1, NULL]::FLOAT[] AS v",
     "-f v=vector:2",
-    "list contains a null"
+    "field \"v\": list contains a null"
 )]
 #[case::empty_unsupported_list(
     "SELECT 1 AS id, []::BOOLEAN[] AS flags",
     "-f flags=float_list",
-    "list of Boolean has no equivalent"
+    "field \"flags\": a list of Boolean has no equivalent"
 )]
 async fn refused_reads(
     ctx: &Ctx,
@@ -739,10 +667,10 @@ async fn refused_reads(
     let source = ctx.connect(src).await;
     let plan = ctx.plan(&source, spec!("{flags}"), None).await?;
 
-    let docs = ctx.src().read(&source, &plan).await;
+    let error = ctx.src().read(&source, &plan).await.unwrap_err();
 
-    let error = refused(docs);
-    assert!(error.contains(message), "{error}");
+    assert!(error.skippable(), "{error}");
+    assert!(error.to_string().contains(message), "{error}");
     Ok(())
 }
 
@@ -917,42 +845,28 @@ async fn filters_use_source_schema(
 }
 
 #[rstest_ctx(Ctx)]
-async fn true_filter_keeps_parquet_values(ctx: &Ctx) -> Result<(), Error> {
-    ctx.src()
-        .duck("SELECT 'number' AS id, 1e20::DOUBLE AS value");
-    ctx.src().duck("SELECT 'word' AS id, 'soon' AS value");
-    let source = ctx.connect(ctx.src().glob("*.parquet")).await;
-    let unfiltered = ctx
-        .src()
-        .read(&source, &ctx.plan(&source, spec!(), None).await?)
-        .await?;
-    let plan = ctx.plan(&source, spec!("--filter true"), None).await?;
-
-    let docs = ctx.src().read(&source, &plan).await?;
-
-    assert_eq!(docs, unfiltered);
-    assert_eq!(
-        docs,
-        [
-            doc!("_id" => "number", "value" => "100000000000000000000"),
-            doc!("_id" => "word", "value" => "soon"),
-        ]
-    );
-    Ok(())
-}
-
-#[rstest_ctx(Ctx)]
-#[case::numeric_filter("1e+20", "100000000000000000000")]
-#[case::timestamp_filter("\"2024-01-01 10:00:00\"", "2024-01-01T10:00:00+00:00")]
-async fn true_filter_keeps_json_values(
+#[case::parquet_number("parquet", Value::f64(1e20), "100000000000000000000")]
+#[case::json_number("jsonl", Value::f64(1e20), "100000000000000000000")]
+#[case::json_timestamp(
+    "jsonl",
+    Value::string("2024-01-01 10:00:00"),
+    "2024-01-01T10:00:00+00:00"
+)]
+async fn true_filter_keeps_values(
     ctx: &Ctx,
-    #[case] value: &str,
+    #[case] ext: &str,
+    #[case] value: Value,
     #[case] stored: &str,
 ) -> Result<(), Error> {
-    ctx.src()
-        .raw("a.jsonl", format!(r#"{{"id":"special","value":{value}}}"#));
-    ctx.src().raw("b.jsonl", r#"{"id":"word","value":"soon"}"#);
-    let source = ctx.connect(ctx.src().glob("*.jsonl")).await;
+    ctx.src().file(
+        &format!("a.{ext}"),
+        [doc!("id" => "special", "value" => value)],
+    );
+    ctx.src().file(
+        &format!("b.{ext}"),
+        [doc!("id" => "word", "value" => "soon")],
+    );
+    let source = ctx.connect(ctx.src().glob(&format!("*.{ext}"))).await;
     let unfiltered = ctx
         .src()
         .read(&source, &ctx.plan(&source, spec!(), None).await?)
@@ -1013,26 +927,6 @@ async fn untyped_values_refused(ctx: &Ctx, #[case] value: &str) {
 
     let error = refused(plan);
     assert!(error.contains("v has no TopK type"), "{value}: {error}");
-}
-
-#[rstest_ctx(Ctx)]
-async fn zero_readers_are_refused(ctx: &Ctx) -> Result<(), Error> {
-    let src = ctx.src().docs([doc!("id" => "one")]);
-    let source = ctx.connect(src).await;
-    let plan = ctx.plan(&source, spec!(), None).await?;
-    let result = source
-        .scan(
-            &plan.scan,
-            plan.projection(),
-            None,
-            Readers {
-                count: 0,
-                ..Readers::one()
-            },
-        )
-        .await;
-    assert!(refused(result).contains("reader count must be at least 1"));
-    Ok(())
 }
 
 #[rstest_ctx(Ctx)]

@@ -88,6 +88,7 @@ impl Positions {
         if !moved {
             return None;
         }
+
         let open: Vec<_> = if self.parts.is_empty() {
             self.tail.iter().cloned().collect()
         } else {
@@ -100,6 +101,7 @@ impl Positions {
                 })
                 .collect()
         };
+        // A resume skips parts before the first open one, so `done` keeps only later parts.
         match open.first() {
             Some((first, _)) => self.done.retain(|name| name > first),
             None => self.done.clear(),
@@ -107,6 +109,7 @@ impl Positions {
         if open.is_empty() || self.acknowledged == 0 {
             return None;
         }
+
         Some(Resume {
             open,
             done: self.done.iter().cloned().collect(),
@@ -129,14 +132,16 @@ impl Part {
         let chunk = self
             .chunks
             .get_mut(&id)
-            .ok_or_else(|| Error::InvalidArgument("unknown source chunk".into()))?;
+            .ok_or_else(|| invalid!("unknown source chunk"))?;
         chunk.0 = chunk
             .0
             .checked_sub(rows)
-            .ok_or_else(|| Error::InvalidArgument("source chunk completed twice".into()))?;
+            .ok_or_else(|| invalid!("source chunk completed twice"))?;
         if chunk.0 != 0 {
             return Ok(());
         }
+
+        // Of adjacent completed chunks keep the last: its cursor covers the earlier ones.
         if let Some((&previous, (0, _))) = self.chunks.range(..id).next_back() {
             self.chunks.remove(&previous);
         }
@@ -161,7 +166,7 @@ impl Part {
 }
 
 fn unknown_part() -> Error {
-    Error::InvalidArgument("unknown source part".into())
+    invalid!("unknown source part")
 }
 
 #[cfg(test)]

@@ -63,6 +63,8 @@ impl Input {
     /// Returns prepared work or a safe checkpoint. Cancelling this wait retains buffered work.
     pub async fn next(&mut self, positions: &mut Positions) -> Result<Option<Item>, Error> {
         loop {
+            // Flush a batch once `age_bytes` were buffered after it opened, so a rare partition
+            // does not pin the checkpoint until the end.
             while let Some((since, partition)) = self
                 .opened
                 .pop_front_if(|(since, _)| self.batched - *since >= self.age_bytes)
@@ -105,6 +107,7 @@ impl Input {
                     }
                     Err(error) => return Err(error),
                 };
+
                 let entry = self.batches.entry(partition);
                 let slot = entry.index();
                 let batch = entry.or_insert_with_key(|partition| {
@@ -135,6 +138,7 @@ impl Input {
                     .pop()
                     .map(|(partition, batch)| Item::Batch { partition, batch }));
             }
+
             tokio::select! {
                 biased;
                 Some(mapped) = self.mapping.join_next(), if !self.mapping.is_empty() => self.current = Some(mapped?),

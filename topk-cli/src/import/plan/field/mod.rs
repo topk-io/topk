@@ -83,7 +83,7 @@ pub fn validate_schema(schema: &FieldSpec) -> Result<(), Error> {
         .data_type
         .as_ref()
         .and_then(|ty| ty.data_type.as_ref())
-        .ok_or_else(|| Error::InvalidArgument("field has no data type".into()))?;
+        .ok_or_else(|| invalid!("field has no data type"))?;
     match ty {
         DataType::List(list)
             if !matches!(
@@ -91,9 +91,7 @@ pub fn validate_schema(schema: &FieldSpec) -> Result<(), Error> {
                 Ok(ListValueType::String | ListValueType::Integer | ListValueType::Float)
             ) =>
         {
-            return Err(Error::InvalidArgument(
-                "unsupported list element type".into(),
-            ))
+            bail!("unsupported list element type")
         }
         DataType::Matrix(matrix)
             if !matches!(
@@ -105,9 +103,7 @@ pub fn validate_schema(schema: &FieldSpec) -> Result<(), Error> {
                     | MatrixValueType::I8)
             ) =>
         {
-            return Err(Error::InvalidArgument(
-                "unsupported matrix element type".into(),
-            ))
+            bail!("unsupported matrix element type")
         }
         DataType::Struct(nested) => {
             for schema in nested.fields.values() {
@@ -163,11 +159,7 @@ pub fn validate_schema(schema: &FieldSpec) -> Result<(), Error> {
             }
             None => false,
         };
-        if !valid {
-            return Err(Error::InvalidArgument(
-                "incompatible index for field type".into(),
-            ));
-        }
+        ensure!(valid, "incompatible index for field type");
     }
     Ok(())
 }

@@ -42,10 +42,10 @@ impl Topk {
             .await?
             .is_some()
         {
-            return Err(Error::InvalidArgument(format!(
+            bail!(
                 "collection \"{}\" has named partitions; copying partitioned collections is not supported",
                 self.table.from
-            )));
+            );
         }
         Ok(self.table.clone())
     }
@@ -59,20 +59,14 @@ impl Topk {
         after: Option<Cursor>,
         mut first: u64,
     ) -> Result<ReadStream, Error> {
-        if scan.filter.is_some() {
-            return Err(Error::InvalidArgument(
-                "--filter is not supported for topk:// sources".into(),
-            ));
-        }
+        ensure!(
+            scan.filter.is_none(),
+            "--filter is not supported for topk:// sources"
+        );
         let mut cursor = match &after {
             None => String::new(),
             Some(Cursor::Key(key)) => key.clone(),
-            Some(other) => {
-                return Err(Error::InvalidArgument(format!(
-                    "resume cursor {other} does not fit {}",
-                    scan.from
-                )))
-            }
+            Some(other) => bail!("resume cursor {other} does not fit {}", scan.from),
         };
         let collection = self.collection.clone();
         let limit = scan.limit;
@@ -95,7 +89,7 @@ impl Topk {
                 let count = documents.len() as u64;
                 if let Some(last) = documents.last() {
                     cursor = last.fields.get(ID).and_then(Value::as_string)
-                        .ok_or_else(|| Error::InvalidArgument("TopK page has no valid continuation id".into()))?
+                        .ok_or_else(|| invalid!("TopK page has no valid continuation id"))?
                         .to_string();
                     yield ReadEvent::Rows {
                         part: PartId::Scan,

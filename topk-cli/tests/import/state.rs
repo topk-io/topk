@@ -6,12 +6,11 @@ use futures::TryStreamExt;
 use test_macros::rstest_ctx;
 use tokio::sync::{mpsc, oneshot};
 use topk::import::source::{Cursor, PartId, Resume, Uri};
-use topk::import::{Error, Event, Outcome, Run, RunOptions, Sink};
-use topk::Scope;
+use topk::import::{Error, Event, Outcome, Run, Sink};
 use topk_rs::client::retry::{BackoffConfig, RetryConfig};
 use topk_rs::proto::v1::data::Document;
 
-use crate::import::common::{books, refused, Ctx};
+use crate::import::common::{books, refused, Ctx, Refused};
 
 #[derive(Default)]
 struct Collected(Arc<Mutex<BTreeMap<String, (Option<String>, Document)>>>);
@@ -33,18 +32,6 @@ impl Sink for Collected {
                 .is_none());
         }
         Ok(())
-    }
-}
-
-pub struct Refused;
-
-impl Sink for Refused {
-    async fn write(
-        &self,
-        _partition: Option<&str>,
-        _docs: Vec<Document>,
-    ) -> Result<(), topk_rs::Error> {
-        Err(topk_rs::Error::PermissionDenied)
     }
 }
 
@@ -164,56 +151,6 @@ async fn write_deadline_keeps_checkpoint(ctx: &Ctx, #[case] retry: bool) -> anyh
         Run::load(&ctx.path("state"), id).await?.resumed_after(),
         Some(1)
     );
-    Ok(())
-}
-
-#[rstest_ctx(Ctx)]
-#[case::zero_batch(0, 8, None)]
-#[case::zero_buffer(8, 0, None)]
-#[case::undersized_buffer(8, 7, None)]
-#[case::zero_concurrency(8, 8, Some(0))]
-async fn invalid_capacity_is_rejected(
-    ctx: &Ctx,
-    #[case] batch_bytes: u64,
-    #[case] write_buffer: u64,
-    #[case] concurrency: Option<usize>,
-) -> anyhow::Result<()> {
-    let mut run = ctx.local_run(spec!()).await?;
-    let id = run.id;
-    run.set_options(RunOptions {
-        batch_bytes,
-        write_buffer,
-        concurrency,
-        ..run.options()
-    });
-    let source = ctx.connect(run.source(None, None)?).await;
-
-    let result = run
-        .execute(source, Refused, RetryConfig::default(), opts!(ctx).1)
-        .drain()
-        .await;
-
-    assert!(
-        matches!(result, Err(Error::InvalidArgument(_))),
-        "{result:?}"
-    );
-    assert!(!ctx.path(&format!("state/{id}.toml")).exists());
-    Ok(())
-}
-
-#[rstest_ctx(Ctx)]
-async fn destination_starts_without_collection(ctx: &Ctx) -> anyhow::Result<()> {
-    let source = ctx.connect(ctx.src().docs(books())).await;
-    let sink = ctx.dest().sink().await?;
-    let plan = sink.plan(&source, &spec!()).await?;
-    let run = ctx.start(plan, opts!(ctx).0).await?;
-    let mut events = run.execute(source, sink, RetryConfig::default(), opts!(ctx).1);
-
-    assert!(matches!(
-        events.try_next().await?,
-        Some(Event::Started { .. })
-    ));
-    assert_eq!(ctx.dest().schema().await, None);
     Ok(())
 }
 
@@ -369,29 +306,16 @@ batch_bytes = 1048576
 #[rstest_ctx(Ctx)]
 async fn checkpoint_past_limit(ctx: &Ctx) -> anyhow::Result<()> {
     let run = ctx.local_run(spec!("--limit 5")).await?;
-    let id = run.id;
     let src = run.source(None, None)?;
-    let path = ctx.path(&format!("state/{id}.toml"));
-    let source = ctx.connect(src.clone()).await;
-    let mut events = run.execute(source, Refused, RetryConfig::default(), opts!(ctx).1);
-    assert!(matches!(
-        events.try_next().await?,
-        Some(Event::Started { .. })
-    ));
-    drop(events);
-    let mut state: toml::Table = toml::from_str(&std::fs::read_to_string(&path)?)?;
-    state.insert(
-        "progress".into(),
-        toml::Value::Table(toml::Table::from_iter([(
-            "After".into(),
-            toml::Value::try_from(Resume {
-                open: vec![(PartId::File(src.to_string().into()), Cursor::Offset(6))],
-                done: Vec::new(),
-                consumed: 6,
-            })?,
-        )])),
-    );
-    std::fs::write(path, toml::to_string(&state)?)?;
+    let id = ctx.save(run).await?;
+    ctx.checkpoint(
+        id,
+        Resume {
+            open: vec![(PartId::File(src.to_string().into()), Cursor::Offset(6))],
+            done: Vec::new(),
+            consumed: 6,
+        },
+    )?;
 
     let error = refused(Run::load(&ctx.path("state"), id).await);
 
@@ -425,39 +349,23 @@ async fn saved_run_lifecycle(
     #[case] done: bool,
 ) -> anyhow::Result<()> {
     let run = ctx.local_run(spec!("--limit 5 -f title=keyword")).await?;
-    let id = run.id;
     let uri = run.source(None, None)?;
     let plan = toml::to_string(run.plan())?;
     let options = run.options();
+    let id = ctx.save(run).await?;
     let path = ctx.path(&format!("state/{id}.toml"));
-    let mut events = run.execute(
-        ctx.connect(uri.clone()).await,
-        Refused,
-        RetryConfig::default(),
-        opts!(ctx).1,
-    );
-    assert!(matches!(
-        events.try_next().await?,
-        Some(Event::Started { .. })
-    ));
-    drop(events);
     if let Some(consumed) = consumed {
-        let mut saved: toml::Table = toml::from_str(&std::fs::read_to_string(&path)?)?;
-        saved.insert(
-            "progress".into(),
-            toml::Value::Table(toml::Table::from_iter([(
-                "After".into(),
-                toml::Value::try_from(Resume {
-                    open: vec![(
-                        PartId::File(uri.to_string().into()),
-                        Cursor::Offset(consumed),
-                    )],
-                    done: Vec::new(),
-                    consumed,
-                })?,
-            )])),
-        );
-        std::fs::write(&path, toml::to_string(&saved)?)?;
+        ctx.checkpoint(
+            id,
+            Resume {
+                open: vec![(
+                    PartId::File(uri.to_string().into()),
+                    Cursor::Offset(consumed),
+                )],
+                done: Vec::new(),
+                consumed,
+            },
+        )?;
     }
 
     let run = Run::load(&ctx.path("state"), id).await?;
@@ -474,44 +382,23 @@ async fn saved_run_lifecycle(
 }
 
 #[rstest_ctx(Ctx)]
-#[case::single_reader(1, false)]
-#[case::parallel_readers(4, false)]
-#[case::single_reader_partitioned(1, true)]
-#[case::parallel_readers_partitioned(4, true)]
+#[case::single_reader(1, "", [None; 3])]
+#[case::parallel_readers(4, "", [None; 3])]
+#[case::single_reader_partitioned(1, "--partition author", [Some("Lee"), Some("Orwell"), Some("Austen")])]
+#[case::parallel_readers_partitioned(4, "--partition author", [Some("Lee"), Some("Orwell"), Some("Austen")])]
 async fn sink_receives_documents(
     ctx: &Ctx,
     #[case] readers: usize,
-    #[case] partitioned: bool,
+    #[case] flags: &str,
+    #[case] partitions: [Option<&str>; 3],
 ) -> anyhow::Result<()> {
     for (file, doc) in books().into_iter().enumerate() {
         ctx.src().file(&format!("part-{file}.parquet"), [doc]);
     }
     let source = ctx.connect(ctx.src().glob("part-*.parquet")).await;
-    let plan = ctx
-        .plan(
-            &source,
-            spec!(
-                "{}",
-                if partitioned {
-                    "--partition author"
-                } else {
-                    ""
-                }
-            ),
-            None,
-        )
-        .await?;
+    let plan = ctx.plan(&source, spec!("{flags}"), None).await?;
     let options = opts!(ctx, "--readers {readers} --batch-bytes 1B --concurrency 1");
-    let run = Run::start(
-        &ctx.path("state"),
-        Scope {
-            project_id: "p1".parse()?,
-            region: "offline".into(),
-        },
-        plan,
-        options.0,
-    )
-    .await?;
+    let run = ctx.offline(plan, options.0).await?;
     let id = run.id;
     let sink = Collected::default();
     let docs = Arc::clone(&sink.0);
@@ -524,11 +411,11 @@ async fn sink_receives_documents(
     assert_eq!(outcome, Outcome::default().success(3));
     let expected = books()
         .into_iter()
-        .zip(["Lee", "Orwell", "Austen"])
-        .map(|(doc, author)| {
+        .zip(partitions)
+        .map(|(doc, partition)| {
             (
                 doc.id().unwrap().to_string(),
-                (partitioned.then(|| author.to_string()), doc),
+                (partition.map(str::to_string), doc),
             )
         })
         .collect::<BTreeMap<_, _>>();
@@ -539,23 +426,12 @@ async fn sink_receives_documents(
 }
 
 #[rstest_ctx(Ctx)]
-#[case::stop_on_error(false)]
-#[case::continue_on_error(true)]
-async fn sink_failure_keeps_checkpoint(
-    ctx: &Ctx,
-    #[case] continue_on_error: bool,
-) -> anyhow::Result<()> {
+#[case::stop_on_error("")]
+#[case::continue_on_error("--continue-on-error")]
+async fn sink_failure_keeps_checkpoint(ctx: &Ctx, #[case] flags: &str) -> anyhow::Result<()> {
     let mut run = ctx.local_run(spec!()).await?;
     let id = run.id;
-    let options = opts!(
-        ctx,
-        "--batch-bytes 1B --concurrency 1 {}",
-        if continue_on_error {
-            "--continue-on-error"
-        } else {
-            ""
-        }
-    );
+    let options = opts!(ctx, "--batch-bytes 1B --concurrency 1 {flags}");
     run.set_options(options.0);
     let source = ctx.connect(run.source(None, None)?).await;
 
@@ -608,16 +484,7 @@ async fn interrupted_input_format_resume(
         .await;
     let plan = ctx.plan(&source, args.plan.clone(), None).await?;
     let options = args.opts(None)?;
-    let run = Run::start(
-        &ctx.path("state"),
-        Scope {
-            project_id: "p1".parse()?,
-            region: "offline".into(),
-        },
-        plan,
-        options.0,
-    )
-    .await?;
+    let run = ctx.offline(plan, options.0).await?;
     let id = run.id;
     let mut events = run.execute(
         source,

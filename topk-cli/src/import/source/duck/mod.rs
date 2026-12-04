@@ -128,15 +128,15 @@ impl Duckdb {
                     ))?;
                     let mut tables = stmt.query_map([], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
                     if tables.len() > 20 { tables[20] = "…".into(); }
-                    return Err(Error::InvalidArgument(match tables.is_empty() {
-                        true => format!("source object {object:?} was not found: the database has no tables"),
-                        false => format!("source object {object:?} was not found — available: {}", tables.join(", ")),
-                    }));
+                    match tables.is_empty() {
+                        true => bail!("source object {object:?} was not found: the database has no tables"),
+                        false => bail!("source object {object:?} was not found — available: {}", tables.join(", ")),
+                    }
                 }
-                _ => return Err(Error::InvalidArgument(format!("source object {object:?} is ambiguous; qualify it with its schema"))),
+                _ => bail!("source object {object:?} is ambiguous; qualify it with its schema"),
             };
             if schema.contains('.') || table.contains('.') {
-                return Err(Error::InvalidArgument(format!("schema {schema:?}, table {table:?}: dots inside schema or table names are not supported")));
+                bail!("schema {schema:?}, table {table:?}: dots inside schema or table names are not supported");
             }
             let from = SourceLocation::Object(format!("{schema}.{table}"));
             let key = duck.key(&conn, schema, table)?;

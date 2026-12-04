@@ -1,3 +1,23 @@
+macro_rules! invalid {
+    ($($arg:tt)*) => {
+        $crate::import::Error::InvalidArgument(format!($($arg)*))
+    };
+}
+
+macro_rules! bail {
+    ($($arg:tt)*) => {
+        return Err(invalid!($($arg)*))
+    };
+}
+
+macro_rules! ensure {
+    ($cond:expr, $($arg:tt)*) => {
+        if !$cond {
+            bail!($($arg)*);
+        }
+    };
+}
+
 mod error;
 mod plan;
 mod run;

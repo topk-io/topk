@@ -8,10 +8,9 @@ pub fn text(value: Value) -> Result<String, Error> {
     Ok(match value.value {
         Some(Inner::String(s)) => s,
         Some(Inner::Binary(bytes)) => String::from_utf8(bytes.into()).map_err(|_| {
-            Error::InvalidArgument(
+            invalid!(
                 "declared as text but the bytes are not valid UTF-8; declare `bytes` to \
                  keep them as binary"
-                    .to_string(),
             )
         })?,
         Some(Inner::Bool(b)) => b.to_string(),
@@ -26,38 +25,26 @@ pub fn text(value: Value) -> Result<String, Error> {
 }
 
 /// A document id from a source value: text as-is, numbers exactly.
-pub fn id_string(id: &str, value: Value) -> Result<String, Error> {
-    let fail = |source: Error| Error::Doc {
-        id: None,
-        field: Some(id.to_string()),
-        source: Box::new(source),
-    };
-    let invalid = |message: String| fail(Error::InvalidArgument(message));
-    if value.as_null().is_some() {
-        return Err(invalid("id is null".to_string()));
-    }
+pub fn id_string(value: Value) -> Result<String, Error> {
+    ensure!(value.as_null().is_none(), "id is null");
     if let Some(f) = match value.value.as_ref() {
         Some(Inner::F32(f)) => Some(*f as f64),
         Some(Inner::F64(f)) => Some(*f),
         _ => None,
     } {
-        if !f.is_finite() {
-            return Err(invalid(
-                "non-finite numeric value cannot be a document id".to_string(),
-            ));
-        }
+        ensure!(
+            f.is_finite(),
+            "non-finite numeric value cannot be a document id"
+        );
         // Beyond 2^53 a double has dropped digits; the id would be wrong.
-        if f.abs() >= (1u64 << 53) as f64 {
-            return Err(invalid(format!(
-                "{f} came through as a double and lost integer precision; \
-                 cast the column to text or integer in the source"
-            )));
-        }
+        ensure!(
+            f.abs() < (1u64 << 53) as f64,
+            "{f} came through as a double and lost integer precision; \
+             cast the column to text or integer in the source"
+        );
     }
-    let rendered = text(value).map_err(fail)?;
-    if rendered.is_empty() {
-        return Err(invalid("empty value cannot be a document id".to_string()));
-    }
+    let rendered = text(value)?;
+    ensure!(!rendered.is_empty(), "empty value cannot be a document id");
     Ok(rendered)
 }
 
@@ -155,8 +142,6 @@ pub fn floats(value: &Value) -> Option<Vec<f64>> {
 }
 
 pub fn finite(f: f64) -> Result<f64, Error> {
-    match f.is_finite() {
-        true => Ok(f),
-        false => Err(Error::InvalidArgument(format!("non-finite float {f}"))),
-    }
+    ensure!(f.is_finite(), "non-finite float {f}");
+    Ok(f)
 }

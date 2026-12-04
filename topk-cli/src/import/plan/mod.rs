@@ -86,6 +86,7 @@ impl Plan {
                 fields.insert(name.clone(), field);
             }
         }
+
         let scan = Scan {
             file_schema: match options.filter {
                 Some(_) => table.file_schema.clone(),
@@ -106,6 +107,7 @@ impl Plan {
             fields,
             exclude: Vec::new(),
         };
+
         debug!(collection = %plan.collection, existing = existing.is_some(), "resolving collection fields");
         let typed = table.complete;
         if typed {
@@ -119,22 +121,22 @@ impl Plan {
                 ("partition", plan.partition.as_ref()),
             ] {
                 if let Some(column) = column.filter(|column| !columns.contains(&column.as_str())) {
-                    return Err(Error::InvalidArgument(format!(
+                    bail!(
                         "{what} column {column:?} is not in {:?} — available: {}",
                         plan.scan.from.to_string(),
                         columns.join(", ")
-                    )));
+                    );
                 }
             }
         }
+
         let mut renamed = HashSet::new();
         for rename in &options.renames {
-            if !renamed.insert(rename.source.as_str()) {
-                return Err(Error::InvalidArgument(format!(
-                    "column {:?} is renamed twice",
-                    rename.source
-                )));
-            }
+            ensure!(
+                renamed.insert(rename.source.as_str()),
+                "column {:?} is renamed twice",
+                rename.source
+            );
             let old = plan
                 .fields
                 .iter()
@@ -143,22 +145,20 @@ impl Plan {
             if old.as_ref() == Some(&rename.target) {
                 continue;
             }
-            if plan.fields.contains_key(&rename.target) {
-                return Err(Error::InvalidArgument(format!(
-                    "field {:?} already exists",
-                    rename.target
-                )));
-            }
+            ensure!(
+                !plan.fields.contains_key(&rename.target),
+                "field {:?} already exists",
+                rename.target
+            );
             let mut field = match old {
                 Some(old) => plan.fields.shift_remove(&old),
                 None => (!typed).then(Field::default),
             }
-            .ok_or_else(|| {
-                Error::InvalidArgument(format!("source field {:?} was not found", rename.source))
-            })?;
+            .ok_or_else(|| invalid!("source field {:?} was not found", rename.source))?;
             field.from = Some(rename.source.clone());
             plan.fields.insert(rename.target.clone(), field);
         }
+
         for excluded in &options.exclude {
             let matches: Vec<_> = plan
                 .fields
@@ -167,33 +167,27 @@ impl Plan {
                 .filter(|(_, (name, field))| *name == excluded || field.source(name) == excluded)
                 .map(|(index, (name, _))| (index, name))
                 .collect();
-            if matches.len() > 1 {
-                return Err(Error::InvalidArgument(format!(
-                    "excluded field {excluded:?} is ambiguous after renaming"
-                )));
-            }
+            ensure!(
+                matches.len() <= 1,
+                "excluded field {excluded:?} is ambiguous after renaming"
+            );
             let name = matches.first().map_or(excluded, |(_, name)| *name);
-            if options
-                .fields
-                .iter()
-                .any(|arg| arg.name == *name || arg.name == *excluded)
-            {
-                return Err(Error::InvalidArgument(format!(
-                    "field {name:?} is both excluded and set with -f"
-                )));
-            }
+            ensure!(
+                !options
+                    .fields
+                    .iter()
+                    .any(|arg| arg.name == *name || arg.name == *excluded),
+                "field {name:?} is both excluded and set with -f"
+            );
             let index = matches.first().map(|(index, _)| *index);
             let column = match index.and_then(|index| plan.fields.shift_remove_index(index)) {
                 Some((name, field)) => field.source(&name).to_string(),
                 None if !typed => excluded.clone(),
-                None => {
-                    return Err(Error::InvalidArgument(format!(
-                        "excluded field {excluded:?} was not found"
-                    )))
-                }
+                None => bail!("excluded field {excluded:?} was not found"),
             };
             plan.exclude.push(column);
         }
+
         if let Some(schema) = existing {
             let read: HashSet<String> = plan
                 .source_columns()
@@ -218,28 +212,28 @@ impl Plan {
                 }
             }
         }
+
         let mut selected = HashSet::new();
         for arg in &options.fields {
-            if !selected.insert(arg.name.as_str()) {
-                return Err(Error::InvalidArgument(format!(
-                    "field {:?} selected twice",
-                    arg.name
-                )));
-            }
-            if arg.name == plan.id && !plan.fields.contains_key(&arg.name) {
-                return Err(Error::InvalidArgument(format!(
-                    "{:?} is the document id and imports as _id; pick another id column with --id to also import it as a field",
-                    arg.name
-                )));
-            }
+            ensure!(
+                selected.insert(arg.name.as_str()),
+                "field {:?} selected twice",
+                arg.name
+            );
+            ensure!(
+                arg.name != plan.id || plan.fields.contains_key(&arg.name),
+                "{:?} is the document id and imports as _id; pick another id column with --id to also import it as a field",
+                arg.name
+            );
             // CONVENTION: -f on a field discovery did not see starts as text; a type choice replaces it
             if !typed && !plan.fields.contains_key(&arg.name) {
                 plan.fields
                     .insert(arg.name.clone(), Field::new(FieldSpec::text(false)));
             }
-            let field = plan.fields.get_mut(&arg.name).ok_or_else(|| {
-                Error::InvalidArgument(format!("field {:?} was not found", arg.name))
-            })?;
+            let field = plan
+                .fields
+                .get_mut(&arg.name)
+                .ok_or_else(|| invalid!("field {:?} was not found", arg.name))?;
             let dimension = if matches!(arg.ty, Some(Type::Vector(None)))
                 && field.vector_dimension().is_none()
             {
@@ -267,10 +261,7 @@ impl Plan {
                                 .map(|values| values.len());
                             if let Some(size) = size.filter(|size| *size > 0) {
                                 let size = u32::try_from(size).map_err(|_| {
-                                    Error::InvalidArgument(format!(
-                                        "{}: vector dimension exceeds u32",
-                                        arg.name
-                                    ))
+                                    invalid!("{}: vector dimension exceeds u32", arg.name)
                                 })?;
                                 dimension = Some(size);
                                 break 'sample;
@@ -284,21 +275,22 @@ impl Plan {
             };
             arg.apply(field, dimension)?;
         }
+
         let untyped: Vec<&str> = plan
             .fields
             .iter()
             .filter(|(_, field)| field.schema.data_type.is_none())
             .map(|(name, _)| name.as_str())
             .collect();
-        if !untyped.is_empty() {
-            return Err(Error::InvalidArgument(format!(
-                "{} {} no TopK type: leave {} out with `--exclude {}`, or set a type with -f <field>=<type> where one applies",
-                untyped.join(", "),
-                if untyped.len() == 1 { "has" } else { "have" },
-                if untyped.len() == 1 { "it" } else { "them" },
-                untyped.join(",")
-            )));
-        }
+        ensure!(
+            untyped.is_empty(),
+            "{} {} no TopK type: leave {} out with `--exclude {}`, or set a type with -f <field>=<type> where one applies",
+            untyped.join(", "),
+            if untyped.len() == 1 { "has" } else { "have" },
+            if untyped.len() == 1 { "it" } else { "them" },
+            untyped.join(",")
+        );
+
         plan.validate()?;
         if let Some(schema) = existing {
             plan.validate_schema(schema)?;
@@ -315,7 +307,7 @@ impl Plan {
     ) -> impl Stream<Item = Result<(Option<String>, Document), Error>> + 'a {
         async_stream::try_stream! {
             if source.locator() != self.source || self.format.is_some_and(|format| source.format() != Some(format)) {
-                Err(Error::InvalidArgument("source does not match the plan".into()))?;
+                Err(invalid!("source does not match the plan"))?;
             }
             let mut events = source
                 .scan(
@@ -339,27 +331,25 @@ impl Plan {
     pub fn validate(&self) -> Result<(), Error> {
         collection_name(&self.collection)?;
         self.scan.validate()?;
-        if self.id.trim().is_empty() {
-            return Err(Error::InvalidArgument("`id` cannot be empty".into()));
-        }
+        ensure!(!self.id.trim().is_empty(), "`id` cannot be empty");
         for (field_name, field) in &self.fields {
             field::validate_schema(&field.schema)?;
-            if field_name.is_empty() || field_name.starts_with('_') {
-                return Err(Error::InvalidArgument(format!("{field_name:?}: field names cannot be empty or start with `_` — rename the column with `--rename {field_name}=<name>` or leave it out with `--exclude {field_name}`")));
-            }
+            ensure!(
+                !field_name.is_empty() && !field_name.starts_with('_'),
+                "{field_name:?}: field names cannot be empty or start with `_` — rename the column with `--rename {field_name}=<name>` or leave it out with `--exclude {field_name}`"
+            );
             for (dot, _) in field_name.match_indices('.') {
                 let parent = &field_name[..dot];
-                if matches!(
-                    self.fields
-                        .get(parent)
-                        .and_then(|field| field.schema.data_type.as_ref())
-                        .and_then(|ty| ty.data_type.as_ref()),
-                    Some(DataType::Struct(_))
-                ) {
-                    return Err(Error::InvalidArgument(format!(
-                        "field {field_name:?} conflicts with struct field {parent:?}; rename one with --rename"
-                    )));
-                }
+                ensure!(
+                    !matches!(
+                        self.fields
+                            .get(parent)
+                            .and_then(|field| field.schema.data_type.as_ref())
+                            .and_then(|ty| ty.data_type.as_ref()),
+                        Some(DataType::Struct(_))
+                    ),
+                    "field {field_name:?} conflicts with struct field {parent:?}; rename one with --rename"
+                );
             }
         }
         Ok(())
@@ -416,6 +406,6 @@ pub fn collection_name(name: &str) -> Result<String, Error> {
         && name.len() <= 255;
     match valid {
         true => Ok(name.to_string()),
-        false => Err(Error::InvalidArgument(format!("{name:?}: collection names start with a letter or digit, then letters, digits, `_`, `.` or `-` (max 255 characters)"))),
+        false => Err(invalid!("{name:?}: collection names start with a letter or digit, then letters, digits, `_`, `.` or `-` (max 255 characters)")),
     }
 }

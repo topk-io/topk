@@ -40,7 +40,7 @@ impl Interrupts {
                     conn,
                 })
             }
-            None => Err(Error::InvalidArgument("the read was cancelled".into())),
+            None => Err(invalid!("the read was cancelled")),
         }
     }
 }
@@ -127,11 +127,7 @@ pub fn columns(
             )
         })
         .collect();
-    if columns.is_empty() {
-        return Err(Error::InvalidArgument(format!(
-            "no columns discovered for {from}"
-        )));
-    }
+    ensure!(!columns.is_empty(), "no columns discovered for {from}");
     Ok(columns)
 }
 
@@ -160,9 +156,9 @@ where
 }
 
 pub fn extension_error(ext: &str, e: duckdb::Error) -> Error {
-    Error::InvalidArgument(format!(
+    invalid!(
         "cannot load the duckdb {ext} extension (downloaded on first use — are you offline?): {e}"
-    ))
+    )
 }
 
 /// duckdb's message without the query it failed in, after the source it read.
@@ -215,7 +211,7 @@ mod tests {
                 if panic {
                     panic!("reader panicked");
                 }
-                Err::<(), _>(Error::InvalidArgument("reader failed".into()))
+                Err::<(), _>(invalid!("reader failed"))
             })
             .await?
         });

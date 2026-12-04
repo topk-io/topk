@@ -1,5 +1,4 @@
 use thiserror::Error as ThisError;
-use topk_rs::error::DocumentValidationError;
 
 pub const MAX_DOC_BYTES: usize = 2_000_000;
 pub const MAX_IMAGE_BYTES: usize = 512 * 1024;
@@ -75,35 +74,32 @@ pub enum Error {
 }
 
 impl Error {
-    /// The document id and field of a failed row, where the error names them.
-    pub fn identity(&self) -> (Option<&str>, Option<&str>) {
+    /// Names the row and column of a row failure; an error that names them already is kept.
+    pub fn at(self, id: Option<&str>, field: &str) -> Error {
         match self {
-            Error::Doc { id, field, .. } => (id.as_deref(), field.as_deref()),
-            Error::Oversized { id, field, .. } => (Some(id.as_str()), Some(field.as_str())),
+            Error::Doc { .. } => self,
+            source => Error::Doc {
+                id: id.map(str::to_string),
+                field: Some(field.to_string()),
+                source: Box::new(source),
+            },
+        }
+    }
+
+    /// The document id and field of a failed row, where the error names them.
+    pub fn identity(&self) -> Result<(Option<String>, Option<String>), Error> {
+        Ok(match self {
+            Error::Doc { id, field, .. } => (id.clone(), field.clone()),
+            Error::Oversized { id, field, .. } => (Some(id.clone()), Some(field.clone())),
             Error::Topk(topk_rs::Error::DocumentValidationError(errors)) => {
-                match errors.iter().next() {
-                    Some(
-                        DocumentValidationError::MissingField { doc_id, field }
-                        | DocumentValidationError::ReservedFieldName { doc_id, field }
-                        | DocumentValidationError::InvalidFieldName { doc_id, field }
-                        | DocumentValidationError::InvalidDataType { doc_id, field, .. }
-                        | DocumentValidationError::InvalidVectorDimension { doc_id, field, .. }
-                        | DocumentValidationError::InvalidMatrixDimension { doc_id, field, .. }
-                        | DocumentValidationError::InvalidMatrix { doc_id, field, .. }
-                        | DocumentValidationError::InvalidSparseVector { doc_id, field, .. }
-                        | DocumentValidationError::InvalidStructDepth { doc_id, field, .. }
-                        | DocumentValidationError::InvalidImage { doc_id, field, .. }
-                        | DocumentValidationError::TextTooLong { doc_id, field, .. },
-                    ) => (Some(doc_id.as_str()), Some(field.as_str())),
-                    Some(
-                        DocumentValidationError::DocumentTooLarge { doc_id, .. }
-                        | DocumentValidationError::DocumentNotFound { doc_id },
-                    ) => (Some(doc_id.as_str()), None),
-                    _ => (None, None),
-                }
+                // Externally tagged: {"MissingField": {"doc_id": "a", "field": "title"}}
+                let first = serde_json::to_value(errors.iter().next())?;
+                let fields = first.as_object().and_then(|tag| tag.values().next());
+                let named = |key| fields?.get(key)?.as_str().map(str::to_string);
+                (named("doc_id"), named("field"))
             }
             _ => (None, None),
-        }
+        })
     }
 
     /// A failure of one row, which `--continue-on-error` skips.

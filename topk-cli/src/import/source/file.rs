@@ -80,9 +80,9 @@ impl File {
                     Segment::FromStart(n) => path.split(is_separator).nth(*n),
                     Segment::FromEnd(n) => path.rsplit(is_separator).nth(*n),
                 };
-                value.map(|value| (name.as_str(), value)).ok_or_else(|| {
-                    Error::InvalidArgument(format!("{path:?} has no segment for {{{name}}}"))
-                })
+                value
+                    .map(|value| (name.as_str(), value))
+                    .ok_or_else(|| invalid!("{path:?} has no segment for {{{name}}}"))
             })
             .collect()
     }
@@ -97,19 +97,17 @@ impl File {
             None => return Ok(()),
         };
         let meta = std::fs::metadata(path).map_err(|error| match error.kind() {
-            std::io::ErrorKind::NotFound => Error::InvalidArgument(format!(
-                "file not found: {}",
-                SourceLocation::Local(path.into())
-            )),
+            std::io::ErrorKind::NotFound => {
+                invalid!("file not found: {}", SourceLocation::Local(path.into()))
+            }
             _ => error.into(),
         })?;
         // An empty json file reads as a synthetic `json` column.
-        if meta.len() == 0 {
-            return Err(Error::InvalidArgument(format!(
-                "{} is empty — nothing to import",
-                self.location(&self.path)
-            )));
-        }
+        ensure!(
+            meta.len() > 0,
+            "{} is empty — nothing to import",
+            self.location(&self.path)
+        );
         Ok(())
     }
 }
@@ -125,11 +123,10 @@ impl FromStr for File {
 impl File {
     pub fn parse(s: &str, format: Option<Format>) -> Result<Self, Error> {
         if matches!(s, "-" | "/dev/stdin" | "/dev/fd/0") {
-            return Err(Error::InvalidArgument(
+            bail!(
                 "import does not read stdin: save the input to a file with an extension \
                  (e.g. data.jsonl) and import that file"
-                    .into(),
-            ));
+            );
         }
         let store = match s.split_once("://") {
             Some(("s3" | "r2", _)) => Some(ObjectStore::S3),
@@ -160,11 +157,7 @@ impl File {
             (None, Some("parquet")) => Format::Parquet,
             (None, Some("arrow")) => Format::Arrow,
             (None, Some("avro")) => Format::Avro,
-            (None, Some(ext @ ("csv" | "tsv"))) => {
-                return Err(Error::InvalidArgument(format!(
-                    "{s:?}: import does not read {ext} files"
-                )))
-            }
+            (None, Some(ext @ ("csv" | "tsv"))) => bail!("{s:?}: import does not read {ext} files"),
             (None, other) => {
                 let dir = s.trim_end_matches('/');
                 let hint = match store {
@@ -201,10 +194,10 @@ impl File {
                         .into(),
                     _ => String::new(),
                 };
-                return Err(Error::InvalidArgument(format!(
+                bail!(
                     "cannot tell the file type of {s:?}: expected a json, jsonl, ndjson, \
                      parquet, arrow or avro extension{hint}"
-                )));
+                );
             }
         };
 
@@ -238,9 +231,9 @@ impl File {
         };
         let path_columns = path_columns(&path)?;
         if let (Some(ObjectStore::Http), Some((name, _))) = (&store, path_columns.first()) {
-            return Err(Error::InvalidArgument(format!(
+            bail!(
                 "{{{name}}} in {path:?}: http(s) cannot list folders; read from a bucket or a local path"
-            )));
+            );
         }
         Ok(File {
             path,
@@ -279,23 +272,20 @@ fn path_columns(path: &str) -> Result<Vec<(String, Segment)>, Error> {
             Some(name) => name,
             None => continue,
         };
-        if columns.iter().any(|(column, _)| column == name) {
-            return Err(Error::InvalidArgument(format!(
-                "{{{name}}} appears twice in {path:?}"
-            )));
-        }
+        ensure!(
+            !columns.iter().any(|(column, _)| column == name),
+            "{{{name}}} appears twice in {path:?}"
+        );
         let at = match (
             segments[..i].iter().any(|s| s.contains("**")),
             segments[i + 1..].iter().any(|s| s.contains("**")),
         ) {
             (_, false) => Segment::FromEnd(segments.len() - 1 - i),
             (false, true) => Segment::FromStart(i),
-            (true, true) => {
-                return Err(Error::InvalidArgument(format!(
-                    "{{{name}}} in {path:?} has `**` on both sides, so its segment is not fixed: \
-                     drop one `**`"
-                )))
-            }
+            (true, true) => bail!(
+                "{{{name}}} in {path:?} has `**` on both sides, so its segment is not fixed: \
+                 drop one `**`"
+            ),
         };
         columns.push((name.to_string(), at));
     }

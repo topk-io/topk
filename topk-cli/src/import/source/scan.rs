@@ -37,17 +37,10 @@ pub struct Scan {
 
 impl Scan {
     pub fn validate(&self) -> Result<(), Error> {
-        if self.from.value().trim().is_empty() {
-            return Err(Error::InvalidArgument(
-                "`from` is empty — name the table, index, collection or file path to read".into(),
-            ));
-        }
-        if self.shard.is_some() && matches!(self.from, SourceLocation::Object(_)) {
-            return Err(Error::InvalidArgument(format!(
-                "--shard splits a glob's files; {} is not a file source",
-                self.from
-            )));
-        }
+        ensure!(
+            !self.from.value().trim().is_empty(),
+            "`from` is empty — name the table, index, collection or file path to read"
+        );
         Ok(())
     }
 
@@ -197,8 +190,7 @@ impl Shard {
     /// else the glob matches and wherever the folders are.
     pub fn takes(&self, file: &str) -> bool {
         let digest = Sha256::digest(file.as_bytes());
-        let head: [u8; 8] = std::array::from_fn(|i| digest[i]);
-        u64::from_be_bytes(head) % self.count + 1 == self.index
+        u64::from_be_bytes(std::array::from_fn(|i| digest[i])) % self.count + 1 == self.index
     }
 }
 
@@ -211,9 +203,9 @@ impl FromStr for Shard {
             .and_then(|(index, count)| Some((index.parse().ok()?, count.parse().ok()?)));
         match parsed {
             Some((index, count)) if index >= 1 && index <= count => Ok(Shard { index, count }),
-            _ => Err(Error::InvalidArgument(format!(
+            _ => Err(invalid!(
                 "shard {shard:?} is not <share>/<shares>, such as 1/3"
-            ))),
+            )),
         }
     }
 }

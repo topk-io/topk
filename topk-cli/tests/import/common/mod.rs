@@ -8,6 +8,7 @@ use std::process::{self, Child, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use clap::{Args, Command, FromArgMatches};
+use futures::TryStreamExt;
 use serde_json::Value;
 use tempfile::TempDir;
 use test_context::AsyncTestContext;
@@ -16,8 +17,11 @@ use topk::client::ManagementClient;
 use topk::commands::import::ImportArgs;
 use topk::config::{Args as ConfigArgs, Config};
 use topk::import::source::{Cursor, PartId, Resume, Source, Uri};
-use topk::import::{Error, ExecuteOpts, ImportStream, Plan, Run, RunId, RunOptions, Schema, Spec};
+use topk::import::{
+    Error, Event, ExecuteOpts, ImportStream, Plan, Run, RunId, RunOptions, Schema, Sink, Spec,
+};
 use topk::Scope;
+use topk_rs::client::retry::RetryConfig;
 use topk_rs::proto::v1::data::Document;
 use topk_rs::{doc, Client};
 
@@ -180,6 +184,10 @@ impl Ctx {
     pub async fn local_run(&self, spec: Spec) -> Result<Run, Error> {
         let source = self.connect(self.src().docs(books())).await;
         let plan = self.plan(&source, spec, None).await?;
+        self.offline(plan, self.opts("").0).await
+    }
+
+    pub async fn offline(&self, plan: Plan, options: RunOptions) -> Result<Run, Error> {
         Run::start(
             &self.path("state"),
             Scope {
@@ -187,9 +195,34 @@ impl Ctx {
                 region: "unused".into(),
             },
             plan,
-            self.opts("").0,
+            options,
         )
         .await
+    }
+
+    pub async fn save(&self, run: Run) -> anyhow::Result<RunId> {
+        let id = run.id;
+        let source = self.connect(run.source(None, None)?).await;
+        let mut events = run.execute(source, Refused, RetryConfig::default(), self.opts("").1);
+        assert!(matches!(
+            events.try_next().await?,
+            Some(Event::Started { .. })
+        ));
+        Ok(id)
+    }
+
+    pub fn checkpoint(&self, id: RunId, resume: Resume) -> anyhow::Result<()> {
+        let path = self.path(&format!("state/{id}.toml"));
+        let mut state: toml::Table = toml::from_str(&std::fs::read_to_string(&path)?)?;
+        state.insert(
+            "progress".into(),
+            toml::Value::Table(toml::Table::from_iter([(
+                "After".into(),
+                toml::Value::try_from(resume)?,
+            )])),
+        );
+        std::fs::write(path, toml::to_string(&state)?)?;
+        Ok(())
     }
 
     pub fn path(&self, name: &str) -> PathBuf {
@@ -505,6 +538,18 @@ impl AsyncTestContext for Ctx {
                 }
             }
         }
+    }
+}
+
+pub struct Refused;
+
+impl Sink for Refused {
+    async fn write(
+        &self,
+        _partition: Option<&str>,
+        _docs: Vec<Document>,
+    ) -> Result<(), topk_rs::Error> {
+        Err(topk_rs::Error::PermissionDenied)
     }
 }
 

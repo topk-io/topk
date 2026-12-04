@@ -73,9 +73,7 @@ pub fn secret(conn: &Connection, store: &ObjectStore) -> Result<(), Error> {
                          CHAIN 'process', PROFILE '{profile}', REFRESH auto);"
                     ))
                     .map_err(|e| {
-                        Error::InvalidArgument(format!(
-                            "{e} — if your AWS profile uses SSO, run `aws sso login`"
-                        ))
+                        invalid!("{e} — if your AWS profile uses SSO, run `aws sso login`")
                     })?,
                 None => conn.execute_batch(
                     "CREATE OR REPLACE SECRET s3 (TYPE s3, PROVIDER credential_chain, REFRESH auto);",

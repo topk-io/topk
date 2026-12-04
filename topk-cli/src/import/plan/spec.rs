@@ -94,16 +94,16 @@ impl FieldSelection {
             Some(Type::Vector(dim)) => {
                 let native_dim = field.vector_dimension();
                 let dim = dim.or(sampled_dimension).or(native_dim).ok_or_else(|| {
-                    Error::InvalidArgument(format!(
+                    invalid!(
                         "{}: vector dimension cannot be inferred; use vector:<dimension>",
                         self.name
-                    ))
+                    )
                 })?;
                 if let Some(source) = native_dim.filter(|source| *source != dim) {
-                    return Err(Error::InvalidArgument(format!(
+                    bail!(
                         "{}: vector dimension {dim} differs from source dimension {source}",
                         self.name
-                    )));
+                    );
                 }
                 if native_dim.is_none() {
                     field.schema.data_type = Some(FieldType::f32_vector(dim));
@@ -112,16 +112,16 @@ impl FieldSelection {
             Some(Type::Matrix(cols)) => {
                 let native_cols = field.schema.as_matrix().map(|m| m.dimension);
                 let cols = cols.or(native_cols).ok_or_else(|| {
-                    Error::InvalidArgument(format!(
+                    invalid!(
                         "{}: matrix column count cannot be inferred; use matrix:<columns>",
                         self.name
-                    ))
+                    )
                 })?;
                 if let Some(source) = native_cols.filter(|source| *source != cols) {
-                    return Err(Error::InvalidArgument(format!(
+                    bail!(
                         "{}: matrix columns {cols} differ from source columns {source}",
                         self.name
-                    )));
+                    );
                 }
                 if native_cols.is_none() {
                     field.schema.data_type = Some(FieldType::matrix(cols, MatrixValueType::F32));
@@ -162,14 +162,13 @@ impl FromStr for FieldSelection {
             Some((name, value)) => (name, Some(value)),
             None => (raw, None),
         };
-        if name.is_empty() || name.starts_with('_') {
-            return Err(Error::InvalidArgument(format!(
-                "invalid field name {name:?}"
-            )));
-        }
-        let value = value.ok_or_else(|| Error::InvalidArgument(format!(
-            "-f takes <field>=<type or index>, e.g. {name}=keyword; to leave {name} out, use --exclude {name}"
-        )))?;
+        ensure!(
+            !name.is_empty() && !name.starts_with('_'),
+            "invalid field name {name:?}"
+        );
+        let value = value.ok_or_else(|| {
+            invalid!("-f takes <field>=<type or index>, e.g. {name}=keyword; to leave {name} out, use --exclude {name}")
+        })?;
         let (kind, suffix) = value
             .split_once(':')
             .map_or((value, None), |(kind, suffix)| (kind, Some(suffix)));
@@ -184,9 +183,7 @@ impl FromStr for FieldSelection {
                             "euclidean" => Ok(VectorDistanceMetric::Euclidean),
                             "dot_product" => Ok(VectorDistanceMetric::DotProduct),
                             "hamming" => Ok(VectorDistanceMetric::Hamming),
-                            _ => Err(Error::InvalidArgument(format!(
-                                "unknown vector metric {metric:?}"
-                            ))),
+                            _ => Err(invalid!("unknown vector metric {metric:?}")),
                         })
                         .transpose()?
                         .map(FieldIndex::vector),
@@ -194,11 +191,10 @@ impl FromStr for FieldSelection {
             }
             "matrix" => {
                 let (cols, index) = parse_shape(suffix, value)?;
-                if !matches!(index, None | Some("maxsim")) {
-                    return Err(Error::InvalidArgument(format!(
-                        "unknown matrix index {index:?}"
-                    )));
-                }
+                ensure!(
+                    matches!(index, None | Some("maxsim")),
+                    "unknown matrix index {index:?}"
+                );
                 (
                     Some(Type::Matrix(cols)),
                     index.map(|_| {
@@ -230,11 +226,7 @@ impl FromStr for FieldSelection {
                     "text_list" => FieldType::list(ListValueType::String),
                     "int_list" => FieldType::list(ListValueType::Integer),
                     "float_list" => FieldType::list(ListValueType::Float),
-                    _ => {
-                        return Err(Error::InvalidArgument(format!(
-                            "unknown field choice {value:?}"
-                        )))
-                    }
+                    _ => bail!("unknown field choice {value:?}"),
                 };
                 (
                     Some(Type::Concrete(ty)),
@@ -278,10 +270,10 @@ impl FromStr for Rename {
     fn from_str(raw: &str) -> Result<Self, Error> {
         let (source, target) = raw
             .split_once('=')
-            .ok_or_else(|| Error::InvalidArgument("rename must be source=target".into()))?;
+            .ok_or_else(|| invalid!("rename must be source=target"))?;
         if source.is_empty() || target.is_empty() || target.starts_with('_') || target.contains('=')
         {
-            return Err(Error::InvalidArgument(format!("invalid rename {raw:?}")));
+            bail!("invalid rename {raw:?}");
         }
         Ok(Self {
             source: source.into(),
@@ -303,18 +295,16 @@ fn parse_shape<'a>(
         None => (suffix, None),
     };
     if let Ok(dim) = first.parse::<u32>() {
-        if dim == 0 || second == Some("") {
-            return Err(Error::InvalidArgument(format!(
-                "invalid field choice {value:?}"
-            )));
-        }
+        ensure!(
+            dim != 0 && second != Some(""),
+            "invalid field choice {value:?}"
+        );
         return Ok((Some(dim), second));
     }
-    if second.is_some() || first.is_empty() {
-        return Err(Error::InvalidArgument(format!(
-            "invalid field choice {value:?}"
-        )));
-    }
+    ensure!(
+        second.is_none() && !first.is_empty(),
+        "invalid field choice {value:?}"
+    );
     Ok((None, Some(first)))
 }
 
@@ -323,8 +313,6 @@ fn parse_index(index: &str) -> Result<FieldIndex, Error> {
         "keyword" => Ok(FieldIndex::keyword(KeywordIndexType::Text)),
         "semantic" => Ok(FieldIndex::semantic()),
         "ngram" => Ok(FieldIndex::ngram()),
-        _ => Err(Error::InvalidArgument(format!(
-            "unknown field index {index:?}"
-        ))),
+        _ => Err(invalid!("unknown field index {index:?}")),
     }
 }

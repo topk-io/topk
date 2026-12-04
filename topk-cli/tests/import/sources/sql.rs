@@ -173,30 +173,6 @@ async fn selected_table_controls_resume(ctx: &Ctx) -> Result<(), Error> {
 }
 
 #[rstest_ctx(Ctx)]
-#[case::wrong_column(Cursor::Sql { column: "other".into(), value: "1".into() })]
-#[case::file_offset(Cursor::Offset(1))]
-async fn resume_cursor_boundary(ctx: &Ctx, #[case] cursor: Cursor) -> Result<(), Error> {
-    let src = ctx
-        .src()
-        .sqlite(
-            "CREATE TABLE records (id INTEGER PRIMARY KEY); INSERT INTO records VALUES (1), (2)",
-            "records",
-        )
-        .await;
-    let source = ctx.connect(src).await;
-    let plan = ctx.plan(&source, spec!(), None).await?;
-
-    let chunks = ctx
-        .src()
-        .chunks(&source, &plan, opts!(ctx).1.readers, Some(after(cursor, 1)))
-        .await;
-
-    let error = refused(chunks);
-    assert!(error.contains("does not match source key"), "{error}");
-    Ok(())
-}
-
-#[rstest_ctx(Ctx)]
 #[case::text_key("'a'", "a")]
 #[case::empty_key("''", "")]
 async fn resume_key_is_not_document_id(

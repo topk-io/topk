@@ -368,7 +368,13 @@ async fn unsupported_lists_fail(ctx: &Ctx, #[case] items: Vec<Bson>) -> Result<(
         .await;
     let plan = ctx.plan(&source, spec!(), None).await?;
     assert_eq!(plan.fields["value"].schema, FieldSpec::text(false));
-    let error = refused(ctx.src().read(&source, &plan).await);
-    assert!(error.contains("list mixes types"), "{error}");
+    let error = ctx.src().read(&source, &plan).await.unwrap_err();
+    assert!(error.skippable(), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("field \"value\": list mixes types"),
+        "{error}"
+    );
     Ok(())
 }

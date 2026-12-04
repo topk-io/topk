@@ -36,6 +36,8 @@ use crate::import::common::refused;
     "only supported for file sources"
 )]
 #[case::concurrency_cap("missing.parquet -c 1025", "1025 is not in 1..=1024")]
+#[case::zero_concurrency("x.parquet --to c -c 0", "0 is not in 1..=1024")]
+#[case::zero_readers("x.parquet --to c --readers 0", "0 is not in 1..=256")]
 #[case::zero_window_bytes("x.parquet --to c --write-buffer 0", "must be at least 1B")]
 #[case::zero_batch_bytes("x.parquet --to c -b 0", "must be at least 1B")]
 #[case::preview_flag("x.parquet --preview", "unexpected argument '--preview'")]

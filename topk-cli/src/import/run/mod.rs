@@ -52,7 +52,6 @@ impl Run {
         plan: Plan,
         options: RunOptions,
     ) -> Result<Run, Error> {
-        plan.validate()?;
         let state = State {
             plan: Arc::new(plan),
             scope,
@@ -80,16 +79,15 @@ impl Run {
             })?
             .ok_or_else(|| {
                 let _ = std::fs::remove_file(path.with_extension("lock"));
-                Error::InvalidArgument(format!("no run {id} to resume ({})", path.display()))
+                invalid!("no run {id} to resume ({})", path.display())
             })?;
         state.plan.validate()?;
         if let (Some(resume), Some(limit)) = (state.resumed(), state.plan.scan.limit) {
-            if resume.consumed > limit {
-                return Err(Error::InvalidArgument(format!(
-                    "checkpoint consumed {} rows, exceeding limit {limit}",
-                    resume.consumed
-                )));
-            }
+            ensure!(
+                resume.consumed <= limit,
+                "checkpoint consumed {} rows, exceeding limit {limit}",
+                resume.consumed
+            );
         }
         Ok(Run {
             id,
@@ -143,7 +141,7 @@ impl Run {
         source: Source,
         sink: impl Sink,
         retry: RetryConfig,
-        options: ExecuteOpts,
+        opts: ExecuteOpts,
     ) -> ImportStream {
         ImportStream(Box::pin(async_stream::try_stream! {
             let consumed = self.resumed_after().unwrap_or(0);
@@ -151,55 +149,48 @@ impl Run {
                 yield Event::Completed { outcome: Outcome::default().resumed_after(consumed), elapsed: Duration::ZERO, bytes: 0, rejected_rows: 0 };
                 return;
             }
+
             let concurrency = {
                 let options = self.options();
-                if options.batch_bytes == 0 || options.concurrency == Some(0) {
-                    Err(Error::InvalidArgument("batch bytes and concurrency must be positive".into()))?;
-                }
-                if options.write_buffer < options.batch_bytes {
-                    Err(Error::InvalidArgument("write buffer must hold at least one batch".into()))?;
-                }
                 (options.write_buffer / options.batch_bytes)
                     .min(options.concurrency.unwrap_or(DEFAULT_CONCURRENCY) as u64) as usize
             };
             let plan = Arc::clone(&self.state.plan);
             sink.validate(&plan, self.scope(), consumed)?;
-            let readers = options.readers;
             if source.locator() != plan.source || plan.format.is_some_and(|format| source.format() != Some(format)) {
-                Err(Error::InvalidArgument(
-                    "source does not match the saved run".into(),
-                ))?;
+                Err(invalid!("source does not match the saved run"))?;
             }
+
             let reader = source
                 .scan(
                     &plan.scan,
                     plan.projection(),
                     self.state.resumed(),
-                    readers,
+                    opts.readers,
                 )
                 .await?;
             drop(source);
+            // Save before `Started`: the resume command it prints needs this file.
             self.state.progress = reader.start.map(Progress::After);
             self.save()?;
             let mut rejected = Rejected::open(self.path.with_extension("rejected.jsonl"))?;
-            let aimd = options.window;
-            let mappers = readers.count;
             let resumed_after = self.resumed_after();
             yield Event::Started { run: self.id, rejected_path: rejected.path.clone(), resumed_after };
+
             let started = Instant::now();
             let options = self.options();
-            let resumed = self.state.resumed();
             let consumed = resumed_after.unwrap_or(0);
-            let mut positions = Positions::after(resumed);
-            info!(run = %self.id, collection = %plan.collection, consumed, ?options, concurrency, mappers, "import started");
+            let mut positions = Positions::after(self.state.resumed());
+            info!(run = %self.id, collection = %plan.collection, consumed, ?options, concurrency, mappers = opts.readers.count, "import started");
             sink.prepare(&plan).await?;
-            let mut input = Input::new(reader.events, Arc::clone(&plan), options.batch_bytes, concurrency, mappers, options.continue_on_error);
-            let mut writes = Writes::new(sink, retry, Window::new(aimd, concurrency), options.continue_on_error);
+            let mut input = Input::new(reader.events, Arc::clone(&plan), options.batch_bytes, concurrency, opts.readers.count, options.continue_on_error);
+            let mut writes = Writes::new(sink, retry, Window::new(opts.window, concurrency), options.continue_on_error);
             let mut outcome = Outcome::default().resumed_after(consumed);
             let mut bytes = 0;
 
             while !input.is_done() || !writes.is_empty() {
                 let next = tokio::select! {
+                    // Completions first: they free window slots and advance the checkpoint.
                     biased;
                     batch = writes.wait_for_completion(), if !writes.is_empty() => Either::Left(batch),
                     next = input.next(&mut positions), if !input.is_done() && writes.can_accept() => Either::Right(next),
@@ -235,10 +226,10 @@ impl Run {
                     self.mark(Progress::After(resume))?;
                 }
             }
+
             self.mark(Progress::Done)?;
             let elapsed = started.elapsed();
-            let removed = self.remove();
-            if let Err(error) = removed { warn!(%error, "cannot remove run state"); }
+            if let Err(error) = self.remove() { warn!(%error, "cannot remove run state"); }
             yield Event::Completed { outcome, elapsed, bytes, rejected_rows: rejected.rows() };
         }))
     }
@@ -312,9 +303,7 @@ impl ImportStream {
                 return Ok(outcome);
             }
         }
-        Err(Error::InvalidArgument(
-            "import ended without completing".into(),
-        ))
+        Err(invalid!("import ended without completing"))
     }
 }
 
@@ -446,12 +435,12 @@ impl Rejected {
 
     /// Lists a skipped row unless it is listed already. The first row creates the file.
     fn record(&mut self, part: Option<&str>, row: Option<u64>, error: &Error) -> Result<(), Error> {
-        let (id, field) = error.identity();
+        let (id, field) = error.identity()?;
         if !self.listed.insert((
             part.map(str::to_string),
             row,
-            id.filter(|_| row.is_none()).map(str::to_string),
-            field.map(str::to_string),
+            id.clone().filter(|_| row.is_none()),
+            field.clone(),
         )) {
             return Ok(());
         }

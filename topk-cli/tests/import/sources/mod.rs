@@ -6,6 +6,7 @@ mod sql;
 
 use std::collections::BTreeMap;
 
+use ::topk::import::source::Cursor;
 use ::topk::import::Error;
 use test_macros::rstest_ctx;
 use topk_rs::doc;
@@ -13,7 +14,7 @@ use topk_rs::proto::v1::control::{FieldIndex, FieldSpec, KeywordIndexType};
 use topk_rs::proto::v1::data::Value;
 
 use crate::import::common::seed::{object, Backend};
-use crate::import::common::{books, Ctx};
+use crate::import::common::{after, books, refused, Ctx};
 
 #[rstest_ctx(Ctx)]
 #[case::sqlite(Backend::Sqlite, FieldSpec::text(false), FieldSpec::integer(false))]
@@ -107,5 +108,60 @@ async fn limits_documents(ctx: &Ctx, #[case] backend: Backend) -> Result<(), Err
     assert_eq!(docs.len(), 2);
     assert_ne!(docs[0], docs[1]);
     assert!(docs.iter().all(|doc| books().contains(doc)), "{docs:?}");
+    Ok(())
+}
+
+#[rstest_ctx(Ctx)]
+#[case::parquet(Backend::Parquet, "bogus(", &["bogus("])]
+#[case::elasticsearch(Backend::Elasticsearch, r#"{"bogus_query": {}}"#, &["400", "bogus_query"])]
+async fn bad_filter_names_the_filter(
+    ctx: &Ctx,
+    #[case] backend: Backend,
+    #[case] filter: &str,
+    #[case] fragments: &[&str],
+) -> Result<(), Error> {
+    let src = ctx.src().seed(backend, books()).await;
+    let source = ctx.connect(src).await;
+    let plan = ctx
+        .plan(&source, spec!("--filter {filter:?}"), None)
+        .await?;
+
+    let docs = ctx.src().read(&source, &plan).await;
+
+    let error = refused(docs);
+    for fragment in fragments {
+        assert!(error.contains(fragment), "{error}");
+    }
+    assert!(!error.contains("SELECT"), "{error}");
+    Ok(())
+}
+
+#[rstest_ctx(Ctx)]
+#[case::file_key(Backend::Parquet, Cursor::Key("42".into()), 0, "does not fit")]
+#[case::sql_wrong_column(Backend::Sqlite, Cursor::Sql { column: "other".into(), value: "1".into() }, 1, "does not match source key")]
+#[case::sql_file_offset(Backend::Sqlite, Cursor::Offset(1), 1, "does not match source key")]
+async fn resume_cursor_must_fit(
+    ctx: &Ctx,
+    #[case] backend: Backend,
+    #[case] cursor: Cursor,
+    #[case] consumed: u64,
+    #[case] message: &str,
+) -> Result<(), Error> {
+    let src = ctx.src().seed(backend, books()).await;
+    let source = ctx.connect(src).await;
+    let plan = ctx.plan(&source, spec!(), None).await?;
+
+    let chunks = ctx
+        .src()
+        .chunks(
+            &source,
+            &plan,
+            opts!(ctx).1.readers,
+            Some(after(cursor, consumed)),
+        )
+        .await;
+
+    let error = refused(chunks);
+    assert!(error.contains(message), "{error}");
     Ok(())
 }

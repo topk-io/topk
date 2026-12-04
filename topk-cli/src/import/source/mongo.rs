@@ -30,10 +30,10 @@ impl FromStr for Filter {
             .and_then(|json| mongodb::bson::to_document(&json).map_err(|e| e.to_string()))
             .map(Filter)
             .map_err(|e| {
-                Error::InvalidArgument(format!(
+                invalid!(
                     "filter {filter:?} is not a mongodb query document, \
                      e.g. '{{\"year\": {{\"$gt\": 2000}}}}' ({e})"
-                ))
+                )
             })
     }
 }
@@ -43,7 +43,7 @@ impl Mongo {
         let client = Client::with_options(ClientOptions::parse(connection).await?)?;
         let db = client
             .default_database()
-            .ok_or_else(|| Error::InvalidArgument("mongodb source names no database".into()))?;
+            .ok_or_else(|| invalid!("mongodb source names no database"))?;
         Ok(Mongo { db, object })
     }
 
@@ -121,16 +121,10 @@ impl Mongo {
         if let Some(cursor) = &after {
             let key = match cursor {
                 Cursor::Mongo(key) => key,
-                other => {
-                    return Err(Error::InvalidArgument(format!(
-                        "resume cursor {other} does not fit {}",
-                        scan.from
-                    )))
-                }
+                other => bail!("resume cursor {other} does not fit {}", scan.from),
             };
-            let value = Wire::try_from(serde_json::from_str::<serde_json::Value>(key)?).map_err(
-                |error| Error::InvalidArgument(format!("bad resume cursor {key:?}: {error}")),
-            )?;
+            let value = Wire::try_from(serde_json::from_str::<serde_json::Value>(key)?)
+                .map_err(|error| invalid!("bad resume cursor {key:?}: {error}"))?;
             filter =
                 doc! { "$and": [filter, { "$expr": { "$gt": ["$_id", { "$literal": value }] } }] };
         }
@@ -161,13 +155,16 @@ impl Mongo {
                     };
                     let key = match document.get(ID) {
                         Some(value) => value.clone().into_canonical_extjson().to_string(),
-                        None => break Err(Error::InvalidArgument("MongoDB document has no continuation _id".into())),
+                        None => break Err(invalid!("MongoDB document has no continuation _id")),
                     };
                     after = Some(Cursor::Mongo(key));
                     rows.push(document
                         .into_iter()
                         .filter(|(key, _)| !exclude.contains(key))
-                        .map(|(key, value)| Ok((key, self::value(value)?)))
+                        .map(|(key, value)| {
+                            let value = self::value(value).map_err(|e| e.at(None, &key))?;
+                            Ok((key, value))
+                        })
                         .collect::<Result<Record, Error>>());
                 };
                 if let Some(after) = after {
@@ -258,11 +255,11 @@ fn value(input: Wire) -> Result<Value, Error> {
         Wire::Array(items) => match list_type(&items) {
             Some(ListValueType::Integer) => Value::list(
                 bson::from_bson::<Vec<i64>>(Wire::Array(items))
-                    .map_err(|error| Error::InvalidArgument(error.to_string()))?,
+                    .map_err(|error| invalid!("{error}"))?,
             ),
             Some(ListValueType::Float) => Value::list(
                 bson::from_bson::<Vec<f64>>(Wire::Array(items))
-                    .map_err(|error| Error::InvalidArgument(error.to_string()))?,
+                    .map_err(|error| invalid!("{error}"))?,
             ),
             Some(ListValueType::String) => Value::list(
                 items
@@ -273,11 +270,7 @@ fn value(input: Wire) -> Result<Value, Error> {
                     })
                     .collect::<Vec<_>>(),
             ),
-            _ => {
-                return Err(Error::InvalidArgument(
-                    "list mixes types; TopK lists hold numbers or strings, not both".to_string(),
-                ))
-            }
+            _ => bail!("list mixes types; TopK lists hold numbers or strings, not both"),
         },
         other => Value::string(other.to_string()),
     })

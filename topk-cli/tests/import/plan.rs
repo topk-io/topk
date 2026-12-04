@@ -1,6 +1,6 @@
 use futures::TryStreamExt;
 use test_macros::rstest_ctx;
-use topk::import::{Error, Schema, Spec};
+use topk::import::{Error, Field, Outcome, Schema, Spec};
 use topk_rs::proto::v1::control::field_index::Index;
 use topk_rs::proto::v1::control::field_type_list::ListValueType;
 use topk_rs::proto::v1::control::field_type_matrix::MatrixValueType;
@@ -148,6 +148,8 @@ async fn refused_sources(ctx: &Ctx, #[case] sql: &str, #[case] spec: Spec, #[cas
 #[case::semantic_model_filled("'dune'", spec!("-f v=semantic"), FieldSpec::text(false).with_index(FieldIndex { index: Some(Index::SemanticIndex(SemanticIndex { model: Some("model-a".into()), embedding_type: Some(1) })) }), FieldSpec::text(false).with_index(FieldIndex::semantic()))]
 #[case::vector_exact_filled("[1.0, 0.0, 0.0]::FLOAT[]", spec!("-f v=vector:3:cosine"), FieldSpec::f32_vector(3, false).with_index(FieldIndex { index: Some(Index::VectorIndex(VectorIndex { metric: VectorDistanceMetric::Cosine.into(), exact: Some(true) })) }), FieldSpec::f32_vector(3, false).with_index(FieldIndex::vector(VectorDistanceMetric::Cosine)))]
 #[case::maxsim_defaults_filled("[[1.0, 2.0]]", spec!("-f v=matrix:2:maxsim"), FieldSpec::matrix(false, 2, MatrixValueType::F32).with_index(FieldIndex { index: Some(Index::MultiVectorIndex(MultiVectorIndex { metric: MultiVectorDistanceMetric::Maxsim.into(), quantization: Some(MultiVectorQuantization::Scalar.into()), width: Some(32768), top_k: Some(32), encoding_version: 2, ..Default::default() })) }), FieldSpec::matrix(false, 2, MatrixValueType::F32).with_index(FieldIndex::multi_vector(MultiVectorDistanceMetric::Maxsim, None, None, None)))]
+#[case::declared_vector_bare("[1.0, 0.0, 0.0]::FLOAT[]", spec!(), FieldSpec::f32_vector(3, true).with_index(FieldIndex::vector(VectorDistanceMetric::Cosine)), FieldSpec::f32_vector(3, true).with_index(FieldIndex::vector(VectorDistanceMetric::Cosine)))]
+#[case::declared_vector_chosen("[1.0, 0.0, 0.0]::FLOAT[]", spec!("-f v=vector:cosine"), FieldSpec::f32_vector(3, true).with_index(FieldIndex::vector(VectorDistanceMetric::Cosine)), FieldSpec::f32_vector(3, true).with_index(FieldIndex::vector(VectorDistanceMetric::Cosine)))]
 async fn declared_schema_binds(
     ctx: &Ctx,
     #[case] value: &str,
@@ -189,49 +191,6 @@ async fn declared_schema_refused(
         error.contains(&format!("{}.v: want", ctx.dest())),
         "{error}"
     );
-}
-
-#[rstest_ctx(Ctx)]
-async fn excluded_columns_are_quoted_as_names(ctx: &Ctx) -> Result<(), Error> {
-    let src = ctx
-        .src()
-        .duck(r#"SELECT 1 AS id, 'dune' AS title, 'x' AS "author's note", 'y' AS raw"#);
-    let source = ctx.connect(src).await;
-    let plan = ctx
-        .plan(
-            &source,
-            spec!(r#"--exclude "author's note" --exclude raw"#),
-            None,
-        )
-        .await?;
-
-    let docs = ctx.src().read(&source, &plan).await?;
-
-    assert_eq!(docs, [doc!("_id" => "1", "title" => "dune")]);
-    Ok(())
-}
-
-#[rstest_ctx(Ctx)]
-#[case::bare(spec!())]
-#[case::explicit(spec!("-f embedding=vector:cosine"))]
-async fn declared_vector_is_kept(ctx: &Ctx, #[case] spec: Spec) -> Result<(), Error> {
-    let declared =
-        FieldSpec::f32_vector(3, true).with_index(FieldIndex::vector(VectorDistanceMetric::Cosine));
-    let src = ctx
-        .src()
-        .duck("SELECT 'one' AS id, [1.0, 0.0, 0.0]::FLOAT[] AS embedding");
-
-    let source = ctx.connect(src).await;
-    let plan = ctx
-        .plan(
-            &source,
-            spec,
-            Some(&schema!("embedding" => declared.clone())),
-        )
-        .await?;
-
-    assert_eq!(plan.fields["embedding"].schema, declared);
-    Ok(())
 }
 
 #[rstest_ctx(Ctx)]
@@ -304,14 +263,17 @@ async fn field_choices(
 
     let source = ctx.connect(src).await;
     let plan = ctx.plan(&source, spec!("-f {choice}"), None).await?;
-
+    let sampled = ctx.src().read(&source, &plan).await?;
     let fields = &plan.fields;
     assert_eq!(fields.keys().collect::<Vec<_>>(), ["value"]);
     assert_eq!(fields["value"].schema, expected);
-    assert_eq!(
-        ctx.src().read(&source, &plan).await?[0].fields["value"],
-        value
-    );
+    assert_eq!(sampled[0].fields["value"], value);
+
+    let outcome = ctx.execute(plan, source, opts!(ctx)).await?.drain().await?;
+
+    assert_eq!(outcome, Outcome::default().success(1));
+    assert!(Field::new(expected).matches(&ctx.dest().schema().await.expect("collection")["value"]));
+    assert_eq!(ctx.dest().docs().await, sampled);
     Ok(())
 }
 
@@ -387,25 +349,9 @@ async fn renamed_exclusion_conflicts(ctx: &Ctx, #[case] sample: usize) {
 }
 
 #[rstest_ctx(Ctx)]
-async fn output_name_can_match_id_source(ctx: &Ctx) -> Result<(), Error> {
-    let src = ctx.src().duck("SELECT 'doc' AS source_id, 42 AS value");
-    let source = ctx.connect(src).await;
-    let plan = ctx
-        .plan(
-            &source,
-            spec!("--id source_id --rename value=source_id -f source_id=int"),
-            None,
-        )
-        .await?;
-
-    let docs = ctx.src().read(&source, &plan).await?;
-
-    assert_eq!(docs, [doc!("_id" => "doc", "source_id" => 42_i64)]);
-    Ok(())
-}
-
-#[rstest_ctx(Ctx)]
 #[case::integer_id("SELECT 42::BIGINT AS _id, 'Dune' AS title", "", doc!("_id" => "42", "title" => "Dune"))]
+#[case::quoted_exclusions(r#"SELECT 1 AS id, 'dune' AS title, 'x' AS "author's note", 'y' AS raw"#, r#"--exclude "author's note" --exclude raw"#, doc!("_id" => "1", "title" => "dune"))]
+#[case::output_matches_id("SELECT 'doc' AS source_id, 42 AS value", "--id source_id --rename value=source_id -f source_id=int", doc!("_id" => "doc", "source_id" => 42_i64))]
 #[case::renamed_vector("SELECT '1' AS _id, [1.0, 2.0]::FLOAT[] AS embedding", "--rename embedding=vec -f vec=vector:2", doc!("_id" => "1", "vec" => Value::list(vec![1.0_f32, 2.0])))]
 #[case::custom_id("SELECT 'A-1' AS sku", "--id sku", doc!("_id" => "A-1"))]
 #[case::large_digits_id("SELECT '999999999999999999999999' AS _id, 1::BIGINT AS v", "", doc!("_id" => "999999999999999999999999", "v" => 1_i64))]

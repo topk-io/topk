@@ -67,24 +67,22 @@ impl Topk {
 
 impl Sink for Topk {
     fn validate(&self, plan: &Plan, scope: &Scope, consumed: u64) -> Result<(), Error> {
-        if plan.collection != self.collection {
-            return Err(Error::InvalidArgument(
-                "destination collection does not match the saved run".into(),
-            ));
-        }
+        ensure!(
+            plan.collection == self.collection,
+            "destination collection does not match the saved run"
+        );
         match &self.existing {
             Some(schema) => plan.validate_schema(schema)?,
-            None if consumed > 0 => return Err(Error::InvalidArgument(format!(
+            None if consumed > 0 => bail!(
                 "collection {:?} does not exist, but the saved run is {consumed} rows in; start a new import",
                 plan.collection
-            ))),
+            ),
             None => {}
         }
-        if self.client.config().region() != Some(scope.region.as_str()) {
-            return Err(Error::InvalidArgument(
-                "destination region does not match the saved run".into(),
-            ));
-        }
+        ensure!(
+            self.client.config().region() == Some(scope.region.as_str()),
+            "destination region does not match the saved run"
+        );
         Ok(())
     }
 

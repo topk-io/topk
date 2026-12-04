@@ -68,6 +68,8 @@ impl<S: Sink> Writes<S> {
     pub async fn wait_for_completion(&mut self) -> BatchOutcome {
         loop {
             let now = Deadline::now();
+            // Send ready writes the window admits. An expired write goes regardless and fails
+            // with its last error.
             while let Some(index) = self.waiting.iter().position(|write| {
                 write.deadline.is_some_and(|deadline| deadline <= now)
                     || self.window.admits(self.inflight.len()) && write.ready <= now
@@ -104,11 +106,14 @@ impl<S: Sink> Writes<S> {
                     self.inflight.push(attempt.boxed());
                 }
             }
+
+            // Only a window that held back ready work may grow at its next judgement.
             if self.waiting.iter().any(|write| write.ready <= now)
                 && !self.window.admits(self.inflight.len())
             {
                 self.window.backlogged();
             }
+
             let wake = self
                 .waiting
                 .iter()
@@ -120,6 +125,7 @@ impl<S: Sink> Writes<S> {
                     }
                 })
                 .min();
+
             let (mut write, slot, result) = tokio::select! {
                 biased;
                 Some(completed) = self.inflight.next(), if !self.inflight.is_empty() => completed,

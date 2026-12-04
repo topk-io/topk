@@ -49,11 +49,7 @@ impl Source {
             Uri::Mongo {
                 connection, object, ..
             } => Backend::Mongo(Mongo::connect(connection, object).await?),
-            Uri::Topk { .. } => {
-                return Err(Error::InvalidArgument(
-                    "TopK sources require a connected client; use Source::topk".into(),
-                ))
-            }
+            Uri::Topk { .. } => bail!("TopK sources require a connected client; use Source::topk"),
         };
         Ok(Self {
             locator,
@@ -116,11 +112,6 @@ impl Source {
         after: Option<&Resume>,
         readers: Readers,
     ) -> Result<Reader, Error> {
-        if readers.count == 0 {
-            return Err(Error::InvalidArgument(
-                "reader count must be at least 1".into(),
-            ));
-        }
         let columns = projection.required;
         debug!(
             columns = columns.len(),
@@ -128,6 +119,7 @@ impl Source {
             resumed = after.is_some(),
             "opening source scan"
         );
+
         let consumed = after.map_or(0, |resume| resume.consumed);
         let remaining_limit = scan.limit.map(|limit| limit.saturating_sub(consumed));
         if remaining_limit == Some(0) {
@@ -136,16 +128,12 @@ impl Source {
                 events: Box::pin(futures::stream::empty()),
             });
         }
+
         let cursor = match after {
             Some(resume) if !matches!(&self.backend, Backend::Files(_)) => {
                 match resume.open.as_slice() {
                     [(PartId::Scan, cursor)] if resume.done.is_empty() => Some(cursor),
-                    _ => {
-                        return Err(Error::InvalidArgument(format!(
-                            "resume parts do not fit {}; start a new import",
-                            scan.from
-                        )))
-                    }
+                    _ => bail!("resume parts do not fit {}; start a new import", scan.from),
                 }
             }
             _ => None,
@@ -154,6 +142,7 @@ impl Source {
             (Backend::Es(_), Some(filter)) => Some(filter.parse()?),
             _ => None,
         };
+
         let reads = match &self.backend {
             Backend::Mongo(mongo) => {
                 matches!(&scan.from, SourceLocation::Object(name) if name == &mongo.object)
@@ -161,12 +150,13 @@ impl Source {
             Backend::Files(file) => file.location(&file.path) == scan.from,
             _ => self.discover(usize::MAX).await?.from == scan.from,
         };
-        if !reads {
-            return Err(Error::InvalidArgument(format!(
-                "source {}, saved plan reads {}; start a new import",
-                self.locator, scan.from
-            )));
-        }
+        ensure!(
+            reads,
+            "source {}, saved plan reads {}; start a new import",
+            self.locator,
+            scan.from
+        );
+
         let rest = Scan {
             limit: remaining_limit,
             ..scan.clone()
@@ -177,6 +167,7 @@ impl Source {
             .filter(|name| !columns.contains(name.as_str()))
             .cloned()
             .collect();
+
         let events = match &self.backend {
             Backend::Files(file) => {
                 duck::files::scan(file.clone(), rest, exclude, after.cloned(), readers)?
@@ -184,19 +175,17 @@ impl Source {
             Backend::Sql(duck) => {
                 let table = self.discover(usize::MAX).await?;
                 let key = table.key.as_deref().ok_or_else(|| {
-                    Error::InvalidArgument(format!(
+                    invalid!(
                         "{}: SQL imports require a single-column non-null primary or unique key",
                         scan.from
-                    ))
+                    )
                 })?;
                 let cursor = match cursor {
                     None => None,
                     Some(Cursor::Sql { column, value }) if column == key => Some(value.as_str()),
-                    Some(cursor) => {
-                        return Err(Error::InvalidArgument(format!(
-                            "resume cursor {cursor:?} does not match source key {key:?}; start a new import"
-                        )))
-                    }
+                    Some(cursor) => bail!(
+                        "resume cursor {cursor:?} does not match source key {key:?}; start a new import"
+                    ),
                 };
                 let mut columns = columns;
                 columns.insert(key);
@@ -208,6 +197,7 @@ impl Source {
             Backend::Mongo(mongo) => mongo.scan(scan, exclude, cursor.cloned(), consumed)?,
             Backend::Topk(topk) => topk.scan(scan, cursor.cloned(), consumed)?,
         };
+
         Ok(Reader {
             start: after.cloned(),
             events,

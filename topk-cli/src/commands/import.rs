@@ -27,6 +27,7 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
         Some(path) => PathBuf::from(path),
         None => config.import_dir(),
     };
+
     let needs_credentials;
     let start = match args.resume {
         Some(id) => {
@@ -38,6 +39,7 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
                 ))?;
                 return Ok(ExitCode::SUCCESS);
             }
+
             let (options, execute) = args.opts(Some(run.options()))?;
             run.set_options(options);
             let uri = run.source(args.source.as_ref().map(AsRef::as_ref), args.format)?;
@@ -71,6 +73,7 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
                 }
                 _ => None,
             };
+
             let (options, execute) = args.opts(None)?;
             let requested = uri.clone();
             needs_credentials = uri.password().is_some();
@@ -91,6 +94,7 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
                     "topk://{collection} is the destination; import into another collection"
                 );
             }
+
             let client = config.data_client(scope.project_id.clone(), &scope.region)?;
             let collection = args
                 .to
@@ -106,6 +110,7 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
                     .await?;
                 return Ok(ExitCode::SUCCESS);
             }
+
             if !ui.confirm(&plan, &scope, args.yes)? {
                 return Ok(ExitCode::SUCCESS);
             }
@@ -115,6 +120,7 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
             })
         }
     };
+
     let mut refresh = tokio::time::interval(Duration::from_millis(250));
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let command = |run: RunId| {
@@ -125,8 +131,8 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
     };
     let mut resume = None;
     let mut events = std::pin::pin!(start.try_flatten_stream());
-    let interrupt = tokio::signal::ctrl_c();
-    futures::pin_mut!(interrupt);
+    let mut interrupt = std::pin::pin!(tokio::signal::ctrl_c());
+
     loop {
         let event = tokio::select! {
             event = events.try_next() => event,
@@ -143,6 +149,7 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
                 return Err(Interrupted.into());
             }
         };
+
         match event {
             Ok(Some(event)) => {
                 if let Event::Started { run, .. } = &event {

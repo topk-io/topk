@@ -103,6 +103,10 @@ fn document_plan<const N: usize>(fields: [(&str, Field); N]) -> Plan {
 #[case::matrix_u8_flat_list(FieldSpec::matrix(false, 3, MatrixValueType::U8), Value::list(vec![1.0_f32, 2.0, 3.0, 4.0, 5.0, 6.0]), Value::matrix(3, vec![1_u8, 2, 3, 4, 5, 6]))]
 #[case::matrix_i8_flat_list(FieldSpec::matrix(false, 3, MatrixValueType::I8), Value::list(vec![1.0_f32, 2.0, 3.0, 4.0, 5.0, 6.0]), Value::matrix(3, vec![1_i8, 2, 3, 4, 5, 6]))]
 #[case::matrix_from_json_text(FieldSpec::matrix(false, 2, MatrixValueType::F32), Value::string("[1.0, 2.0, 3.0, 4.0]"), Value::matrix(2, vec![1.0_f32, 2.0, 3.0, 4.0]))]
+#[case::nested_f16(FieldSpec::matrix(false, 2, MatrixValueType::F16), Value::string("[[1,2],[3,4]]"), Value::matrix(2, [1., 2., 3., 4.].map(half::f16::from_f64).to_vec()))]
+#[case::nested_f8(FieldSpec::matrix(false, 2, MatrixValueType::F8), Value::string("[[1,2],[3,4]]"), Value::matrix(2, [1., 2., 3., 4.].map(float8::F8E4M3::from_f64).to_vec()))]
+#[case::nested_u8(FieldSpec::matrix(false, 2, MatrixValueType::U8), Value::string("[[1,2],[3,4]]"), Value::matrix(2, vec![1_u8, 2, 3, 4]))]
+#[case::nested_i8(FieldSpec::matrix(false, 2, MatrixValueType::I8), Value::string("[[1,2],[3,4]]"), Value::matrix(2, vec![1_i8, 2, 3, 4]))]
 #[case::sparse_f32_from_json(FieldSpec::f32_sparse_vector(false), Value::string(r#"{"3": 1.5, "1": 0.5}"#), Value::sparse_vector(vec![1, 3], vec![0.5, 1.5]))]
 #[case::sparse_f32_from_struct(FieldSpec::f32_sparse_vector(false), Value::r#struct([("2", Value::f64(0.25))]), Value::sparse_vector(vec![2], vec![0.25]))]
 #[case::sparse_u8_from_ints(FieldSpec::u8_sparse_vector(false), Value::r#struct([("7", Value::i64(3))]), Value::sparse_vector(vec![7], vec![3u8]))]
@@ -135,6 +139,13 @@ fn document_plan<const N: usize>(fields: [(&str, Field); N]) -> Plan {
 #[case::plain_text_unchanged(
     FieldSpec::text(false), Value::string("é".repeat(32769)), Value::string("é".repeat(32769))
 )]
+#[case::null_text(FieldSpec::text(false), Value::null(), Value::null())]
+#[case::null_vector(FieldSpec::f32_vector(3, false), Value::null(), Value::null())]
+#[case::null_matrix(
+    FieldSpec::matrix(false, 3, MatrixValueType::F32),
+    Value::null(),
+    Value::null()
+)]
 fn coerces(#[case] schema: FieldSpec, #[case] input: Value, #[case] expected: Value) {
     assert_eq!(
         Field::new(schema).coerce(&input).expect("coerces"),
@@ -156,18 +167,6 @@ fn le_f32(ns: &[f32]) -> Value {
 
 fn le_f64(ns: &[f64]) -> Value {
     Value::bytes(ns.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<u8>>())
-}
-
-#[rstest]
-fn nulls(
-    #[values(
-        Field::new(FieldSpec::text(false)),
-        Field::new(FieldSpec::f32_vector(3, false)),
-        Field::new(FieldSpec::matrix(false, 3, MatrixValueType::F32))
-    )]
-    field: Field,
-) {
-    assert!(field.coerce(&Value::null()).unwrap().as_null().is_some());
 }
 
 #[rstest]
@@ -361,57 +360,27 @@ fn rejected_documents(
     }
 }
 
-#[rstest]
-#[case::nested_f16(MatrixValueType::F16, Value::matrix(2, [1., 2., 3., 4.].map(half::f16::from_f64).to_vec()))]
-#[case::nested_f8(MatrixValueType::F8, Value::matrix(2, [1., 2., 3., 4.].map(float8::F8E4M3::from_f64).to_vec()))]
-#[case::nested_u8(MatrixValueType::U8, Value::matrix(2, vec![1_u8, 2, 3, 4]))]
-#[case::nested_i8(MatrixValueType::I8, Value::matrix(2, vec![1_i8, 2, 3, 4]))]
-fn nested_matrices(#[case] ty: MatrixValueType, #[case] expected: Value) {
-    let field = Field::new(FieldSpec::matrix(false, 2, ty));
-    assert_eq!(
-        field.coerce(&Value::string("[[1,2],[3,4]]")).unwrap(),
-        expected
-    );
-}
-
 const JPEG: &[u8] = b"\xFF\xD8\xFF\xE0";
 const PNG: &[u8] = b"\x89PNG\r\n\x1A\n";
 
-#[test]
-fn nested_schema_drift_is_refused() {
-    let want = FieldSpec::r#struct(false, [("child", FieldSpec::integer(false))]);
-    let got = FieldSpec::r#struct(false, [("child", FieldSpec::text(false))]);
-    let plan = document_plan([("v", Field::new(want))]);
-
-    let result = plan.validate_schema(&schema!("v" => got));
-
-    assert!(
-        matches!(result, Err(Error::SchemaMismatch(_))),
-        "{result:?}"
-    );
-}
-
 #[rstest]
 #[allow(deprecated)]
-#[case::server_defaults(32768, false)]
-#[case::changed_width(4096, true)]
-fn integer_matrix_schema(#[case] width: u32, #[case] mismatch: bool) {
-    let field = FieldSpec::matrix(false, 128, MatrixValueType::U8);
-    let want = field.clone().with_index(FieldIndex::multi_vector(
-        MultiVectorDistanceMetric::Maxsim,
-        None,
-        None,
-        None,
-    ));
-    let got = field.with_index(FieldIndex {
-        index: Some(Index::MultiVectorIndex(MultiVectorIndex {
-            metric: MultiVectorDistanceMetric::Maxsim.into(),
-            width: Some(width),
-            top_k: Some(32),
-            encoding_version: 2,
-            ..Default::default()
-        })),
-    });
+#[case::nested_drift(
+    FieldSpec::r#struct(false, [("child", FieldSpec::integer(false))]),
+    FieldSpec::r#struct(false, [("child", FieldSpec::text(false))]),
+    true
+)]
+#[case::server_defaults(
+    FieldSpec::matrix(false, 128, MatrixValueType::U8).with_index(FieldIndex::multi_vector(MultiVectorDistanceMetric::Maxsim, None, None, None)),
+    FieldSpec::matrix(false, 128, MatrixValueType::U8).with_index(FieldIndex { index: Some(Index::MultiVectorIndex(MultiVectorIndex { metric: MultiVectorDistanceMetric::Maxsim.into(), width: Some(32768), top_k: Some(32), encoding_version: 2, ..Default::default() })) }),
+    false
+)]
+#[case::changed_width(
+    FieldSpec::matrix(false, 128, MatrixValueType::U8).with_index(FieldIndex::multi_vector(MultiVectorDistanceMetric::Maxsim, None, None, None)),
+    FieldSpec::matrix(false, 128, MatrixValueType::U8).with_index(FieldIndex { index: Some(Index::MultiVectorIndex(MultiVectorIndex { metric: MultiVectorDistanceMetric::Maxsim.into(), width: Some(4096), top_k: Some(32), encoding_version: 2, ..Default::default() })) }),
+    true
+)]
+fn existing_schema(#[case] want: FieldSpec, #[case] got: FieldSpec, #[case] mismatch: bool) {
     let plan = document_plan([("v", Field::new(want))]);
 
     let result = plan.validate_schema(&schema!("v" => got));
