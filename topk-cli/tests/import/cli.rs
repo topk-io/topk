@@ -375,13 +375,21 @@ async fn finished_run_is_removed(ctx: &Ctx) -> anyhow::Result<()> {
 }
 
 #[rstest_ctx(Ctx)]
-async fn copies_another_collection(ctx: &Ctx) -> Result<(), Error> {
+#[case::inherited_project(false)]
+#[case::explicit_project(true)]
+async fn copies_another_collection(ctx: &Ctx, #[case] explicit: bool) -> Result<(), Error> {
     let schema = schema!("title" => FieldSpec::text(false));
     let docs = [
         doc!("_id" => "one", "title" => "Dune", "year" => 1965_i64),
         doc!("_id" => "two", "title" => "1984", "year" => 1949_i64),
     ];
     let src = ctx.src().topk(schema.clone(), docs.clone()).await;
+    let source = ctx.connect(src.clone()).await;
+    let src = if explicit {
+        source.locator().to_string()
+    } else {
+        src.to_string()
+    };
     let dst = ctx.dest();
 
     let run = topk!(ctx, "import {src} --to {dst} --yes");
@@ -389,7 +397,6 @@ async fn copies_another_collection(ctx: &Ctx) -> Result<(), Error> {
     assert_eq!(run.code, 0, "{run:?}");
     assert_eq!(dst.docs().await, docs);
     assert_eq!(dst.schema().await, Some(schema));
-    let source = ctx.connect(src).await;
     let plan = ctx.plan(&source, spec!(), None).await?;
     assert_eq!(ctx.src().read(&source, &plan).await?, docs);
     Ok(())

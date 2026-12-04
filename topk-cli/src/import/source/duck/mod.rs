@@ -172,22 +172,25 @@ impl Duckdb {
             column: key.to_string(),
             value: value.to_string(),
         });
-        stream(move |tx, interrupts| {
-            if tx
-                .blocking_send(ReadEvent::Open {
-                    part: PartId::Scan,
-                    after,
-                })
-                .is_err()
-            {
-                return Ok(());
-            }
-            let registered = interrupts.register(duck.connect()?)?;
-            let read = query.read(&registered.conn, tx, &PartId::Scan, chunk_bytes, first)?;
-            if limit.is_none_or(|limit| read < limit) {
-                let _ = tx.blocking_send(ReadEvent::Eof { part: PartId::Scan });
-            }
-            Ok(())
+        stream(move |tx, interrupts| async move {
+            spawn_blocking(move || {
+                if tx
+                    .blocking_send(ReadEvent::Open {
+                        part: PartId::Scan,
+                        after,
+                    })
+                    .is_err()
+                {
+                    return Ok(());
+                }
+                let registered = interrupts.register(duck.connect()?)?;
+                let read = query.read(&registered.conn, &tx, &PartId::Scan, chunk_bytes, first)?;
+                if limit.is_none_or(|limit| read < limit) {
+                    let _ = tx.blocking_send(ReadEvent::Eof { part: PartId::Scan });
+                }
+                Ok(())
+            })
+            .await?
         })
     }
 }

@@ -111,7 +111,7 @@ impl Mongo {
         after: Option<Cursor>,
         mut first: u64,
     ) -> Result<ReadStream, Error> {
-        let mut remaining = scan.limit;
+        let limit = scan.limit;
         let Filter(mut filter) = scan
             .filter
             .as_deref()
@@ -143,15 +143,15 @@ impl Mongo {
                 .find(filter)
                 .sort(doc! { ID: 1 })
                 .no_cursor_timeout(true);
-            if let Some(n) = remaining.and_then(|n| i64::try_from(n).ok()) {
+            if let Some(n) = limit.and_then(|n| i64::try_from(n - first).ok()) {
                 find = find.limit(n);
             }
             let mut cursor = find.await?;
-            while remaining != Some(0) {
+            while limit != Some(first) {
                 let mut rows = Vec::new();
                 let mut after = None;
                 let end = loop {
-                    if rows.len() == 1000 || remaining == Some(0) {
+                    if rows.len() == 1000 || limit == Some(first + rows.len() as u64) {
                         break Ok(false);
                     }
                     let document = match cursor.try_next().await {
@@ -169,9 +169,6 @@ impl Mongo {
                         .filter(|(key, _)| !exclude.contains(key))
                         .map(|(key, value)| Ok((key, self::value(value)?)))
                         .collect::<Result<Record, Error>>());
-                    if let Some(remaining) = &mut remaining {
-                        *remaining -= 1;
-                    }
                 };
                 if let Some(after) = after {
                     let count = rows.len() as u64;

@@ -49,11 +49,22 @@ impl Uri {
     pub fn resume(
         saved_source: &str,
         format: Option<Format>,
-        supplied: Option<&Self>,
+        supplied: Option<&str>,
+        requested_format: Option<Format>,
     ) -> Result<Self, Error> {
         let saved = Self::parse(saved_source, format)
             .map_err(|error| Error::InvalidArgument(format!("{error}; start a new import")))?;
-        if let (Self::Files(saved), Some(Self::Files(supplied))) = (&saved, supplied) {
+        if let Some(requested) = requested_format {
+            if !matches!(&saved, Self::Files(file) if file.format == requested) {
+                return Err(Error::InvalidArgument(
+                    "cannot change the saved input format; start a new import".into(),
+                ));
+            }
+        }
+        let supplied = supplied
+            .map(|source| Self::parse(source, format.or(requested_format)))
+            .transpose()?;
+        if let (Self::Files(saved), Some(Self::Files(supplied))) = (&saved, &supplied) {
             if saved.format != supplied.format {
                 return Err(Error::InvalidArgument(
                     "cannot change the saved input format; start a new import".into(),
@@ -62,7 +73,7 @@ impl Uri {
         }
         let uri = match supplied {
             Some(uri) if uri.to_string() != saved_source => {
-                if !matches!((&saved, uri), (Uri::Files(a), Uri::Files(b))
+                if !matches!((&saved, &uri), (Uri::Files(a), Uri::Files(b))
                     if a == b || a.store.is_none() && b.store.is_none()
                         && matches!((std::fs::canonicalize(&a.path), std::fs::canonicalize(&b.path)),
                             (Ok(a), Ok(b)) if a == b))
@@ -74,7 +85,7 @@ impl Uri {
                 }
                 saved
             }
-            Some(uri) => uri.clone(),
+            Some(uri) => uri,
             None => saved,
         };
         if uri.password() == Some("***") {

@@ -388,6 +388,7 @@ async fn batches_travel_in_chunks(
 
 #[rstest_ctx(Ctx)]
 #[case::one_reader(1, false)]
+#[case::refill_readers(2, false)]
 #[case::three_readers(3, false)]
 #[case::resumed_files(3, true)]
 async fn files_read_side_by_side(
@@ -1073,7 +1074,12 @@ async fn input_format_reads(
         format!("--format {format}")
     };
     let args = args!("{:?} --to books {flags}", ctx.path(name))?;
-    let source = ctx.connect(args.uri(None)?.unwrap()).await;
+    let source = ctx
+        .connect(Uri::parse(
+            args.source.as_ref().unwrap().as_ref(),
+            args.format,
+        )?)
+        .await;
     let plan = ctx.plan(&source, args.plan, None).await?;
 
     let docs = ctx.src().read(&source, &plan).await?;
@@ -1103,7 +1109,12 @@ async fn s3_input_format_reads(
         "COPY (SELECT * FROM read_parquet('{original}')) TO 's3://topk-it/{prefix}/{key}' (FORMAT parquet)"
     ))?;
     let args = args!("s3://topk-it/{prefix}/{pattern} --to books --format parquet")?;
-    let source = ctx.connect(args.uri(None)?.unwrap()).await;
+    let source = ctx
+        .connect(Uri::parse(
+            args.source.as_ref().unwrap().as_ref(),
+            args.format,
+        )?)
+        .await;
     let plan = ctx.plan(&source, args.plan, None).await?;
 
     let docs = ctx.src().read(&source, &plan).await?;

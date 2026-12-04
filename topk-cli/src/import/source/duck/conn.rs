@@ -1,9 +1,9 @@
+use std::future::Future;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use duckdb::{Config, Connection, InterruptHandle};
 use tokio::sync::mpsc;
-use tokio::task::spawn_blocking;
 use topk_rs::proto::v1::control::FieldSpec;
 use tracing::debug;
 
@@ -135,23 +135,26 @@ pub fn columns(
     Ok(columns)
 }
 
-pub fn stream(
-    produce: impl FnOnce(&Sender, &Arc<Interrupts>) -> Result<(), Error> + Send + 'static,
-) -> ReadStream {
+pub fn stream<F>(produce: impl FnOnce(Sender, Arc<Interrupts>) -> F + Send + 'static) -> ReadStream
+where
+    F: Future<Output = Result<(), Error>> + Send + 'static,
+{
     // One message per arrow batch; per-row sends make the channel the bottleneck.
     let (tx, mut rx) = mpsc::channel(2);
     let interrupts = Arc::new(Interrupts(Mutex::new(Some(Vec::new()))));
     Box::pin(async_stream::try_stream! {
         let _interrupt = InterruptOnDrop(interrupts.clone());
-        let mut reader = spawn_blocking(move || produce(&tx, &interrupts));
-        let result = loop {
-            tokio::select! {
-                biased;
-                result = &mut reader => break result,
-                Some(chunk) = rx.recv() => yield chunk,
+        let result = {
+            let mut reader = std::pin::pin!(produce(tx, interrupts));
+            loop {
+                tokio::select! {
+                    biased;
+                    result = &mut reader => break result,
+                    Some(chunk) = rx.recv() => yield chunk,
+                }
             }
         };
-        result??;
+        result?;
         while let Some(chunk) = rx.recv().await { yield chunk; }
     })
 }
@@ -189,6 +192,7 @@ mod tests {
     use futures::TryStreamExt;
     use rstest::rstest;
     use tokio::sync::oneshot;
+    use tokio::task::spawn_blocking;
 
     use super::*;
 
@@ -199,19 +203,21 @@ mod tests {
     async fn reader_failure_releases_stream(#[case] panic: bool) {
         let (release, blocked) = oneshot::channel::<()>();
         let (ready, started) = std::sync::mpsc::channel();
-        let mut stream = stream(move |tx, _| {
-            let tx = tx.clone();
-            let mut readers = tokio::task::JoinSet::new();
-            readers.spawn_blocking(move || {
-                ready.send(()).unwrap();
-                let _ = blocked.blocking_recv();
-                drop(tx);
-            });
-            started.recv().unwrap();
-            if panic {
-                panic!("reader panicked");
-            }
-            Err::<(), _>(Error::InvalidArgument("reader failed".into()))
+        let mut stream = stream(move |tx, _| async move {
+            spawn_blocking(move || {
+                let mut readers = tokio::task::JoinSet::new();
+                readers.spawn_blocking(move || {
+                    ready.send(()).unwrap();
+                    let _ = blocked.blocking_recv();
+                    drop(tx);
+                });
+                started.recv().unwrap();
+                if panic {
+                    panic!("reader panicked");
+                }
+                Err::<(), _>(Error::InvalidArgument("reader failed".into()))
+            })
+            .await?
         });
         let result = tokio::time::timeout(Duration::from_secs(1), stream.try_next()).await;
         drop(release);
@@ -227,16 +233,19 @@ mod tests {
     async fn dropped_stream_interrupts_its_query() {
         let (started, running) = std::sync::mpsc::channel();
         let (finished, done) = std::sync::mpsc::channel();
-        let mut stream = stream(move |_, interrupts| {
-            let registered = interrupts.register(open()?)?;
-            started.send(()).unwrap();
-            let count = registered.conn.query_row(
-                "SELECT count(*) FROM range(10000000000) t(i) WHERE i % 7 = 3",
-                [],
-                |row| row.get::<_, i64>(0),
-            );
-            finished.send(count.is_err()).unwrap();
-            Ok(())
+        let mut stream = stream(move |_, interrupts| async move {
+            spawn_blocking(move || {
+                let registered = interrupts.register(open()?)?;
+                started.send(()).unwrap();
+                let count = registered.conn.query_row(
+                    "SELECT count(*) FROM range(10000000000) t(i) WHERE i % 7 = 3",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                );
+                finished.send(count.is_err()).unwrap();
+                Ok(())
+            })
+            .await?
         });
         assert!(
             tokio::time::timeout(Duration::from_millis(100), stream.try_next())

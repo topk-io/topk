@@ -411,9 +411,7 @@ fn resume_source(
     #[case] shown: &str,
     #[case] password: Option<&str>,
 ) -> Result<(), Error> {
-    let supplied: Option<Uri> = supplied.map(str::parse).transpose()?;
-
-    let source = Uri::resume(saved, None, supplied.as_ref())?;
+    let source = Uri::resume(saved, None, supplied, None)?;
 
     assert_eq!(source.to_string(), shown);
     assert_eq!(source.password(), password);
@@ -443,9 +441,7 @@ fn resume_source_refused(
     #[case] supplied: Option<&str>,
     #[case] message: &str,
 ) -> Result<(), Error> {
-    let supplied: Option<Uri> = supplied.map(str::parse).transpose()?;
-
-    let source = Uri::resume(saved, None, supplied.as_ref());
+    let source = Uri::resume(saved, None, supplied, None);
 
     let error = refused(source);
     assert!(error.contains(message), "{error}");
@@ -455,9 +451,9 @@ fn resume_source_refused(
 #[rstest_ctx(Ctx)]
 fn resume_accepts_equivalent_path(ctx: &Ctx) -> Result<(), Error> {
     let saved = ctx.src().raw("rows.jsonl", "");
-    let supplied = ctx.path("./rows.jsonl").to_str().unwrap().parse()?;
+    let supplied = ctx.path("./rows.jsonl");
 
-    let source = Uri::resume(&saved.to_string(), None, Some(&supplied))?;
+    let source = Uri::resume(&saved.to_string(), None, supplied.to_str(), None)?;
 
     assert_eq!(source.to_string(), saved.to_string());
     Ok(())

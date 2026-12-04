@@ -1,14 +1,10 @@
 use std::fmt;
 
-use anyhow::Context;
 use clap::builder::{StringValueParser, Styles, TypedValueParser};
 use clap::Args;
 
-use crate::import::{source::Format, Error, Plan};
+use crate::import::source::{Format, Readers, Uri};
 
-use crate::client::ManagementClient;
-use crate::config::Config;
-use crate::import::source::{Readers, Source, Uri};
 use crate::import::{collection_name, Aimd, ExecuteOpts, RunId, RunOptions, Spec};
 use crate::scope::ScopeArgs;
 
@@ -16,7 +12,6 @@ const DEFAULT_READERS: usize = 4;
 const DEFAULT_CHUNK_BYTES: u64 = 32 << 20;
 const DEFAULT_WRITE_BUFFER: u64 = 8 << 30;
 const DEFAULT_BATCH_BYTES: u64 = 8 << 20;
-const DEFAULT_CONCURRENCY: usize = 1024;
 const DEFAULT_WINDOW_START: usize = 8;
 const DEFAULT_WINDOW_CUT: f64 = 0.9;
 const DEFAULT_WINDOW_GROW: f64 = 0.1;
@@ -159,16 +154,12 @@ impl ImportArgs {
             options.write_buffer >= options.batch_bytes,
             "--write-buffer must be at least --batch-bytes"
         );
-        let max = (options.write_buffer / options.batch_bytes)
-            .min(options.concurrency.unwrap_or(DEFAULT_CONCURRENCY) as u64)
-            as usize;
 
         Ok((
             options,
             ExecuteOpts {
                 window: Aimd {
                     start: self.window_start.unwrap_or(DEFAULT_WINDOW_START),
-                    max,
                     cut: self.window_cut.unwrap_or(DEFAULT_WINDOW_CUT),
                     grow: self.window_grow.unwrap_or(DEFAULT_WINDOW_GROW),
                     gain: self.window_gain.unwrap_or(DEFAULT_WINDOW_GAIN),
@@ -184,51 +175,17 @@ impl ImportArgs {
             },
         ))
     }
-
-    pub async fn source(&self, uri: Uri, config: &Config) -> anyhow::Result<Source> {
-        anyhow::ensure!(
-            self.plan.shard.is_none() || matches!(uri, Uri::Files(_)),
-            "--shard splits a glob's files; {uri} is not a file source"
-        );
-        if let Uri::Topk {
-            project,
-            collection: name,
-        } = &uri
-        {
-            let project_id = project.clone().context("topk:// source has no project")?;
-            let collection = ManagementClient::new(config.clone())?
-                .collections()
-                .get(&project_id, name)
-                .await?;
-            anyhow::ensure!(
-                !collection.region.is_empty(),
-                "source collection has no region"
-            );
-            let client = config.data_client(project_id, &collection.region)?;
-            return Ok(Source::topk(client, uri, collection.schema)?);
-        }
-        Ok(Source::connect(uri).await?)
-    }
-    pub fn uri(&self, saved: Option<&Plan>) -> Result<Option<Uri>, Error> {
-        if let (Some(plan), Some(format)) = (saved, self.format) {
-            let uri = Uri::parse(&plan.source, plan.format)?;
-            if !matches!(uri, Uri::Files(file) if file.format == format) {
-                return Err(Error::InvalidArgument(
-                    "cannot change the saved input format; start a new import".into(),
-                ));
-            }
-        }
-        let format = saved.and_then(|plan| plan.format).or(self.format);
-        self.source
-            .as_ref()
-            .map(|source| Uri::parse(&source.0, format))
-            .transpose()
-    }
 }
 
 /// Unresolved command input, kept out of diagnostics until credentials can be redacted.
 #[derive(Clone)]
 pub struct Input(String);
+
+impl AsRef<str> for Input {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
 
 impl fmt::Debug for Input {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

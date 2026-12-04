@@ -6,12 +6,10 @@ mod scan;
 mod topk;
 mod uri;
 
-use std::collections::HashMap;
-
-use topk_rs::proto::v1::control::FieldSpec;
 use tracing::{debug, info};
 
 use crate::import::error::Error;
+use crate::management::proto::Collection;
 
 pub use duck::aws_process_profile;
 use duck::Duckdb;
@@ -75,24 +73,16 @@ impl Source {
         }
     }
 
-    /// A `topk://` source read with `client`; `schema` is the collection's.
-    pub fn topk(
-        client: topk_rs::Client,
-        uri: Uri,
-        schema: HashMap<String, FieldSpec>,
-    ) -> Result<Self, Error> {
-        let locator = uri.to_string();
-        let name = match uri {
-            Uri::Topk { collection, .. } => collection,
-            _ => {
-                return Err(Error::InvalidArgument(format!(
-                    "{locator} is not a topk:// source"
-                )))
-            }
-        };
+    /// A `topk://` source read with `client` in the collection's project and region.
+    pub fn topk(client: topk_rs::Client, collection: Collection) -> Result<Self, Error> {
+        let locator = Uri::Topk {
+            project: Some(collection.project_id.parse()?),
+            collection: collection.name.clone(),
+        }
+        .to_string();
         Ok(Self {
             locator,
-            backend: Backend::Topk(Topk::new(client, name, schema)),
+            backend: Backend::Topk(Topk::new(client, collection)),
             table: tokio::sync::OnceCell::new(),
         })
     }
@@ -215,8 +205,8 @@ impl Source {
             Backend::Es(es) => {
                 return es.scan(scan, es_filter, exclude, after).await;
             }
-            Backend::Mongo(mongo) => mongo.scan(&rest, exclude, cursor.cloned(), consumed)?,
-            Backend::Topk(topk) => topk.scan(&rest, cursor.cloned(), consumed)?,
+            Backend::Mongo(mongo) => mongo.scan(scan, exclude, cursor.cloned(), consumed)?,
+            Backend::Topk(topk) => topk.scan(scan, cursor.cloned(), consumed)?,
         };
         Ok(Reader {
             start: after.cloned(),

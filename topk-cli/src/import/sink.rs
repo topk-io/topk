@@ -8,7 +8,8 @@ use tracing::info;
 use crate::Scope;
 
 use super::error::Error;
-use super::plan::{Plan, Schema};
+use super::plan::{Plan, Schema, Spec};
+use super::source::Source;
 
 /// A destination for partitioned document batches.
 pub trait Sink: Send + Sync + 'static {
@@ -32,28 +33,45 @@ pub trait Sink: Send + Sync + 'static {
 
 pub struct Topk {
     client: Client,
-    upserts: CollectionClient,
+    collection: String,
+    writes: CollectionClient,
     existing: Option<Schema>,
 }
 
 impl Topk {
-    pub fn new(client: Client, collection: &str, existing: Option<Schema>) -> Self {
+    /// Reads the destination schema without creating the collection.
+    pub async fn open(client: Client, collection: &str) -> Result<Self, Error> {
+        let existing = match client.collections().get(collection).await {
+            Ok(collection) => Some(collection.schema),
+            Err(topk_rs::Error::CollectionNotFound) => None,
+            Err(error) => return Err(error.into()),
+        };
         let retry = client.config().retry_config().clone();
-        let upserts = Client::new(client.config().clone().with_retry_config(RetryConfig {
+        let writes = Client::new(client.config().clone().with_retry_config(RetryConfig {
             max_retries: 0,
             ..retry
         }))
         .collection(collection);
-        Self {
+        Ok(Self {
             client,
-            upserts,
+            collection: collection.to_string(),
+            writes,
             existing,
-        }
+        })
+    }
+
+    pub async fn plan(&self, source: &Source, spec: &Spec) -> Result<Plan, Error> {
+        Plan::build(source, &self.collection, spec, self.existing.as_ref()).await
     }
 }
 
 impl Sink for Topk {
     fn validate(&self, plan: &Plan, scope: &Scope, consumed: u64) -> Result<(), Error> {
+        if plan.collection != self.collection {
+            return Err(Error::InvalidArgument(
+                "destination collection does not match the saved run".into(),
+            ));
+        }
         match &self.existing {
             Some(schema) => plan.validate_schema(schema)?,
             None if consumed > 0 => return Err(Error::InvalidArgument(format!(
@@ -101,8 +119,8 @@ impl Sink for Topk {
         docs: Vec<Document>,
     ) -> Result<(), topk_rs::Error> {
         let collection = match partition {
-            Some(partition) => self.upserts.clone().partition(partition),
-            None => self.upserts.clone(),
+            Some(partition) => self.writes.clone().partition(partition),
+            None => self.writes.clone(),
         };
         collection.upsert(docs).await.map(|_| ())
     }

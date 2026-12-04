@@ -8,12 +8,12 @@ use std::time::Duration;
 use anyhow::Context;
 use futures::future::{ready, Either};
 use futures::{TryFutureExt, TryStreamExt};
-use topk_rs::Client;
 use tracing::info;
 
+use crate::client::ManagementClient;
 use crate::config::Config;
-use crate::import::source::Uri;
-use crate::import::{Error, Event, Plan, Run, RunId, Schema};
+use crate::import::source::{Source, Uri};
+use crate::import::{Event, Run, RunId, Topk};
 use crate::output::Output;
 use crate::util::Interrupted;
 
@@ -40,21 +40,28 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
             }
             let (options, execute) = args.opts(Some(run.options()))?;
             run.set_options(options);
-            let uri = args.uri(Some(run.plan()))?;
-            let uri = run.source(uri.as_ref())?;
+            let uri = run.source(args.source.as_ref().map(AsRef::as_ref), args.format)?;
             needs_credentials = uri.password().is_some();
-            let source = args.source(uri, &config).await?;
+            let source = connect_source(&config, uri).await?;
             let client = config.data_client(run.scope().project_id.clone(), &run.scope().region)?;
             if !ui.confirm(run.plan(), run.scope(), true)? {
                 return Ok(ExitCode::SUCCESS);
             }
             Either::Left(async move {
-                let existing = collection_schema(&client, &run.plan().collection).await?;
-                Ok(run.execute(source, client, existing, execute))
+                let retry = client.config().retry_config().clone();
+                let sink = Topk::open(client, &run.plan().collection).await?;
+                Ok(run.execute(source, sink, retry, execute))
             })
         }
         None => {
-            let mut uri = args.uri(None)?.context("SOURCE is required")?;
+            let mut uri = Uri::parse(
+                args.source.as_ref().context("SOURCE is required")?.as_ref(),
+                args.format,
+            )?;
+            anyhow::ensure!(
+                args.plan.shard.is_none() || matches!(uri, Uri::Files(_)),
+                "--shard splits a glob's files; {uri} is not a file source"
+            );
             // A topk:// source without a project reads from the destination's project.
             let scope = match &mut uri {
                 Uri::Topk { project, .. } if project.is_none() => {
@@ -67,7 +74,7 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
             let (options, execute) = args.opts(None)?;
             let requested = uri.clone();
             needs_credentials = uri.password().is_some();
-            let source = args.source(uri, &config).await?;
+            let source = connect_source(&config, uri).await?;
             source.discover(args.plan.sample_files).await?;
             let scope = match scope {
                 Some(scope) => scope,
@@ -89,8 +96,9 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
                 .to
                 .as_deref()
                 .context("--to <collection> is required")?;
-            let existing = collection_schema(&client, collection).await?;
-            let plan = Plan::build(&source, collection, &args.plan, existing.as_ref()).await?;
+            let retry = client.config().retry_config().clone();
+            let sink = Topk::open(client, collection).await?;
+            let plan = sink.plan(&source, &args.plan).await?;
             if args.dry_run {
                 ui.plan(&plan, &scope)?;
                 plan.sample(&source, 5)
@@ -103,7 +111,7 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
             }
             Either::Right(async move {
                 let run = Run::start(&directory, scope, plan, options).await?;
-                Ok(run.execute(source, client, existing, execute))
+                Ok(run.execute(source, sink, retry, execute))
             })
         }
     };
@@ -160,10 +168,24 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
     Ok(ExitCode::SUCCESS)
 }
 
-async fn collection_schema(client: &Client, collection: &str) -> Result<Option<Schema>, Error> {
-    match client.collections().get(collection).await {
-        Ok(collection) => Ok(Some(collection.schema)),
-        Err(topk_rs::Error::CollectionNotFound) => Ok(None),
-        Err(error) => Err(error.into()),
+async fn connect_source(config: &Config, uri: Uri) -> anyhow::Result<Source> {
+    match uri {
+        Uri::Topk {
+            project,
+            collection,
+        } => {
+            let project = project.context("topk:// source has no project")?;
+            let collection = ManagementClient::new(config.clone())?
+                .collections()
+                .get(&project, &collection)
+                .await?;
+            anyhow::ensure!(
+                !collection.region.is_empty(),
+                "source collection has no region"
+            );
+            let client = config.data_client(project, &collection.region)?;
+            Ok(Source::topk(client, collection)?)
+        }
+        uri => Ok(Source::connect(uri).await?),
     }
 }

@@ -16,8 +16,8 @@ pub struct Positions {
     resumed: u64,
     parts: BTreeMap<PartId, Part>,
     done: BTreeSet<PartId>,
-    /// Rows of the parts that left.
-    finished: u64,
+    /// Rows acknowledged in this invocation.
+    acknowledged: u64,
     /// End of the last part that left.
     tail: Option<(PartId, Cursor)>,
 }
@@ -69,11 +69,13 @@ impl Positions {
     pub fn ready(&mut self) -> Option<Resume> {
         let mut moved = false;
         self.parts.retain(|name, part| {
-            moved |= part.advance();
+            if let Some(rows) = part.advance() {
+                self.acknowledged += rows;
+                moved = true;
+            }
             if !part.exhausted || !part.chunks.is_empty() {
                 return true;
             }
-            self.finished += part.pushed;
             if self.tail.as_ref().is_none_or(|(tail, _)| tail < name) {
                 if let Some((_, cursor)) = part.mark.take() {
                     self.tail = Some((name.clone(), cursor));
@@ -102,20 +104,13 @@ impl Positions {
             Some((first, _)) => self.done.retain(|name| name > first),
             None => self.done.clear(),
         }
-        let rows = self.finished
-            + self
-                .parts
-                .values()
-                .filter_map(|part| part.mark.as_ref())
-                .map(|(consumed, _)| consumed)
-                .sum::<u64>();
-        if open.is_empty() || rows == 0 {
+        if open.is_empty() || self.acknowledged == 0 {
             return None;
         }
         Some(Resume {
             open,
             done: self.done.iter().cloned().collect(),
-            consumed: self.resumed + rows,
+            consumed: self.resumed + self.acknowledged,
         })
     }
 }
@@ -155,13 +150,13 @@ impl Part {
         Ok(())
     }
 
-    fn advance(&mut self) -> bool {
+    fn advance(&mut self) -> Option<u64> {
         if let Some(first) = self.chunks.first_entry().filter(|first| first.get().0 == 0) {
             let (consumed, (_, cursor)) = first.remove_entry();
-            self.mark = Some((consumed, cursor));
-            return true;
+            let previous = self.mark.replace((consumed, cursor));
+            return Some(consumed - previous.map_or(0, |(rows, _)| rows));
         }
-        false
+        None
     }
 }
 
@@ -234,11 +229,11 @@ mod tests {
         part.chunks.insert(2, (2, Cursor::Offset(2)));
         part.chunks.insert(3, (1, Cursor::Offset(3)));
         part.complete(3, 1).unwrap();
-        assert!(!part.advance());
+        assert_eq!(part.advance(), None);
         part.complete(2, 1).unwrap();
-        assert!(!part.advance());
+        assert_eq!(part.advance(), None);
         part.complete(2, 1).unwrap();
-        assert!(part.advance());
+        assert_eq!(part.advance(), Some(3));
         assert_eq!(part.mark, Some((3, Cursor::Offset(3))));
         assert!(part.chunks.is_empty());
     }
@@ -304,11 +299,11 @@ mod tests {
         for n in 2..10_000 {
             part.chunks.insert(n, (1, Cursor::Offset(n)));
             part.complete(n, 1).unwrap();
-            assert!(!part.advance());
+            assert_eq!(part.advance(), None);
             assert_eq!(part.chunks.len(), 2);
         }
         part.complete(1, 1).unwrap();
-        assert!(part.advance());
+        assert_eq!(part.advance(), Some(9999));
         assert_eq!(part.mark, Some((9999, Cursor::Offset(9999))));
     }
 

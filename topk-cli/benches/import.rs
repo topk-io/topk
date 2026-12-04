@@ -405,7 +405,7 @@ fn import(c: &mut Criterion) {
                             .await
                             .unwrap();
                             let outcome = run
-                                .execute_into(
+                                .execute(
                                     source,
                                     Discard,
                                     RetryConfig::default(),
@@ -420,7 +420,7 @@ fn import(c: &mut Criterion) {
                                 .drain()
                                 .await
                                 .unwrap();
-                            assert_eq!(outcome, Outcome::new().success(case.rows));
+                            assert_eq!(outcome, Outcome::default().success(case.rows));
                         },
                         BatchSize::PerIteration,
                     );

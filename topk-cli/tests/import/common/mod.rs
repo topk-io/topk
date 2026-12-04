@@ -12,6 +12,7 @@ use serde_json::Value;
 use tempfile::TempDir;
 use test_context::AsyncTestContext;
 use tokio::sync::OnceCell;
+use topk::client::ManagementClient;
 use topk::commands::import::ImportArgs;
 use topk::config::{Args as ConfigArgs, Config};
 use topk::import::source::{Cursor, PartId, Resume, Source, Uri};
@@ -104,7 +105,7 @@ pub fn args(line: &str) -> Result<ImportArgs, clap::Error> {
             .try_get_matches_from(shlex::split(line).expect("shell words"))?,
     )?;
     if args.resume.is_none() {
-        args.uri(None)
+        Uri::parse(args.source.as_ref().unwrap().as_ref(), args.format)
             .map_err(|error| clap::Error::raw(clap::error::ErrorKind::ValueValidation, error))?;
     }
     Ok(args)
@@ -199,9 +200,14 @@ impl Ctx {
     pub async fn connect(&self, src: Uri) -> Source {
         match &src {
             Uri::Topk { collection, .. } => {
-                let client = &self.remote().await.client;
-                let schema = client.collections().get(collection).await.unwrap().schema;
-                Source::topk(client.clone(), src, schema).unwrap()
+                let remote = self.remote().await;
+                let collection = remote
+                    .management
+                    .collections()
+                    .get(&remote.scope.project_id, collection)
+                    .await
+                    .unwrap();
+                Source::topk(remote.client.clone(), collection).unwrap()
             }
             _ => Source::connect(src).await.unwrap(),
         }
@@ -222,21 +228,33 @@ impl Ctx {
         spec: Spec,
         opts: (RunOptions, ExecuteOpts),
     ) -> Result<ImportStream, Error> {
-        let existing = self.dest().schema().await;
-        let plan = self.plan(&source, spec, existing.as_ref()).await?;
-        self.execute(plan, source, existing, opts).await
+        let sink = self.dest().sink().await?;
+        let plan = sink.plan(&source, &spec).await?;
+        let run = self.start(plan, opts.0).await?;
+        let retry = self.remote().await.client.config().retry_config().clone();
+        Ok(run.execute(source, sink, retry, opts.1))
     }
 
     pub async fn execute(
         &self,
         plan: Plan,
         source: Source,
-        existing: Option<Schema>,
         (options, execute): (RunOptions, ExecuteOpts),
     ) -> Result<ImportStream, Error> {
-        let remote = self.remote().await;
-        let run = Run::start(&self.path("state"), remote.scope.clone(), plan, options).await?;
-        Ok(run.execute(source, remote.client.clone(), existing, execute))
+        let sink = self.dest().sink().await?;
+        let run = self.start(plan, options).await?;
+        let retry = self.remote().await.client.config().retry_config().clone();
+        Ok(run.execute(source, sink, retry, execute))
+    }
+
+    pub async fn start(&self, plan: Plan, options: RunOptions) -> Result<Run, Error> {
+        Run::start(
+            &self.path("state"),
+            self.remote().await.scope.clone(),
+            plan,
+            options,
+        )
+        .await
     }
 
     /// The run this test left saved.
@@ -261,9 +279,9 @@ impl Ctx {
         let args = args(&format!("--resume {} {flags}", run.id)).map_err(anyhow::Error::from)?;
         let (options, execute) = args.opts(Some(run.options()))?;
         run.set_options(options);
-        let remote = self.remote().await;
-        let existing = self.dest().schema().await;
-        Ok(run.execute(source, remote.client.clone(), existing, execute))
+        let sink = self.dest().sink().await?;
+        let retry = self.remote().await.client.config().retry_config().clone();
+        Ok(run.execute(source, sink, retry, execute))
     }
 
     /// A completed checkpoint fixture. Its locator can require credentials without
@@ -271,6 +289,9 @@ impl Ctx {
     pub async fn finished_run(&self, locator: String, src: Uri) -> anyhow::Result<Run> {
         let source = self.connect(src).await;
         let mut plan = Plan::build(&source, "c", &spec(""), None).await?;
+        if plan.source != locator {
+            plan.format = None;
+        }
         plan.source = locator;
         let scope = Scope {
             project_id: "p1".parse()?,
@@ -432,6 +453,7 @@ impl Ctx {
                 .expect("config");
                 let region = std::env::var("TOPK_REGION").expect("TOPK_REGION");
                 Remote {
+                    management: ManagementClient::new(config.clone()).expect("management client"),
                     client: config
                         .data_client(project_id.clone(), &region)
                         .expect("data client"),
@@ -487,6 +509,7 @@ impl AsyncTestContext for Ctx {
 }
 
 struct Remote {
+    management: ManagementClient,
     _session: CliTestContext,
     client: Client,
     scope: Scope,

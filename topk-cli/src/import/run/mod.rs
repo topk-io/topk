@@ -19,13 +19,12 @@ use futures::{Stream, StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
 use serde_with::{serde_as, FromInto};
 use topk_rs::client::retry::RetryConfig;
-use topk_rs::Client;
 use tracing::{info, warn};
 
 use crate::import::error::Error;
-use crate::import::plan::{Plan, Schema};
-use crate::import::sink::{Sink, Topk};
-use crate::import::source::{Readers, Resume, Source, Uri};
+use crate::import::plan::Plan;
+use crate::import::sink::Sink;
+use crate::import::source::{Format, Readers, Resume, Source, Uri};
 use crate::storage;
 use crate::Scope;
 
@@ -33,7 +32,10 @@ use input::{Input, Item};
 use positions::Positions;
 pub use uuid::Uuid as RunId;
 pub use window::Aimd;
+use window::Window;
 use writes::Writes;
+
+const DEFAULT_CONCURRENCY: usize = 1024;
 
 pub struct Run {
     pub id: RunId,
@@ -130,27 +132,13 @@ impl Run {
         Ok(done)
     }
 
-    pub fn source(&self, supplied: Option<&Uri>) -> Result<Uri, Error> {
-        let uri = Uri::resume(&self.plan().source, self.plan().format, supplied)?;
+    pub fn source(&self, supplied: Option<&str>, format: Option<Format>) -> Result<Uri, Error> {
+        let uri = Uri::resume(&self.plan().source, self.plan().format, supplied, format)?;
         Ok(uri.with_project(&self.scope().project_id))
     }
 
-    /// Performs the import when polled. `existing` is the observed destination schema,
-    /// or `None` if the collection did not exist.
-    pub fn execute(
-        self,
-        source: Source,
-        client: Client,
-        existing: Option<Schema>,
-        options: ExecuteOpts,
-    ) -> ImportStream {
-        let retry = client.config().retry_config().clone();
-        let sink = Topk::new(client, &self.plan().collection, existing);
-        self.execute_into(source, sink, retry, options)
-    }
-
     /// Performs the import when polled. A successful sink write advances the checkpoint.
-    pub fn execute_into(
+    pub fn execute(
         mut self,
         source: Source,
         sink: impl Sink,
@@ -160,9 +148,20 @@ impl Run {
         ImportStream(Box::pin(async_stream::try_stream! {
             let consumed = self.resumed_after().unwrap_or(0);
             if self.remove_if_done()? {
-                yield Event::Completed { outcome: Outcome::new().resumed_after(consumed), elapsed: Duration::ZERO, bytes: 0, rejected_rows: 0 };
+                yield Event::Completed { outcome: Outcome::default().resumed_after(consumed), elapsed: Duration::ZERO, bytes: 0, rejected_rows: 0 };
                 return;
             }
+            let concurrency = {
+                let options = self.options();
+                if options.batch_bytes == 0 || options.concurrency == Some(0) {
+                    Err(Error::InvalidArgument("batch bytes and concurrency must be positive".into()))?;
+                }
+                if options.write_buffer < options.batch_bytes {
+                    Err(Error::InvalidArgument("write buffer must hold at least one batch".into()))?;
+                }
+                (options.write_buffer / options.batch_bytes)
+                    .min(options.concurrency.unwrap_or(DEFAULT_CONCURRENCY) as u64) as usize
+            };
             let plan = Arc::clone(&self.state.plan);
             sink.validate(&plan, self.scope(), consumed)?;
             let readers = options.readers;
@@ -189,15 +188,14 @@ impl Run {
             yield Event::Started { run: self.id, rejected_path: rejected.path.clone(), resumed_after };
             let started = Instant::now();
             let options = self.options();
-            let concurrency = aimd.max;
             let resumed = self.state.resumed();
             let consumed = resumed_after.unwrap_or(0);
             let mut positions = Positions::after(resumed);
             info!(run = %self.id, collection = %plan.collection, consumed, ?options, concurrency, mappers, "import started");
             sink.prepare(&plan).await?;
             let mut input = Input::new(reader.events, Arc::clone(&plan), options.batch_bytes, concurrency, mappers, options.continue_on_error);
-            let mut writes = Writes::new(sink, retry, aimd, options.continue_on_error);
-            let mut outcome = Outcome::new().resumed_after(consumed);
+            let mut writes = Writes::new(sink, retry, Window::new(aimd, concurrency), options.continue_on_error);
+            let mut outcome = Outcome::default().resumed_after(consumed);
             let mut bytes = 0;
 
             while !input.is_done() || !writes.is_empty() {
@@ -339,10 +337,6 @@ pub struct Outcome {
 }
 
 impl Outcome {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     pub fn success(self, rows: usize) -> Self {
         Self { rows, ..self }
     }
