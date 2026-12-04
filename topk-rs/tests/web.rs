@@ -18,40 +18,11 @@ use topk_rs::{Client, Error};
 mod common;
 use common::{client, owner, COLLECTION};
 
+mod utils;
+use utils::dataset::web_pages::{self, TEXTS};
+
 /// Results per query.
 const K: u32 = 3;
-const TEXTS: [&str; 6] = [
-    "tokio is an asynchronous runtime for the rust programming language",
-    "bake a moist chocolate cake with cocoa butter and sugar",
-    "ocean tides are caused by the gravitational pull of the moon",
-    "the sicilian defense is a popular chess opening for black",
-    "fix a flat bicycle tire with a patch kit and a pump",
-    "bebop jazz emerged in new york in the 1940s",
-];
-
-/// Variants of each of `TEXTS`, so each query has several close matches.
-const VARIANTS: usize = 5;
-
-/// Documents for `TEXTS`, tagged with `run` in `title` so queries can filter to them.
-fn docs(run: &str) -> Vec<Document> {
-    (0..TEXTS.len() * VARIANTS)
-        .map(|i| {
-            Document::from([
-                ("_id", Value::string(format!("{run}-{i}"))),
-                (
-                    "text",
-                    Value::string(format!("{} {}", TEXTS[i % TEXTS.len()], i / TEXTS.len())),
-                ),
-                ("title", Value::string(run)),
-                (
-                    "url",
-                    Value::string(format!("https://example.com/{run}/{i}")),
-                ),
-                ("date", Value::i64(20260101 + i as i64)),
-            ])
-        })
-        .collect()
-}
 
 /// Runs `query` on every partition of the web collection at default consistency.
 async fn in_partitions(owner: &Client, query: Query) -> Vec<Vec<Document>> {
@@ -86,7 +57,7 @@ async fn ingest_and_search(#[case] with_ranks: bool) {
     let owner = owner();
 
     let run = Uuid::new_v4().simple().to_string();
-    let mut docs = docs(&run);
+    let mut docs = web_pages::docs(&run);
     let bonuses: HashMap<_, _> = docs
         .iter_mut()
         .enumerate()
@@ -332,7 +303,7 @@ async fn customer_searches_but_cannot_ingest(#[case] collection: Option<&str>) {
     let run = Uuid::new_v4().simple().to_string();
     let err = customer
         .web(collection)
-        .ingest(docs(&run))
+        .ingest(web_pages::docs(&run))
         .await
         .unwrap_err();
     assert!(
