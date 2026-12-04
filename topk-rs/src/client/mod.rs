@@ -11,6 +11,9 @@ mod collection;
 pub use collection::CollectionClient;
 pub use collection::DocumentStream;
 
+mod web;
+pub use web::WebClient;
+
 mod config;
 pub use config::ClientConfig;
 
@@ -85,6 +88,11 @@ impl Client {
             .with_headers([("x-topk-collection", name)]);
 
         CollectionClient::new(config, self.channel.clone(), self.channel.clone())
+    }
+
+    /// The server's web collection.
+    pub fn web(&self) -> WebClient {
+        WebClient::new(self.config.clone(), self.channel.clone())
     }
 }
 
