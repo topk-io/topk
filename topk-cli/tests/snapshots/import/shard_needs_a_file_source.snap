@@ -1,0 +1,9 @@
+---
+source: tests/import/cli.rs
+expression: ctx.shown(& run)
+---
+code: 1
+stdout:
+
+stderr:
+error: --shard splits a glob's files; postgres://u:***@localhost:1/db#t is not a file source

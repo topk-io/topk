@@ -1,0 +1,11 @@
+---
+source: tests/import/cli.rs
+expression: ctx.shown(& run)
+---
+code: 2
+stdout:
+
+stderr:
+error: a value is required for '--region <REGION>' but none was supplied
+
+For more information, try '--help'.

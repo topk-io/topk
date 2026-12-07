@@ -6,9 +6,34 @@ pub mod rustfs;
 pub mod sql;
 pub mod sqlite;
 
+use topk::import::source::Uri;
 use topk_rs::proto::v1::data::Document;
 
-use super::Scratch;
+/// `doc` as a JSON object.
+pub fn json_object(doc: &Document) -> serde_json::Map<String, serde_json::Value> {
+    doc.fields
+        .iter()
+        .map(|(key, value)| {
+            (
+                key.clone(),
+                serde_json::Value::try_from(value.clone()).expect("json value"),
+            )
+        })
+        .collect()
+}
+
+/// The table, collection, index or path `uri` reads.
+pub fn object(uri: &Uri) -> &str {
+    match uri {
+        Uri::Postgres { object, .. }
+        | Uri::Mysql { object, .. }
+        | Uri::Sqlite { object, .. }
+        | Uri::Mongo { object, .. } => object,
+        Uri::Elasticsearch { index, .. } => index,
+        Uri::Files(file) => &file.path,
+        Uri::Topk { collection, .. } => collection,
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub enum Backend {
@@ -29,47 +54,5 @@ impl Backend {
             Backend::Elasticsearch => r#"{"range": {"published_year": {"gt": 1950}}}"#,
             _ => "published_year > 1950",
         }
-    }
-}
-
-pub struct Seeded {
-    pub from: String,
-    pub url: String,
-}
-
-impl Scratch {
-    pub async fn seed(&self, backend: Backend, name: &str, docs: Vec<Document>) -> Seeded {
-        let remote = self.name(name);
-        let (from, url) = match backend {
-            Backend::Sqlite => {
-                let url = format!("sqlite://{}", self.path(&format!("{name}.db")).display());
-                let from = sqlite::seed(&url, name, docs).await.unwrap();
-                (from, url)
-            }
-            Backend::Postgres => (
-                pg::Pg::seed(&remote, docs).await.unwrap(),
-                pg::Pg::URL.into(),
-            ),
-            Backend::Mysql => (mysql::seed(&remote, docs).await.unwrap(), mysql::URL.into()),
-            Backend::Mongo => (mongo::seed(&remote, docs).await.unwrap(), mongo::URL.into()),
-            Backend::Elasticsearch => (es::seed(&remote, docs).await.unwrap(), es::URL.into()),
-            Backend::Parquet => {
-                let path = self.seed_parquet(name, docs);
-                (path.clone(), path)
-            }
-            Backend::S3 => {
-                let input = self.jsonl(&format!("{name}.jsonl"), &docs);
-                let path = rustfs::seed(&remote, &input).unwrap();
-                (path.clone(), path)
-            }
-        };
-        let url = match backend {
-            Backend::Postgres | Backend::Mysql | Backend::Sqlite | Backend::Mongo => {
-                format!("{url}#{from}")
-            }
-            Backend::Elasticsearch => format!("{url}/{from}"),
-            _ => url,
-        };
-        Seeded { from, url }
     }
 }

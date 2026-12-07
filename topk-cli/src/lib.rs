@@ -57,3 +57,9 @@ impl fmt::Display for ProjectId {
         f.write_str(&self.0)
     }
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Scope {
+    pub project_id: ProjectId,
+    pub region: String,
+}

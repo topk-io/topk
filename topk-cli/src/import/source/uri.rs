@@ -1,6 +1,7 @@
 use std::fmt;
 use std::str::FromStr;
 
+use mongodb::options::ConnectionString;
 use percent_encoding::{
     percent_decode_str, utf8_percent_encode, AsciiSet, CONTROLS, NON_ALPHANUMERIC,
 };
@@ -11,14 +12,10 @@ const ESCAPE: &AsciiSet = &CONTROLS.add(b' ').add(b'%').add(b'#');
 use crate::import::error::Error;
 use crate::ProjectId;
 
-use super::duck::Duckdb;
-use super::es::Es;
-use super::mongo::Mongo;
-use super::{Backend, Source};
-use super::{File, Readers};
+use super::file::{File, Format};
 
 /// A source as named on the command line, parsed but not connected.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum Uri {
     Postgres {
         url: SourceUrl,
@@ -38,7 +35,8 @@ pub enum Uri {
         index: String,
     },
     Mongo {
-        url: SourceUrl,
+        connection: ConnectionString,
+        locator: String,
         object: String,
     },
     Topk {
@@ -48,48 +46,63 @@ pub enum Uri {
 }
 
 impl Uri {
-    pub async fn connect(&self) -> Result<Source, Error> {
-        let locator = self.to_string();
-        let backend = match self {
-            Uri::Postgres { url, object } => Backend::Duck(Duckdb::Postgres {
-                url: url.clone(),
-                object: object.clone(),
-            }),
-            Uri::Mysql { url, object } => Backend::Duck(Duckdb::Mysql {
-                url: url.clone(),
-                object: object.clone(),
-            }),
-            Uri::Sqlite { path, object } => Backend::Duck(Duckdb::Sqlite {
-                path: path.clone(),
-                object: object.clone(),
-            }),
-            Uri::Files(file) => Backend::Duck(Duckdb::Files(file.clone())),
-            Uri::Elasticsearch { url, index } => {
-                Backend::Es(Es::new(url.0.clone(), index.clone())?)
+    pub fn resume(
+        saved_source: &str,
+        format: Option<Format>,
+        supplied: Option<&str>,
+        requested_format: Option<Format>,
+    ) -> Result<Self, Error> {
+        let saved = Self::parse(saved_source, format)
+            .map_err(|error| invalid!("{error}; start a new import"))?;
+        if let Some(requested) = requested_format {
+            ensure!(
+                matches!(&saved, Self::Files(file) if file.format == requested),
+                "cannot change the saved input format; start a new import"
+            );
+        }
+        let supplied = supplied
+            .map(|source| Self::parse(source, format.or(requested_format)))
+            .transpose()?;
+        if let (Self::Files(saved), Some(Self::Files(supplied))) = (&saved, &supplied) {
+            ensure!(
+                saved.format == supplied.format,
+                "cannot change the saved input format; start a new import"
+            );
+        }
+        let uri = match supplied {
+            Some(uri) if uri.to_string() != saved_source => {
+                if !matches!((&saved, &uri), (Uri::Files(a), Uri::Files(b))
+                    if a == b || a.store.is_none() && b.store.is_none()
+                        && matches!((std::fs::canonicalize(&a.path), std::fs::canonicalize(&b.path)),
+                            (Ok(a), Ok(b)) if a == b))
+                {
+                    bail!("saved run reads {:?}, not {}", saved_source, uri);
+                }
+                saved
             }
-            Uri::Mongo { url, object } => {
-                Backend::Mongo(Mongo::connect(&url.0, object.clone()).await?)
-            }
-            Uri::Topk { .. } => {
-                return Err(Error::InvalidArgument(
-                    "TopK sources require a connected client; use Source::topk".into(),
-                ))
-            }
+            Some(uri) => uri,
+            None => saved,
         };
-        Ok(Source {
-            locator,
-            backend,
-            table: tokio::sync::OnceCell::new(),
-            readers: Readers::one(),
-        })
+        ensure!(
+            uri.password() != Some("***"),
+            "saved run needs source credentials again; its saved URL omits the password"
+        );
+        Ok(uri)
+    }
+
+    pub fn with_project(mut self, default: &ProjectId) -> Self {
+        if let Uri::Topk { project, .. } = &mut self {
+            project.get_or_insert_with(|| default.clone());
+        }
+        self
     }
 
     pub fn password(&self) -> Option<&str> {
         match self {
-            Uri::Postgres { url, .. }
-            | Uri::Mysql { url, .. }
-            | Uri::Elasticsearch { url, .. }
-            | Uri::Mongo { url, .. } => url.password(),
+            Uri::Postgres { url, .. } | Uri::Mysql { url, .. } | Uri::Elasticsearch { url, .. } => {
+                url.password()
+            }
+            Uri::Mongo { connection, .. } => connection.credential.as_ref()?.password.as_deref(),
             _ => None,
         }
     }
@@ -99,10 +112,18 @@ impl FromStr for Uri {
     type Err = Error;
 
     fn from_str(s: &str) -> Result<Uri, Error> {
+        Self::parse(s, None)
+    }
+}
+
+impl Uri {
+    pub fn parse(s: &str, format: Option<Format>) -> Result<Self, Error> {
         let s = s.trim();
-        if s.is_empty() {
-            return Err(Error::InvalidArgument("empty source uri".into()));
-        }
+        ensure!(!s.is_empty(), "empty source uri");
+        let non_file = |uri| match format {
+            None => Ok(uri),
+            Some(_) => Err(invalid!("--format is only supported for file sources")),
+        };
         let decode = |value: &str| -> Result<String, Error> {
             if value.as_bytes().iter().enumerate().any(|(i, b)| {
                 *b == b'%'
@@ -111,43 +132,44 @@ impl FromStr for Uri {
                         .get(i + 1..i + 3)
                         .is_some_and(|bytes| bytes.iter().all(u8::is_ascii_hexdigit))
             }) {
-                return Err(Error::InvalidArgument(
-                    "invalid percent encoding in source path or object".into(),
-                ));
+                bail!("invalid percent encoding in source path or object");
             }
             percent_decode_str(value)
                 .decode_utf8()
                 .map(|value| value.into_owned())
-                .map_err(|_| Error::InvalidArgument("source path or object is not UTF-8".into()))
+                .map_err(|_| invalid!("source path or object is not UTF-8"))
         };
+
         if let Some(rest) = s.strip_prefix("topk://") {
-            if rest.contains('@') {
-                return Err(Error::InvalidArgument(
-                    "topk:// does not take an API key; use --project-id".into(),
-                ));
-            }
+            ensure!(
+                !rest.contains('@'),
+                "topk:// does not take an API key; use --project-id"
+            );
             let (collection, project_id) = match rest.split_once('/') {
                 Some((project, collection)) => (
                     collection,
-                    Some(project.parse::<ProjectId>().map_err(|_| {
-                        Error::InvalidArgument(format!("invalid project ID: {project:?}"))
-                    })?),
+                    Some(
+                        project
+                            .parse::<ProjectId>()
+                            .map_err(|_| invalid!("invalid project ID: {project:?}"))?,
+                    ),
                 ),
                 None => (rest, None),
             };
-            if collection.contains('/') {
-                return Err(Error::InvalidArgument(
-                    "topk:// collection names cannot contain '/'".into(),
-                ));
-            }
-            if collection.is_empty() || collection.contains(['*', '?']) {
-                return Err(Error::InvalidArgument("topk:// needs an exact collection name, e.g. topk://books or topk://project/books".into()));
-            }
-            return Ok(Uri::Topk {
+            ensure!(
+                !collection.contains('/'),
+                "topk:// collection names cannot contain '/'"
+            );
+            ensure!(
+                !collection.is_empty() && !collection.contains(['*', '?']),
+                "topk:// needs an exact collection name, e.g. topk://books or topk://project/books"
+            );
+            return non_file(Uri::Topk {
                 collection: collection.to_string(),
                 project: project_id,
             });
         }
+
         let elastic = [
             ("elasticsearch://", "http"),
             ("elasticsearch+http://", "http"),
@@ -180,16 +202,15 @@ impl FromStr for Uri {
                 || index == "_all"
                 || url.fragment().is_some()
             {
-                return Err(Error::InvalidArgument(
-                    "elasticsearch source requires one index, e.g. es://host/orders".into(),
-                ));
+                bail!("elasticsearch source requires one index, e.g. es://host/orders");
             }
             url.set_path("/");
-            return Ok(Uri::Elasticsearch {
+            return non_file(Uri::Elasticsearch {
                 url: SourceUrl(url),
                 index,
             });
         }
+
         if let Some(path) = s
             .strip_prefix("sqlite://")
             .or_else(|| s.strip_prefix("sqlite:"))
@@ -198,26 +219,23 @@ impl FromStr for Uri {
                 .split_once('#')
                 .filter(|(_, object)| !object.is_empty())
                 .ok_or_else(|| {
-                    Error::InvalidArgument(format!(
-                        "sqlite source requires #<table>, e.g. sqlite:{path}#orders"
-                    ))
+                    invalid!("sqlite source requires #<table>, e.g. sqlite:{path}#orders")
                 })?;
-            return Ok(Uri::Sqlite {
+            return non_file(Uri::Sqlite {
                 path: std::path::absolute(&*shellexpand::tilde(&decode(path)?))?
                     .display()
                     .to_string(),
                 object: decode(object)?,
             });
         }
+
         if matches!(
             s.split_once("://").map(|(scheme, _)| scheme),
             Some("postgres" | "postgresql" | "mysql" | "mariadb" | "mongodb" | "mongodb+srv")
         ) {
             let input = if matches!(s.split('#').next(), Some("mongodb://" | "mongodb+srv://")) {
                 let connection = std::env::var("MONGODB_URI").map_err(|_| {
-                    Error::InvalidArgument(
-                        "bare mongodb:// needs MONGODB_URI set, or pass the full URL".into(),
-                    )
+                    invalid!("bare mongodb:// needs MONGODB_URI set, or pass the full URL")
                 })?;
                 match s.split_once('#') {
                     Some((_, object)) => format!(
@@ -229,46 +247,62 @@ impl FromStr for Uri {
             } else {
                 s.to_string()
             };
-            let mut url = url(&input)?;
-            if matches!(url.scheme(), "mongodb" | "mongodb+srv")
-                && url.path().trim_matches('/').is_empty()
-            {
-                return Err(Error::InvalidArgument(
+
+            if input.starts_with("mongodb://") || input.starts_with("mongodb+srv://") {
+                let (address, object) = input.split_once('#').unwrap_or((&input, ""));
+                let connection: ConnectionString = address.parse()?;
+                ensure!(
+                    connection.default_database.is_some(),
                     "mongodb url must include a database, e.g. mongodb://host/dbname#collection"
-                        .into(),
-                ));
+                );
+                ensure!(
+                    !object.is_empty(),
+                    "mongodb source requires #<collection>, e.g. mongodb://host/db#products"
+                );
+                let locator = match address.split_once('@') {
+                    Some((userinfo, rest))
+                        if connection
+                            .credential
+                            .as_ref()
+                            .is_some_and(|c| c.password.is_some()) =>
+                    {
+                        let username = userinfo.rsplit_once(':').map_or(userinfo, |(user, _)| user);
+                        format!("{username}:***@{rest}")
+                    }
+                    _ => address.to_string(),
+                };
+                return non_file(Uri::Mongo {
+                    connection,
+                    locator,
+                    object: decode(object)?,
+                });
             }
+
+            let mut url = url(&input)?;
             let object = decode(
                 url.fragment()
                     .filter(|object| !object.is_empty())
                     .ok_or_else(|| {
-                        let (object, sample) = match url.scheme() {
-                            "mongodb" | "mongodb+srv" => ("collection", "products"),
-                            _ => ("table", "orders"),
-                        };
-                        Error::InvalidArgument(format!(
-                            "{scheme} source requires #<{object}>, e.g. {scheme}://host/db#{sample}",
+                        invalid!(
+                            "{scheme} source requires #<table>, e.g. {scheme}://host/db#orders",
                             scheme = url.scheme()
-                        ))
+                        )
                     })?,
             )?;
             url.set_fragment(None);
-            return Ok(match url.scheme() {
+            return non_file(match url.scheme() {
                 "postgres" | "postgresql" => Uri::Postgres {
                     url: SourceUrl(url),
                     object,
                 },
-                "mysql" | "mariadb" => Uri::Mysql {
-                    url: SourceUrl(url),
-                    object,
-                },
-                _ => Uri::Mongo {
+                _ => Uri::Mysql {
                     url: SourceUrl(url),
                     object,
                 },
             });
         }
-        Ok(Uri::Files(s.parse()?))
+
+        Ok(Uri::Files(File::parse(s, format)?))
     }
 }
 
@@ -276,10 +310,13 @@ impl FromStr for Uri {
 impl fmt::Display for Uri {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Uri::Postgres { url, object }
-            | Uri::Mysql { url, object }
-            | Uri::Mongo { url, object } => {
+            Uri::Postgres { url, object } | Uri::Mysql { url, object } => {
                 write!(f, "{url}#{}", utf8_percent_encode(object, ESCAPE))
+            }
+            Uri::Mongo {
+                locator, object, ..
+            } => {
+                write!(f, "{locator}#{}", utf8_percent_encode(object, ESCAPE))
             }
             Uri::Sqlite { path, object } => write!(
                 f,
@@ -305,6 +342,12 @@ impl fmt::Display for Uri {
                 collection,
             } => write!(f, "topk://{collection}"),
         }
+    }
+}
+
+impl fmt::Debug for Uri {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self}")
     }
 }
 
@@ -356,18 +399,10 @@ impl fmt::Debug for SourceUrl {
 }
 
 fn url(s: &str) -> Result<Url, Error> {
-    Url::parse(s).map_err(|error| {
-        Error::Setup(anyhow::Error::new(error).context(format!(
-            "bad source uri {:?}",
-            if s.contains('@') || s.to_ascii_lowercase().contains("password=") {
-                "<redacted>"
-            } else {
-                s
-            }
-        )))
-    })
+    Url::parse(s).map_err(|error| Error::Setup(anyhow::Error::new(error).context("bad source uri")))
 }
 
 fn secret(key: &str) -> bool {
+    let key = percent_decode_str(key).decode_utf8_lossy();
     key.eq_ignore_ascii_case("password") || key.eq_ignore_ascii_case("sslpassword")
 }
