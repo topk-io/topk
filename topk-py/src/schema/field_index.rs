@@ -4,7 +4,7 @@ use crate::data::unknown::UNSUPPORTED;
 
 use topk_rs::proto::v1::control::MultiVectorQuantization as MultiVectorQuantizationPb;
 
-#[pyclass(eq)]
+#[pyclass(eq, from_py_object)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum FieldIndex {
     KeywordIndex {
@@ -24,7 +24,7 @@ pub enum FieldIndex {
     Unknown(),
 }
 
-#[pyclass(eq, eq_int)]
+#[pyclass(eq, eq_int, from_py_object)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum VectorDistanceMetric {
     Cosine,
@@ -52,7 +52,7 @@ impl From<VectorDistanceMetric> for topk_rs::proto::v1::control::VectorDistanceM
     }
 }
 
-#[pyclass(eq, eq_int)]
+#[pyclass(eq, eq_int, from_py_object)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum KeywordIndexType {
     Text,
@@ -68,7 +68,7 @@ impl From<KeywordIndexType> for topk_rs::proto::v1::control::KeywordIndexType {
     }
 }
 
-#[pyclass(eq, eq_int)]
+#[pyclass(eq, eq_int, from_py_object)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum MultiVectorDistanceMetric {
     Maxsim,
@@ -84,7 +84,7 @@ impl From<MultiVectorDistanceMetric> for topk_rs::proto::v1::control::MultiVecto
     }
 }
 
-#[pyclass(eq, eq_int)]
+#[pyclass(eq, eq_int, from_py_object)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum MultiVectorQuantization {
     Binary1bit,

@@ -67,7 +67,11 @@ pub struct AnnTerm {
 
 #[derive(Clone)]
 pub enum AnnQuery {
-    Semantic(String),
+    Semantic {
+        text: String,
+        // Embed `text` as a document (doc <-> doc similarity).
+        doc: bool,
+    },
 
     Vector {
         vector: QueryVector,
@@ -151,7 +155,7 @@ pub fn ann_score(
         })?;
 
         let (spec, scorer) = match &ann.query {
-            AnnQuery::Semantic(text) => {
+            AnnQuery::Semantic { text, doc } => {
                 let spec = match IndexKind::from(spec) {
                     IndexKind::Semantic => {
                         let embedding_field = format!("_embedding.{}", ann.field);
@@ -163,10 +167,11 @@ pub fn ann_score(
                     }
                     _ => spec,
                 };
-                (
-                    spec,
-                    LogicalExpr::function(fns::semantic_similarity(&ann.field, text)),
-                )
+                let scorer = match doc {
+                    true => fns::document_similarity(&ann.field, text.as_str()),
+                    false => fns::semantic_similarity(&ann.field, text.as_str()),
+                };
+                (spec, LogicalExpr::function(scorer))
             }
             AnnQuery::Vector {
                 vector,
@@ -184,7 +189,7 @@ pub fn ann_score(
         let fold = match &ann.query {
             AnnQuery::Sparse(_) => Fold::Passthrough,
             _ => Fold::of(IndexKind::from(spec)).ok_or_else(|| match &ann.query {
-                AnnQuery::Semantic(_) => Error::InvalidQuery(format!(
+                AnnQuery::Semantic { .. } => Error::InvalidQuery(format!(
                     "Field [{}] does not support semantic queries",
                     ann.field
                 )),

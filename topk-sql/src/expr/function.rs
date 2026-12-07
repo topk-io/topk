@@ -209,6 +209,14 @@ impl TryFrom<SqlFunction> for Expr {
                 })?;
                 Self::Function(FunctionExpr::semantic_similarity(field, query))
             }
+            "document_similarity" => {
+                let [field, doc]: [SqlExpr; 2] = exact(args, &name)?;
+                let doc = doc.string_literal(&format!("{name}: doc"))?;
+                let field = field.as_ident().ok_or_else(|| {
+                    Error::Invalid(format!("{name}: field must be an identifier"))
+                })?;
+                Self::Function(FunctionExpr::document_similarity(field, doc))
+            }
             _ => return Err(Error::UnknownFunction(name)),
         })
     }

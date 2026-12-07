@@ -5,6 +5,7 @@ module.exports.filter = query.filter;
 module.exports.fn = {
   bm25Score: query_fn.bm25Score,
   semanticSimilarity: query_fn.semanticSimilarity,
+  documentSimilarity: query_fn.documentSimilarity,
   multiVectorDistance: query_fn.multiVectorDistance,
   vectorDistance: query_fn.vectorDistance,
 };

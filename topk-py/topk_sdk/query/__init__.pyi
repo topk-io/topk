@@ -360,7 +360,7 @@ class FunctionExpr:
     *Internal*
 
     Instances of the `FunctionExpr` class are used to represent function expressions in TopK.
-    Usually created using function constructors such as [`fn.vector_distance()`](#vector-distance), [`fn.semantic_similarity()`](#semantic-similarity) or [`fn.bm25_score()`](#bm25-score).
+    Usually created using function constructors such as [`fn.vector_distance()`](#vector-distance), [`fn.semantic_similarity()`](#semantic-similarity), [`fn.document_similarity()`](#document-similarity) or [`fn.bm25_score()`](#bm25-score).
     Comparison and arithmetic operators lift into a [`LogicalExpr`](#logicalexpr), e.g. `fn.bm25_score() > 0.5`.
     """
 
@@ -754,7 +754,7 @@ def max(left: Ordered, right: Ordered) -> LogicalExpr:
 
 class fn:
     """
-    The `query.fn` submodule exposes functions for creating function expressions such as [`fn.vector_distance()`](#vector-distance), [`fn.semantic_similarity()`](#semantic-similarity) or [`fn.bm25_score()`](#bm25-score).
+    The `query.fn` submodule exposes functions for creating function expressions such as [`fn.vector_distance()`](#vector-distance), [`fn.semantic_similarity()`](#semantic-similarity), [`fn.document_similarity()`](#document-similarity) or [`fn.bm25_score()`](#bm25-score).
     """
 
     ...
@@ -813,6 +813,36 @@ class fn:
             title_similarity=fn.semantic_similarity("title", "animal")
           )
           .sort(field("title_similarity"), asc=False).limit(10)
+        )
+        ```
+        """
+        ...
+    @staticmethod
+    def document_similarity(
+        field: builtins.str,
+        doc: builtins.str,
+    ) -> FunctionExpr:
+        """
+        Calculate the semantic similarity between a field and a document.
+
+        Unlike [`fn.semantic_similarity()`](#semantic-similarity), which embeds its input as a search query,
+        `document_similarity()` embeds its input as a document. Use it to find documents similar to
+        a given piece of text, such as an existing article or passage.
+
+        ```python
+        # Example:
+
+        from topk_sdk.query import field, fn, select
+
+        client.collection("books").query(
+          select(
+            "title",
+            summary_similarity=fn.document_similarity(
+              "summary",
+              "A young man drifts through New York after being expelled from school."
+            )
+          )
+          .sort(field("summary_similarity"), asc=False).limit(10)
         )
         ```
         """

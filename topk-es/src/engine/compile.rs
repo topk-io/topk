@@ -469,7 +469,10 @@ fn compile_clause(schema: &Schema, query: Query) -> Result<CompiledQuery, Error>
                     field: s.field.as_str().to_string(),
                     weight: s.boost.unwrap_or(1.0),
                     cutoff: None,
-                    query: AnnQuery::Semantic(s.query),
+                    query: AnnQuery::Semantic {
+                        text: s.query,
+                        doc: s.doc,
+                    },
                 }],
                 ..Score::default()
             },

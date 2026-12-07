@@ -68,9 +68,18 @@ pub mod query {
 
         pub fn semantic_similarity(
             field: impl Into<String>,
-            query: impl Into<String>,
+            query: impl Into<Value>,
         ) -> FunctionExpr {
             FunctionExpr::semantic_similarity(field, query)
+        }
+
+        /// Semantic similarity between a field and a document: the input is
+        /// embedded as a document (not a query), giving doc <-> doc similarity.
+        pub fn document_similarity(
+            field: impl Into<String>,
+            doc: impl Into<Value>,
+        ) -> FunctionExpr {
+            FunctionExpr::document_similarity(field, doc)
         }
 
         pub fn bm25_score(b: Option<f32>, k1: Option<f32>) -> FunctionExpr {

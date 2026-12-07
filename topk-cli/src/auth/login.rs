@@ -23,7 +23,7 @@ impl<'a> CodeLogin<'a> {
             auth,
             authorization: auth
                 .client
-                .authorize(RedirectUrl::new(auth.config.api_url() + "/auth/code")?),
+                .authorize(RedirectUrl::new(auth.config.code_login_url())?),
         })
     }
 

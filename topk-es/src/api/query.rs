@@ -144,6 +144,11 @@ pub struct SemanticQuery {
     pub field: FieldName,
     pub query: String,
 
+    // TopK extension, not Elasticsearch: embeds `query` as a document rather
+    // than a search query, scoring doc <-> doc similarity.
+    #[serde(default)]
+    pub doc: bool,
+
     #[serde(default)]
     pub boost: Option<f32>,
 }

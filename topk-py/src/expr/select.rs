@@ -2,7 +2,7 @@ use super::function::FunctionExpr;
 use super::logical::LogicalExpr;
 use pyo3::prelude::*;
 
-#[pyclass]
+#[pyclass(from_py_object)]
 #[derive(Debug, Clone)]
 pub enum SelectExpr {
     Logical(LogicalExpr),

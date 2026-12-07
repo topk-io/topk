@@ -130,7 +130,7 @@ pub fn match_tokens(
                 field: field.clone(),
                 weight: 1.0,
             });
-        } else if let Ok(seq) = item.downcast::<pyo3::types::PySequence>() {
+        } else if let Ok(seq) = item.cast::<pyo3::types::PySequence>() {
             if seq.len()? == 2 {
                 let token: String = seq.get_item(0)?.extract()?;
                 let weight: f32 = seq.get_item(1)?.extract()?;
@@ -219,6 +219,7 @@ pub fn fn_pymodule(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_wrapped(wrap_pyfunction!(bm25_score))?;
     m.add_wrapped(wrap_pyfunction!(vector_distance))?;
     m.add_wrapped(wrap_pyfunction!(semantic_similarity))?;
+    m.add_wrapped(wrap_pyfunction!(document_similarity))?;
     m.add_wrapped(wrap_pyfunction!(multi_vector_distance))?;
 
     Ok(())
@@ -267,6 +268,11 @@ pub fn vector_distance(field: String, query: Value, skip_refine: bool) -> PyResu
 #[pyfunction]
 pub fn semantic_similarity(field: String, query: String) -> FunctionExpr {
     FunctionExpr::SemanticSimilarity { field, query }
+}
+
+#[pyfunction]
+pub fn document_similarity(field: String, doc: String) -> FunctionExpr {
+    FunctionExpr::DocumentSimilarity { field, doc }
 }
 
 #[pyfunction]

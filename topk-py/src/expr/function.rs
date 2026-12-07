@@ -1,7 +1,7 @@
 use crate::data::value::Value;
 use pyo3::prelude::*;
 
-#[pyclass]
+#[pyclass(from_py_object)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum FunctionExpr {
     KeywordScore {
@@ -16,6 +16,10 @@ pub enum FunctionExpr {
     SemanticSimilarity {
         field: String,
         query: String,
+    },
+    DocumentSimilarity {
+        field: String,
+        doc: String,
     },
     MultiVectorDistance {
         field: String,
@@ -37,6 +41,9 @@ impl From<FunctionExpr> for topk_rs::proto::v1::data::FunctionExpr {
             } => topk_rs::proto::v1::data::FunctionExpr::vector_distance(field, query, skip_refine),
             FunctionExpr::SemanticSimilarity { field, query } => {
                 topk_rs::proto::v1::data::FunctionExpr::semantic_similarity(field, query)
+            }
+            FunctionExpr::DocumentSimilarity { field, doc } => {
+                topk_rs::proto::v1::data::FunctionExpr::document_similarity(field, doc)
             }
             FunctionExpr::MultiVectorDistance {
                 field,

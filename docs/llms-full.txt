@@ -1381,11 +1381,12 @@ LIMIT 10;
 
 ##### Function expressions
 
-Function expressions are used to define computed fields that will be included in your query results. TopK currently supports four main function expressions:
+Function expressions are used to define computed fields that will be included in your query results. TopK currently supports the following function expressions:
 
 - `vector_distance(field, vector)`: Computes distance between vectors for vector search. This function is available for all dense and sparse vector types.
 - `bm25_score()`: Calculates relevance scores using the BM25 algorithm for keyword search
 - `semantic_similarity(field, query)`: Measures semantic similarity between the provided text query and the field's embedding
+- `document_similarity(field, doc)`: Measures semantic similarity between the provided document and the field's embedding
 - `multi_vector_distance(field, matrix)`: Computes MaxSim distance for multi-vector (matrix) fields. Requires a [`multi_vector_index()`](/sdk/topk-py/schema#multi_vector_index) on the field. See [multi-vector search](/guides/multi-vector-search).
 
 
@@ -1636,6 +1637,57 @@ SELECT
   semantic_similarity(title, 'animal') AS title_similarity
 FROM books
 ORDER BY title_similarity DESC
+LIMIT 10;
+```
+
+</CodeGroup>
+
+###### Document similarity
+
+The `document_similarity()` function computes the similarity between a **document** and a **text field** in a collection. Use it to find documents similar to a piece of text you already have, such as an article, a passage or the text of another document.
+
+[`semantic_similarity()`](#semantic-similarity) embeds its input as a short search query. `document_similarity()` embeds its input as a document, the same way TopK embeds the field's values, so it scores document-to-document similarity.
+
+Like `semantic_similarity()`, it requires a [**semantic index**](http://docs.topk.io/collections/create#semantic-index) on the field.
+
+<CodeGroup>
+
+```python Python
+from topk_sdk.query import select, field, fn
+
+docs = client.collection("books").query(
+    select(
+        "title",
+        summary_similarity=fn.document_similarity(
+            "summary",
+            "A young man drifts through New York after being expelled from school.",
+        ),
+    )
+    .sort(field("summary_similarity"), asc=False).limit(10)
+)
+```
+
+```js Javascript
+import { select, field, fn } from "topk-js/query";
+
+const docs = await client.collection("books").query(
+  select({
+    title: field("title"),
+    summary_similarity: fn.documentSimilarity(
+      "summary",
+      "A young man drifts through New York after being expelled from school."
+    ),
+  })
+    .sort(field("summary_similarity"), false).limit(10)
+);
+```
+
+```sql SQL
+SELECT
+  title,
+  document_similarity(summary, 'A young man drifts through New York after being expelled from school.') AS summary_similarity
+FROM books
+ORDER BY summary_similarity DESC
 LIMIT 10;
 ```
 
@@ -4169,6 +4221,57 @@ Let's break down the example above:
 
 This works **out of the box**—no embedding pipeline, no vector store, no reranking service to manage.
 
+##### Find similar documents
+
+To find documents similar to a piece of text you already have, such as an article, a passage or the text of another document, use [`fn.document_similarity()`](/sdk/topk-py/query#document_similarity). It embeds its input as a document instead of a search query, so it scores document-to-document similarity:
+
+<CodeGroup>
+
+```python Python
+from topk_sdk.query import select, field, fn
+
+docs = client.collection("books").query(
+    select(
+        "title",
+        summary_similarity=fn.document_similarity(
+            "summary",
+            "A young man drifts through New York after being expelled from school.",
+        ),
+    )
+    .sort(field("summary_similarity"), asc=False)
+    .limit(10)
+)
+```
+
+```typescript Javascript
+import { select, field, fn } from "topk-js/query";
+
+const docs = await client.collection("books").query(
+  select({
+    title: field("title"),
+    summary_similarity: fn.documentSimilarity(
+      "summary",
+      "A young man drifts through New York after being expelled from school."
+    ),
+  })
+    .sort(field("summary_similarity"), false)
+    .limit(10)
+);
+```
+
+```sql SQL
+SELECT
+  title,
+  document_similarity(summary, 'A young man drifts through New York after being expelled from school.') AS summary_similarity
+FROM books
+ORDER BY summary_similarity DESC
+LIMIT 10;
+```
+
+</CodeGroup>
+
+Use `semantic_similarity()` for questions and keyword-style queries, and `document_similarity()` when the input is itself a document.
+
 #### Searching images
 
 `semantic_index()` also works on [`image()`](/sdk/topk-py/schema#image) fields, so you can search images with a free-form text query. TopK embeds the images for you with the same model it uses for text: topk-embed-v1 is multimodal.
@@ -6079,6 +6182,69 @@ Show the currently selected region.
 topk region current
 ```
 
+##### profile
+
+Use profiles to switch between TopK accounts or organizations without logging out.
+
+A profile is a separate login with its own session and defaults.
+
+Create a profile by logging in to it:
+
+```bash
+topk login --profile <PROFILE>
+```
+
+Logging out of a profile removes it:
+
+```bash
+topk logout --profile <PROFILE>
+```
+
+<Note>
+
+Commands use the `default` profile unless another one is selected or given with `--profile`. Profile names use lowercase letters, digits, `-` and `_`.
+
+</Note>
+
+###### list
+
+List profiles.
+
+```bash
+topk profile list
+```
+
+<Note>
+
+`topk profile list` marks the profile in use with `*`.
+
+</Note>
+
+###### select
+
+Select the profile to use.
+
+```bash
+topk profile select  # interactive picker
+topk profile select <PROFILE>
+```
+
+###### clear
+
+Go back to the default profile:
+
+```bash
+topk profile clear
+```
+
+###### current
+
+Show the profile in use.
+
+```bash
+topk profile current
+```
+
 ##### sql
 
 Create and manage collections, read and write documents, and run keyword, vector, and semantic searches with [TopK SQL](https://docs.topk.io/sdk/topk-sql/overview).
@@ -6371,6 +6537,20 @@ Options:
 
 * `text` (default)
 * `json`
+
+##### `--profile`
+
+Use a [profile](#profile) for one command:
+
+```bash
+topk --profile <PROFILE> project list
+```
+
+<Info>
+
+`--profile` overrides `TOPK_PROFILE`, which overrides `topk profile select`.
+
+</Info>
 
 #### Updating the CLI
 
@@ -8555,7 +8735,7 @@ Check if the expression matches the provided regexp pattern.
 *Internal*
 
 Instances of the `FunctionExpr` class are used to represent function expressions in TopK.
-Usually created using function constructors such as [`fn.vector_distance()`](#vector-distance), [`fn.semantic_similarity()`](#semantic-similarity) or [`fn.bm25_score()`](#bm25-score).
+Usually created using function constructors such as [`fn.vector_distance()`](#vector-distance), [`fn.semantic_similarity()`](#semantic-similarity), [`fn.document_similarity()`](#document-similarity) or [`fn.bm25_score()`](#bm25-score).
 Comparison and arithmetic operators lift into a [`LogicalExpr`](#logicalexpr), e.g. `fn.bm25_score() > 0.5`.
 
 **Methods**
@@ -9092,7 +9272,7 @@ Adds a top-k stage to the query.
 
 ##### fn
 
-The `query.fn` submodule exposes functions for creating function expressions such as [`fn.vector_distance()`](#vector-distance), [`fn.semantic_similarity()`](#semantic-similarity) or [`fn.bm25_score()`](#bm25-score).
+The `query.fn` submodule exposes functions for creating function expressions such as [`fn.vector_distance()`](#vector-distance), [`fn.semantic_similarity()`](#semantic-similarity), [`fn.document_similarity()`](#document-similarity) or [`fn.bm25_score()`](#bm25-score).
 
 **Methods**
 
@@ -9167,6 +9347,48 @@ client.collection("books").query(
 | --------- | ---- |
 | `field` | str |
 | `query` | str |
+
+**Returns**
+
+[`FunctionExpr`](#functionexpr)
+
+***
+
+###### document\_similarity()
+
+```python
+document_similarity(field: str, doc: str) -> FunctionExpr
+```
+
+Calculate the semantic similarity between a field and a document.
+
+Unlike [`fn.semantic_similarity()`](#semantic-similarity), which embeds its input as a search query,
+`document_similarity()` embeds its input as a document. Use it to find documents similar to
+a given piece of text, such as an existing article or passage.
+
+```python
+### Example:
+
+from topk_sdk.query import field, fn, select
+
+client.collection("books").query(
+  select(
+    "title",
+    summary_similarity=fn.document_similarity(
+      "summary",
+      "A young man drifts through New York after being expelled from school."
+    )
+  )
+  .sort(field("summary_similarity"), asc=False).limit(10)
+)
+```
+
+**Parameters**
+
+| Parameter | Type |
+| --------- | ---- |
+| `field` | str |
+| `doc` | str |
 
 **Returns**
 
@@ -11974,6 +12196,46 @@ Computes the BM25 score for a keyword search.
 | Parameter | Type |
 | ------ | ------ |
 | `options?` | [`Bm25ScoreOptions`](/sdk/topk-js/Namespace.query_fn#bm25scoreoptions) |
+
+**Returns**
+
+[`FunctionExpression`](/sdk/topk-js/Namespace.query#functionexpression)
+
+***
+
+##### documentSimilarity()
+
+```ts
+function documentSimilarity(field: string, doc: string): FunctionExpression;
+```
+
+Computes the semantic similarity between a field and a document.
+
+Unlike [`semanticSimilarity()`](#semanticsimilarity), which embeds its input as a search query,
+`documentSimilarity()` embeds its input as a document. Use it to find documents similar to
+a given piece of text, such as an existing article or passage.
+
+```javascript
+import { field, fn, select } from "topk-js/query";
+
+client.collection("books").query(
+  select({
+    title: field("title"),
+    summary_similarity: fn.documentSimilarity(
+      "summary",
+      "A young man drifts through New York after being expelled from school."
+    )
+  })
+  .sort(field("summary_similarity"), false).limit(10)
+)
+```
+
+**Parameters**
+
+| Parameter | Type |
+| ------ | ------ |
+| `field` | `string` |
+| `doc` | `string` |
 
 **Returns**
 
@@ -15169,6 +15431,7 @@ LIMIT 10;
 | `vector_distance(field, query [, skip_refine])` | Dense or sparse ANN distance |
 | `multi_vector_distance(field, query [, candidates])` | Multi-vector MaxSim distance |
 | `semantic_similarity(field, query)` | Semantic embedding similarity |
+| `document_similarity(field, doc)` | Semantic similarity to a document; `doc` is embedded as a document, not a search query |
 | `bm25_score([b, k1])` | Keyword relevance score; requires `match(...)` or `match_tokens(...)` in `WHERE` |
 | `boost(score, condition, factor)` | Multiply score when condition is true |
 

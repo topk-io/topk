@@ -8,7 +8,7 @@ use topk_rs::proto::v1::control::field_type_matrix::MatrixValueType as MatrixVal
 use crate::data::unknown::UNSUPPORTED;
 use crate::schema::field_spec::FieldSpec;
 
-#[pyclass(eq)]
+#[pyclass(eq, from_py_object)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum DataType {
     Text(),
@@ -55,7 +55,7 @@ pub enum DataType {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-#[pyclass(eq, eq_int)]
+#[pyclass(eq, eq_int, from_py_object)]
 pub enum ListValueType {
     Text,
     Integer,
@@ -63,7 +63,7 @@ pub enum ListValueType {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-#[pyclass(eq, eq_int)]
+#[pyclass(eq, eq_int, from_py_object)]
 pub enum MatrixValueType {
     F32,
     F16,

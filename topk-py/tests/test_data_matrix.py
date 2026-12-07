@@ -154,7 +154,7 @@ def test_matrix_invalid_value_type():
 
 
 def test_matrix_invalid_input_type():
-    with pytest.raises(TypeError, match="'str' object cannot be cast as 'list'"):
+    with pytest.raises(TypeError, match="'str' object is not an instance of 'list'"):
         data.matrix("not a list or array")  # type: ignore
 
 
