@@ -18,7 +18,8 @@ use topk::commands::import::ImportArgs;
 use topk::config::{Args as ConfigArgs, Config};
 use topk::import::source::{Cursor, PartId, Resume, Source, Uri};
 use topk::import::{
-    Error, Event, ExecuteOpts, ImportStream, Plan, Run, RunId, RunOptions, Schema, Sink, Spec,
+    Destination, Error, Event, ExecuteOpts, ImportStream, Plan, Run, RunId, RunOptions, Schema,
+    Sink, Spec, To,
 };
 use topk::Scope;
 use topk_rs::client::retry::RetryConfig;
@@ -252,7 +253,13 @@ impl Ctx {
         spec: Spec,
         existing: Option<&Schema>,
     ) -> Result<Plan, Error> {
-        Plan::build(source, &self.collection, &spec, existing).await
+        Plan::build(
+            source,
+            To::Collection(self.collection.clone()),
+            &spec,
+            existing,
+        )
+        .await
     }
 
     pub async fn import(
@@ -261,7 +268,7 @@ impl Ctx {
         spec: Spec,
         opts: (RunOptions, ExecuteOpts),
     ) -> Result<ImportStream, Error> {
-        let sink = self.dest().sink(opts.0.destination).await?;
+        let sink = self.dest().sink().await?;
         let plan = sink.plan(&source, &spec).await?;
         let run = self.start(plan, opts.0).await?;
         let retry = self.remote().await.client.config().retry_config().clone();
@@ -274,7 +281,8 @@ impl Ctx {
         source: Source,
         (options, execute): (RunOptions, ExecuteOpts),
     ) -> Result<ImportStream, Error> {
-        let sink = self.dest().sink(options.destination).await?;
+        let client = self.remote().await.client.clone();
+        let sink = Destination::open(client, &plan.to).await?;
         let run = self.start(plan, options).await?;
         let retry = self.remote().await.client.config().retry_config().clone();
         Ok(run.execute(source, sink, retry, execute))
@@ -312,7 +320,8 @@ impl Ctx {
         let args = args(&format!("--resume {} {flags}", run.id)).map_err(anyhow::Error::from)?;
         let (options, execute) = args.opts(Some(run.options()))?;
         run.set_options(options);
-        let sink = self.dest().sink(options.destination).await?;
+        let client = self.remote().await.client.clone();
+        let sink = Destination::open(client, &run.plan().to).await?;
         let retry = self.remote().await.client.config().retry_config().clone();
         Ok(run.execute(source, sink, retry, execute))
     }
@@ -321,7 +330,7 @@ impl Ctx {
     /// connecting to that source to create the fixture.
     pub async fn finished_run(&self, locator: String, src: Uri) -> anyhow::Result<Run> {
         let source = self.connect(src).await;
-        let mut plan = Plan::build(&source, "c", &spec(""), None).await?;
+        let mut plan = Plan::build(&source, To::Collection("c".into()), &spec(""), None).await?;
         if plan.source != locator {
             plan.format = None;
         }
@@ -544,12 +553,8 @@ impl AsyncTestContext for Ctx {
 pub struct Refused;
 
 impl Sink for Refused {
-    async fn write(
-        &self,
-        _partition: Option<&str>,
-        _docs: Vec<Document>,
-    ) -> Result<(), topk_rs::Error> {
-        Err(topk_rs::Error::PermissionDenied)
+    async fn write(&self, _partition: Option<&str>, _docs: Vec<Document>) -> Result<(), Error> {
+        Err(topk_rs::Error::PermissionDenied.into())
     }
 }
 

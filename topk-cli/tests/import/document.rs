@@ -1,6 +1,6 @@
 use rstest::rstest;
 use topk::import::source::{Scan, SourceLocation};
-use topk::import::{Error, Field, Plan};
+use topk::import::{Error, Field, Plan, To};
 use topk_rs::proto::v1::control::field_type_list::ListValueType;
 use topk_rs::proto::v1::control::field_type_matrix::MatrixValueType;
 use topk_rs::proto::v1::control::{
@@ -15,7 +15,7 @@ fn document_plan<const N: usize>(fields: [(&str, Field); N]) -> Plan {
     Plan {
         source: "part.parquet".into(),
         format: None,
-        collection: "test".into(),
+        to: To::Collection("test".into()),
         scan: Scan {
             from: SourceLocation::Local("part.parquet".into()),
             filter: None,

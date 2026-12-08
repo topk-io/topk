@@ -3,6 +3,8 @@ mod field;
 mod spec;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
+use std::path::PathBuf;
 
 use futures::{Stream, TryStreamExt};
 use indexmap::IndexMap;
@@ -27,7 +29,7 @@ pub struct Plan {
     /// Source URI with credentials redacted.
     pub source: String,
     pub format: Option<Format>,
-    pub collection: String,
+    pub to: To,
     pub scan: Scan,
     pub id: String,
     pub partition: Option<String>,
@@ -40,11 +42,10 @@ impl Plan {
     /// Returns a plan validated against the source and optional destination schema.
     pub async fn build(
         source: &Source,
-        collection: &str,
+        to: To,
         options: &Spec,
         existing: Option<&Schema>,
     ) -> Result<Self, Error> {
-        let collection = collection.to_string();
         let table = source.discover(options.sample_files).await?;
         let id = options
             .id
@@ -100,7 +101,7 @@ impl Plan {
         let mut plan = Self {
             source: source.locator().to_string(),
             format: source.format(),
-            collection,
+            to,
             scan,
             id: id.to_string(),
             partition: options.partition.clone(),
@@ -108,7 +109,7 @@ impl Plan {
             exclude: Vec::new(),
         };
 
-        debug!(collection = %plan.collection, existing = existing.is_some(), "resolving collection fields");
+        debug!(to = %plan.to, existing = existing.is_some(), "resolving collection fields");
         let typed = table.complete;
         if typed {
             let columns: Vec<&str> = table
@@ -329,7 +330,6 @@ impl Plan {
     }
 
     pub fn validate(&self) -> Result<(), Error> {
-        collection_name(&self.collection)?;
         self.scan.validate()?;
         ensure!(!self.id.trim().is_empty(), "`id` cannot be empty");
         for (field_name, field) in &self.fields {
@@ -370,7 +370,7 @@ impl Plan {
     /// The collection's schema was chosen at create: declared fields must match it, undeclared
     /// fields are written without one, and a declared required field must come from the source.
     pub fn validate_schema(&self, got: &Schema) -> Result<(), Error> {
-        let name = &self.collection;
+        let name = &self.to;
         let mut drift = Vec::new();
         for (field, want) in &self.fields {
             match got.get(field) {
@@ -396,6 +396,27 @@ impl Plan {
             return Err(Error::SchemaMismatch(drift.join("\n  ")));
         }
         Ok(())
+    }
+}
+
+/// Where an import writes.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum To {
+    /// A collection, written by upsert.
+    Collection(String),
+    /// A web collection, written by web ingest.
+    Web(String),
+    /// A directory of parquet parts.
+    Parquet(PathBuf),
+}
+
+impl fmt::Display for To {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            To::Collection(name) | To::Web(name) => f.write_str(name),
+            To::Parquet(dir) => write!(f, "{}", dir.display()),
+        }
     }
 }
 

@@ -26,6 +26,6 @@ pub mod source;
 mod value;
 
 pub use error::Error;
-pub use plan::{collection_name, Field, Plan, Schema, Spec};
+pub use plan::{collection_name, Field, Plan, Schema, Spec, To};
 pub use run::{Aimd, Event, ExecuteOpts, ImportStream, Outcome, Run, RunId, RunOptions};
-pub use sink::{Destination, Sink, Topk};
+pub use sink::{Destination, Parquet, Sink};

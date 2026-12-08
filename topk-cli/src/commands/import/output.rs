@@ -48,7 +48,7 @@ impl ImportOutput {
             Self::write_plan(plan, scope, &mut out)?;
             writeln!(out)
         })?;
-        crate::prompt::Prompt::confirm(format!("Import into {}?", plan.collection), yes)
+        crate::prompt::Prompt::confirm(format!("Import into {}?", plan.to), yes)
             .context("pass --yes to import without confirmation")
     }
 
@@ -76,7 +76,7 @@ impl ImportOutput {
             out,
             "{} {}",
             style.clone().bold().apply_to("Import into"),
-            style.clone().cyan().bold().apply_to(&plan.collection)
+            style.clone().cyan().bold().apply_to(&plan.to)
         )?;
         writeln!(
             out,

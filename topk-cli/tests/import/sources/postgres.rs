@@ -2,7 +2,7 @@ use futures::TryStreamExt;
 use sqlx::{Executor, PgPool};
 use test_macros::rstest_ctx;
 use topk::import::source::{Cursor, PartId, Projection, ReadEvent, Readers, Scan, Source, Uri};
-use topk::import::{Error, Plan};
+use topk::import::{Error, Plan, To};
 use topk_rs::doc;
 use topk_rs::proto::v1::data::Value;
 
@@ -98,7 +98,13 @@ async fn catalog_refusals(
 async fn connect_errors_redact_the_password() -> Result<(), Error> {
     let src: Uri = "postgres://u:hunter2@127.0.0.1:1/db#orders".parse()?;
 
-    let plan = Plan::build(&Source::connect(src).await?, "c", &spec!(), None).await;
+    let plan = Plan::build(
+        &Source::connect(src).await?,
+        To::Collection("c".into()),
+        &spec!(),
+        None,
+    )
+    .await;
 
     let error = refused(plan);
     assert!(!error.contains("hunter2"), "{error}");

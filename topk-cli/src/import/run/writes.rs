@@ -24,7 +24,7 @@ pub struct Writes<S> {
     retry: RetryConfig,
     continue_on_error: bool,
     window: Window,
-    inflight: FuturesUnordered<BoxFuture<'static, (Write, Slot, Result<(), topk_rs::Error>)>>,
+    inflight: FuturesUnordered<BoxFuture<'static, (Write, Slot, Result<(), Error>)>>,
     waiting: VecDeque<Write>,
 }
 
@@ -99,7 +99,8 @@ impl<S: Sink> Writes<S> {
                             Err(write
                                 .last_error
                                 .take()
-                                .unwrap_or(topk_rs::Error::RetryTimeout))
+                                .unwrap_or(topk_rs::Error::RetryTimeout)
+                                .into())
                         });
                         (write, slot, result)
                     };
@@ -140,7 +141,7 @@ impl<S: Sink> Writes<S> {
                         self.window.success(slot, write.bytes, Instant::now());
                     }
                 }
-                Err(topk_rs::Error::DocumentValidationError(_))
+                Err(Error::Topk(topk_rs::Error::DocumentValidationError(_)))
                     if self.continue_on_error
                         && matches!(&write.docs, Documents::Batch(docs) if docs.len() > 1) =>
                 {
@@ -152,12 +153,12 @@ impl<S: Sink> Writes<S> {
                     self.waiting.push_back(write);
                     continue;
                 }
-                Err(error @ topk_rs::Error::DocumentValidationError(_))
+                Err(error @ Error::Topk(topk_rs::Error::DocumentValidationError(_)))
                     if self.continue_on_error =>
                 {
-                    write.outcome.skipped.push(error.into());
+                    write.outcome.skipped.push(error);
                 }
-                Err(error)
+                Err(Error::Topk(error))
                     if error.is_retryable()
                         && write
                             .deadline
@@ -170,13 +171,13 @@ impl<S: Sink> Writes<S> {
                     write.delay = rand::thread_rng()
                         .gen_range(base..=3 * write.delay.max(base))
                         .min(self.retry.backoff.max_backoff);
-                    debug!(%error, delay = ?write.delay, "retrying upsert");
+                    debug!(%error, delay = ?write.delay, "retrying write");
                     write.ready = Deadline::now() + write.delay;
                     write.last_error = Some(error);
                     self.waiting.push_back(write);
                     continue;
                 }
-                Err(error) => write.outcome.error = Some(error.into()),
+                Err(error) => write.outcome.error = Some(error),
             }
 
             if write.outcome.error.is_none() {

@@ -1,7 +1,7 @@
 use clap::{Args, Command};
 use rstest::rstest;
 use topk::commands::import::ImportArgs;
-use topk::import::{Destination, RunOptions};
+use topk::import::{RunOptions, To};
 
 use crate::import::common::refused;
 
@@ -42,7 +42,6 @@ use crate::import::common::refused;
 #[case::zero_batch_bytes("x.parquet --to c -b 0", "must be at least 1B")]
 #[case::preview_flag("x.parquet --preview", "unexpected argument '--preview'")]
 #[case::invalid_sink("x.parquet --to c --sink unknown", "invalid value 'unknown'")]
-#[case::old_web_flag("x.parquet --to c --web", "unexpected argument '--web'")]
 #[case::web_resume(
     "--resume 12345678-1234-4234-8234-123456789abc --sink web",
     "cannot be used with"
@@ -78,7 +77,6 @@ use crate::import::common::refused;
 #[case::stdin_source("- --to c --id id --dry-run", "import does not read stdin")]
 #[case::stdin_device("/dev/stdin --to c --dry-run", "import does not read stdin")]
 #[case::missing_destination("x.parquet --dry-run", "--to <COLLECTION>")]
-#[case::invalid_destination("x.parquet --to a/b", "collection names start with a letter or digit")]
 #[case::object_argument(
     "postgres://host/db#orders orders --to orders",
     "put the table, collection or index in its URI"
@@ -106,41 +104,32 @@ fn rejected_arguments(#[case] line: &str, #[case] fragment: &str) {
 }
 
 #[rstest]
-#[case::defaults("x.parquet --to c", None, (false, None, 8_388_608, Destination::Collection))]
-#[case::flags("x.parquet --to c -c 2 -b 32", None, (false, Some(2), 32, Destination::Collection))]
-#[case::resume_keeps_saved("--resume 12345678-1234-4234-8234-123456789abc", Some((true, Some(2), 32, Destination::Collection)), (true, Some(2), 32, Destination::Collection))]
-#[case::resume_flag_replaces("--resume 12345678-1234-4234-8234-123456789abc -c 4", Some((true, Some(2), 32, Destination::Collection)), (true, Some(4), 32, Destination::Collection))]
-#[case::resume_keeps_web("--resume 12345678-1234-4234-8234-123456789abc", Some((true, Some(2), 32, Destination::Web)), (true, Some(2), 32, Destination::Web))]
+#[case::defaults("x.parquet --to c", None, (false, None, 8_388_608))]
+#[case::flags("x.parquet --to c -c 2 -b 32", None, (false, Some(2), 32))]
+#[case::resume_keeps_saved("--resume 12345678-1234-4234-8234-123456789abc", Some((true, Some(2), 32)), (true, Some(2), 32))]
+#[case::resume_flag_replaces("--resume 12345678-1234-4234-8234-123456789abc -c 4", Some((true, Some(2), 32)), (true, Some(4), 32))]
 fn write_options(
     #[case] line: &str,
-    #[case] saved: Option<(bool, Option<usize>, u64, Destination)>,
-    #[case] expected: (bool, Option<usize>, u64, Destination),
+    #[case] saved: Option<(bool, Option<usize>, u64)>,
+    #[case] expected: (bool, Option<usize>, u64),
 ) -> anyhow::Result<()> {
-    let saved = saved.map(
-        |(continue_on_error, concurrency, batch_bytes, destination)| RunOptions {
-            destination,
-            write_buffer: args!("x.parquet --to c")
-                .unwrap()
-                .opts(None)
-                .unwrap()
-                .0
-                .write_buffer,
-            continue_on_error,
-            concurrency,
-            batch_bytes,
-        },
-    );
+    let saved = saved.map(|(continue_on_error, concurrency, batch_bytes)| RunOptions {
+        write_buffer: args!("x.parquet --to c")
+            .unwrap()
+            .opts(None)
+            .unwrap()
+            .0
+            .write_buffer,
+        continue_on_error,
+        concurrency,
+        batch_bytes,
+    });
     let args = args!("{line}")?;
 
     let (got, _) = args.opts(saved)?;
 
     assert_eq!(
-        (
-            got.continue_on_error,
-            got.concurrency,
-            got.batch_bytes,
-            got.destination
-        ),
+        (got.continue_on_error, got.concurrency, got.batch_bytes),
         expected
     );
     Ok(())
@@ -195,14 +184,26 @@ fn import_argument_schema() {
 }
 
 #[rstest]
-#[case::default_sink("", Destination::Collection)]
-#[case::ordinary_sink("--sink topk", Destination::Collection)]
-#[case::web_sink("--sink web", Destination::Web)]
-#[case::web_partition("--sink web --partition tenant", Destination::Web)]
-fn sink_selection(#[case] flags: &str, #[case] expected: Destination) -> anyhow::Result<()> {
+#[case::topk_sink("", true)]
+#[case::parquet_sink("--sink parquet", false)]
+fn path_destination(#[case] flags: &str, #[case] refused: bool) -> anyhow::Result<()> {
+    let result = args!("x.parquet --to out/a.parquet {flags}")?.destination();
+
     assert_eq!(
-        args!("x.parquet --to c {flags}")?.opts(None)?.0.destination,
-        expected
+        result.err().is_some_and(|error| error
+            .to_string()
+            .contains("collection names start with a letter or digit")),
+        refused
     );
+    Ok(())
+}
+
+#[rstest]
+#[case::default_sink("", To::Collection("c".into()))]
+#[case::ordinary_sink("--sink topk", To::Collection("c".into()))]
+#[case::web_sink("--sink web", To::Web("c".into()))]
+#[case::parquet_sink("--sink parquet", To::Parquet("c".into()))]
+fn sink_selection(#[case] flags: &str, #[case] expected: To) -> anyhow::Result<()> {
+    assert_eq!(args!("x.parquet --to c {flags}")?.destination()?, expected);
     Ok(())
 }

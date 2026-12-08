@@ -23,7 +23,7 @@ use tracing::{info, warn};
 
 use crate::import::error::Error;
 use crate::import::plan::Plan;
-use crate::import::sink::{Destination, Sink};
+use crate::import::sink::Sink;
 use crate::import::source::{Format, Readers, Resume, Source, Uri};
 use crate::storage;
 use crate::Scope;
@@ -181,7 +181,7 @@ impl Run {
             let options = self.options();
             let consumed = resumed_after.unwrap_or(0);
             let mut positions = Positions::after(self.state.resumed());
-            info!(run = %self.id, collection = %plan.collection, consumed, ?options, concurrency, mappers = opts.readers.count, "import started");
+            info!(run = %self.id, to = %plan.to, consumed, ?options, concurrency, mappers = opts.readers.count, "import started");
             sink.prepare(&plan).await?;
             let mut input = Input::new(reader.events, Arc::clone(&plan), options.batch_bytes, concurrency, opts.readers.count, options.continue_on_error);
             let mut writes = Writes::new(sink, retry, Window::new(opts.window, concurrency), options.continue_on_error);
@@ -276,7 +276,6 @@ impl Drop for Run {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunOptions {
-    pub destination: Destination,
     /// Nominal document bytes retained for queued and active writes.
     #[serde_as(deserialize_as = "FromInto<NonZeroU64>")]
     pub write_buffer: u64,

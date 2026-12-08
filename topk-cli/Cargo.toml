@@ -30,6 +30,7 @@ import = [
     "dep:float8",
     "dep:half",
     "dep:indexmap",
+    "dep:parquet",
     "dep:topk-es",
 ]
 
@@ -43,6 +44,7 @@ async-stream = { version = "0.3", optional = true }
 float8 = { version = "0.5", optional = true }
 half = { version = "2", optional = true }
 indexmap = { version = "2", features = ["serde"], optional = true }
+parquet = { version = "58", default-features = false, features = ["arrow", "zstd"], optional = true }
 prost = { version = "0.14" }
 rand = "0.8.5"
 uuid = { version = "1", features = ["v4"] }

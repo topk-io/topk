@@ -6,7 +6,7 @@ use futures::TryStreamExt;
 use test_macros::rstest_ctx;
 use tokio::sync::{mpsc, oneshot};
 use topk::import::source::{Cursor, PartId, Resume, Uri};
-use topk::import::{Destination, Error, Event, Outcome, Run, RunOptions, Sink};
+use topk::import::{Error, Event, Outcome, Run, Sink};
 use topk_rs::client::retry::{BackoffConfig, RetryConfig};
 use topk_rs::proto::v1::data::Document;
 
@@ -16,11 +16,7 @@ use crate::import::common::{books, refused, Ctx, Refused};
 struct Collected(Arc<Mutex<BTreeMap<String, (Option<String>, Document)>>>);
 
 impl Sink for Collected {
-    async fn write(
-        &self,
-        partition: Option<&str>,
-        docs: Vec<Document>,
-    ) -> Result<(), topk_rs::Error> {
+    async fn write(&self, partition: Option<&str>, docs: Vec<Document>) -> Result<(), Error> {
         tokio::task::yield_now().await;
         let mut collected = self.0.lock().unwrap();
         for doc in docs {
@@ -38,14 +34,10 @@ impl Sink for Collected {
 struct PendingWrites(mpsc::UnboundedSender<oneshot::Sender<Result<(), topk_rs::Error>>>);
 
 impl Sink for PendingWrites {
-    async fn write(
-        &self,
-        _partition: Option<&str>,
-        _docs: Vec<Document>,
-    ) -> Result<(), topk_rs::Error> {
+    async fn write(&self, _partition: Option<&str>, _docs: Vec<Document>) -> Result<(), Error> {
         let (ack, done) = oneshot::channel();
         self.0.send(ack).unwrap();
-        done.await.unwrap()
+        Ok(done.await.unwrap()?)
     }
 }
 
@@ -155,82 +147,14 @@ async fn write_deadline_keeps_checkpoint(ctx: &Ctx, #[case] retry: bool) -> anyh
 }
 
 #[rstest_ctx(Ctx)]
-#[case::web_ingest(Destination::Web, "--rename title=text -f text=semantic")]
-#[case::web_partition(
-    Destination::Web,
-    "--rename title=text -f text=semantic --partition author"
-)]
-async fn destination_starts_without_collection(
-    ctx: &Ctx,
-    #[case] destination: Destination,
-    #[case] flags: &str,
-) -> anyhow::Result<()> {
+async fn resume_does_not_recreate_destination(ctx: &Ctx) -> anyhow::Result<()> {
     let source = ctx.connect(ctx.src().docs(books())).await;
-    let sink = ctx.dest().sink(destination).await?;
-    let plan = sink.plan(&source, &spec!("{flags}")).await?;
-    let options = RunOptions {
-        destination,
-        ..opts!(ctx).0
-    };
-    let run = ctx.start(plan, options).await?;
-    let mut events = run.execute(source, sink, RetryConfig::default(), opts!(ctx).1);
-
-    assert!(matches!(
-        events.try_next().await?,
-        Some(Event::Started { .. })
-    ));
-    assert_eq!(ctx.dest().schema().await, None);
-    Ok(())
-}
-
-#[rstest_ctx(Ctx)]
-async fn destination_must_match_saved_collection(ctx: &Ctx) -> anyhow::Result<()> {
-    let source = ctx.connect(ctx.src().docs(books())).await;
-    let sink = ctx.dest().sink(Destination::Collection).await?;
-    let mut plan = sink.plan(&source, &spec!()).await?;
-    plan.collection.push_str("-other");
-    let run = ctx.start(plan, opts!(ctx).0).await?;
-    let id = run.id;
-
-    let error = refused(
-        run.execute(source, sink, RetryConfig::default(), opts!(ctx).1)
-            .drain()
-            .await,
-    );
-
-    assert!(
-        error.contains("destination collection does not match the saved run"),
-        "{error}"
-    );
-    assert!(!ctx.path(&format!("state/{id}.toml")).exists());
-    assert_eq!(ctx.dest().schema().await, None);
-    Ok(())
-}
-
-#[rstest_ctx(Ctx)]
-#[case::ordinary_write(Destination::Collection)]
-#[case::web_ingest(Destination::Web)]
-async fn resume_does_not_recreate_destination(
-    ctx: &Ctx,
-    #[case] destination: Destination,
-) -> anyhow::Result<()> {
-    let source = ctx.connect(ctx.src().docs(books())).await;
-    let plan = ctx
-        .plan(&source, spec!("--rename title=text -f text=semantic"), None)
-        .await?;
+    let plan = ctx.plan(&source, spec!(), None).await?;
     let options = opts!(
         ctx,
         "--batch-bytes 1B --chunk-bytes 1B --readers 1 --concurrency 1"
     );
-    let run = ctx
-        .start(
-            plan,
-            RunOptions {
-                destination,
-                ..options.0
-            },
-        )
-        .await?;
+    let run = ctx.start(plan, options.0).await?;
     let id = run.id;
     let mut events = run.execute(
         source,
@@ -248,13 +172,12 @@ async fn resume_does_not_recreate_destination(
     drop(events);
 
     let run = Run::load(&ctx.path("state"), id).await?;
-    assert_eq!(run.options().destination, destination);
     assert_eq!(run.resumed_after(), Some(1));
     let source = ctx.connect(run.source(None, None)?).await;
     let error = refused(
         run.execute(
             source,
-            ctx.dest().sink(destination).await?,
+            ctx.dest().sink().await?,
             RetryConfig::default(),
             opts!(ctx).1,
         )
@@ -270,39 +193,6 @@ async fn resume_does_not_recreate_destination(
         Run::load(&ctx.path("state"), id).await?.resumed_after(),
         Some(1)
     );
-    Ok(())
-}
-
-#[rstest_ctx(Ctx)]
-#[case::missing_text("", "text field with a semantic index")]
-#[case::unindexed_text("--rename title=text", "text field with a semantic index")]
-async fn web_destination_rejected_before_reading(
-    ctx: &Ctx,
-    #[case] flags: &str,
-    #[case] message: &str,
-) -> anyhow::Result<()> {
-    let source = ctx.connect(ctx.src().docs(books())).await;
-    let sink = ctx.dest().sink(Destination::Web).await?;
-    let plan = sink.plan(&source, &spec!("{flags}")).await?;
-    let run = ctx
-        .start(
-            plan,
-            RunOptions {
-                destination: Destination::Web,
-                ..opts!(ctx).0
-            },
-        )
-        .await?;
-    let id = run.id;
-
-    let error = refused(
-        run.execute(source, sink, RetryConfig::default(), opts!(ctx).1)
-            .drain()
-            .await,
-    );
-
-    assert!(error.contains(message), "{error}");
-    assert!(!ctx.path(&format!("state/{id}.toml")).exists());
     Ok(())
 }
 
@@ -355,7 +245,7 @@ async fn resume_rejects_state_without_project(ctx: &Ctx) -> anyhow::Result<()> {
 region = "dev"
 [plan]
 source = "a.parquet"
-collection = "c"
+to = { collection = "c" }
 id = "_id"
 exclude = []
 [plan.scan]

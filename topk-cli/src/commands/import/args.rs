@@ -1,11 +1,12 @@
 use std::fmt;
 
+use anyhow::Context;
 use clap::builder::{StringValueParser, Styles, TypedValueParser};
-use clap::Args;
+use clap::{Args, ValueEnum};
 
 use crate::import::source::{Format, Readers, Uri};
 
-use crate::import::{collection_name, Aimd, Destination, ExecuteOpts, RunId, RunOptions, Spec};
+use crate::import::{collection_name, Aimd, ExecuteOpts, RunId, RunOptions, Spec, To};
 use crate::scope::ScopeArgs;
 
 const DEFAULT_READERS: usize = 4;
@@ -61,7 +62,6 @@ pub struct ImportArgs {
         long,
         value_name = "COLLECTION",
         required_unless_present = "resume",
-        value_parser = collection_name,
         help = "Collection to import into; created when it does not exist"
     )]
     pub to: Option<String>,
@@ -84,8 +84,8 @@ pub struct ImportArgs {
         help = "Show the import plan and validate a sample without writing"
     )]
     pub dry_run: bool,
-    #[arg(long, hide = true, value_enum, conflicts_with = "resume")]
-    pub sink: Option<Destination>,
+    #[arg(long, hide = true, value_enum, default_value_t = Sink::Topk, conflicts_with = "resume")]
+    pub sink: Sink,
 
     #[command(flatten)]
     pub plan: Spec,
@@ -136,10 +136,6 @@ impl ImportArgs {
     /// The run's options from these flags; with `--resume`, `saved` gives every flag left out.
     pub fn opts(&self, saved: Option<RunOptions>) -> anyhow::Result<(RunOptions, ExecuteOpts)> {
         let options = RunOptions {
-            destination: saved
-                .map(|saved| saved.destination)
-                .or(self.sink)
-                .unwrap_or(Destination::Collection),
             write_buffer: self
                 .write_buffer
                 .map(|size| size.as_u64())
@@ -181,6 +177,30 @@ impl ImportArgs {
             },
         ))
     }
+
+    /// Where a new run writes: `--to` read as `--sink` names it.
+    pub fn destination(&self) -> anyhow::Result<To> {
+        let to = self
+            .to
+            .as_deref()
+            .context("--to <collection> is required")?;
+        Ok(match self.sink {
+            Sink::Topk => To::Collection(collection_name(to)?),
+            Sink::Web => To::Web(collection_name(to)?),
+            Sink::Parquet => To::Parquet(to.into()),
+        })
+    }
+}
+
+/// The kind of destination `--to` names.
+#[derive(Clone, Copy, Debug, PartialEq, ValueEnum)]
+pub enum Sink {
+    /// A collection, written by upsert.
+    Topk,
+    /// A web collection, written by web ingest.
+    Web,
+    /// A directory of parquet parts.
+    Parquet,
 }
 
 /// Unresolved command input, kept out of diagnostics until credentials can be redacted.

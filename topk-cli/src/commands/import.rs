@@ -13,7 +13,7 @@ use tracing::info;
 use crate::client::ManagementClient;
 use crate::config::Config;
 use crate::import::source::{Source, Uri};
-use crate::import::{Event, Run, RunId, Topk};
+use crate::import::{Destination, Event, Run, RunId, To};
 use crate::output::Output;
 use crate::util::Interrupted;
 
@@ -33,10 +33,7 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
         Some(id) => {
             let mut run = Run::load(&directory, id).await?;
             if run.remove_if_done()? {
-                ui.message(format_args!(
-                    "run {id}: {} already imported",
-                    run.plan().collection
-                ))?;
+                ui.message(format_args!("run {id}: {} already imported", run.plan().to))?;
                 return Ok(ExitCode::SUCCESS);
             }
 
@@ -51,8 +48,7 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
             }
             Either::Left(async move {
                 let retry = client.config().retry_config().clone();
-                let sink =
-                    Topk::open(client, &run.plan().collection, run.options().destination).await?;
+                let sink = Destination::open(client, &run.plan().to).await?;
                 Ok(run.execute(source, sink, retry, execute))
             })
         }
@@ -76,6 +72,7 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
             };
 
             let (options, execute) = args.opts(None)?;
+            let to = args.destination()?;
             let requested = uri.clone();
             needs_credentials = uri.password().is_some();
             let source = connect_source(&config, uri).await?;
@@ -90,19 +87,15 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
             } = &requested
             {
                 anyhow::ensure!(
-                    Some(collection) != args.to.as_ref()
+                    !matches!(&to, To::Collection(name) | To::Web(name) if name == collection)
                         || project.as_ref().is_some_and(|p| *p != scope.project_id),
                     "topk://{collection} is the destination; import into another collection"
                 );
             }
 
             let client = config.data_client(scope.project_id.clone(), &scope.region)?;
-            let collection = args
-                .to
-                .as_deref()
-                .context("--to <collection> is required")?;
             let retry = client.config().retry_config().clone();
-            let sink = Topk::open(client, collection, options.destination).await?;
+            let sink = Destination::open(client, &to).await?;
             let plan = sink.plan(&source, &args.plan).await?;
             if args.dry_run {
                 ui.plan(&plan, &scope)?;

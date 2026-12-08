@@ -17,6 +17,12 @@ pub enum Error {
     #[error("duckdb error: {0}")]
     Duck(#[from] duckdb::Error),
 
+    #[error("arrow error: {0}")]
+    Arrow(#[from] duckdb::arrow::error::ArrowError),
+
+    #[error("parquet error: {0}")]
+    Parquet(#[from] parquet::errors::ParquetError),
+
     #[error("elasticsearch error: {0}")]
     Es(#[from] elasticsearch::Error),
 
