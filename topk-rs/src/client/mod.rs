@@ -90,9 +90,14 @@ impl Client {
         CollectionClient::new(config, self.channel.clone(), self.channel.clone())
     }
 
-    /// The server's web collection.
-    pub fn web(&self) -> WebClient {
-        WebClient::new(self.config.clone(), self.channel.clone())
+    /// The caller's web collection `name`.
+    pub fn web(&self, name: impl Into<String>) -> WebClient {
+        let config = self
+            .config
+            .clone()
+            .with_headers([("x-topk-collection", name)]);
+
+        WebClient::new(config, self.channel.clone())
     }
 }
 

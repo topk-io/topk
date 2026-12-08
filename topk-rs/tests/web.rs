@@ -1,6 +1,3 @@
-//! Runs against the emulator seeded by `cargo run --release -p ddb-ctl -- cps dev seed-web`.
-//! `TOPK_WEB_OWNER_API_KEY` comes from `ddb-ctl cps auth create-api-key` for `[web.source]`.
-
 use futures::TryStreamExt;
 use test_context::AsyncTestContext;
 use test_macros::rstest_ctx;
@@ -16,7 +13,7 @@ use utils::dataset::web_pages::{self, TEXTS};
 /// Results per query.
 const K: u32 = 3;
 
-/// The default web collection.
+/// The seeded web collection.
 const COLLECTION: &str = "web";
 
 /// `owner` owns the web collection; `customer` is another project. Teardown deletes the
@@ -41,7 +38,11 @@ impl Ctx {
     /// Ingests `web_pages::docs(run)` and returns them.
     async fn ingest(&self) -> Vec<Document> {
         let docs = web_pages::docs(&self.run);
-        self.owner.web().ingest(docs.clone()).await.unwrap();
+        self.owner
+            .web(COLLECTION)
+            .ingest(docs.clone())
+            .await
+            .unwrap();
         docs
     }
 
@@ -148,7 +149,7 @@ async fn search(ctx: &Ctx, #[case] filters: &str, #[case] matches: fn(i64) -> bo
         .iter()
         .map(|text| format!("{text} title:{}{filters}", ctx.run))
         .collect();
-    let results = ctx.owner.web().search(queries, K).await.unwrap();
+    let results = ctx.owner.web(COLLECTION).search(queries, K).await.unwrap();
 
     // Each query returns K documents of this run that pass its filters.
     assert_eq!(results.len(), TEXTS.len());
@@ -171,7 +172,7 @@ async fn search_keeps_query_order(ctx: &Ctx) {
     let missing = format!("{} title:{}", TEXTS[1], Uuid::new_v4().simple());
     let results = ctx
         .owner
-        .web()
+        .web(COLLECTION)
         .search(vec![query.clone(), missing, query], K)
         .await
         .unwrap();
@@ -200,7 +201,7 @@ async fn search_validates(
     #[case] error: Option<&str>,
 ) {
     let n = queries.len();
-    match (ctx.owner.web().search(queries, k).await, error) {
+    match (ctx.owner.web(COLLECTION).search(queries, k).await, error) {
         (Ok(results), None) => assert_eq!(results.len(), n),
         (Err(Error::InvalidArgument(m)), Some(prefix)) => assert!(m.starts_with(prefix), "{m}"),
         (result, _) => panic!("expected {error:?}, got {result:?}"),
@@ -220,24 +221,11 @@ async fn ingest_rejects(
 ) {
     let err = ctx
         .owner_with(headers)
-        .web()
+        .web(COLLECTION)
         .ingest(docs)
         .await
         .unwrap_err();
     assert!(matches!(err, Error::InvalidArgument(_)), "{err:?}");
-}
-
-#[rstest_ctx(Ctx)]
-#[ignore = "needs the seeded web collection"]
-async fn customer_searches_but_cannot_ingest(ctx: &Ctx) {
-    let web = ctx.customer.web();
-    web.search(vec!["llm".into()], 1).await.unwrap();
-
-    let err = web.ingest(vec![]).await.unwrap_err();
-    assert!(
-        matches!(&err, Error::Unexpected(s) if s.code() == tonic::Code::Unimplemented),
-        "{err:?}"
-    );
 }
 
 #[rstest_ctx(Ctx)]
@@ -256,17 +244,20 @@ async fn forged_web_origin_is_rejected(ctx: &Ctx) {
         .upsert(vec![doc])
         .await
         .unwrap_err();
-    assert!(matches!(err, Error::DocumentValidationError(_)), "{err:?}");
+    assert!(matches!(err, Error::InvalidArgument(_)), "{err:?}");
 }
 
 #[rstest_ctx(Ctx)]
-#[case::ingest(false)]
-#[case::search(true)]
+#[case::missing_ingest(false, false)]
+#[case::missing_search(false, true)]
+#[case::other_project_ingest(true, false)]
+#[case::other_project_search(true, true)]
 #[ignore = "needs the seeded web collection"]
-async fn missing_web_collection_is_not_default(ctx: &Ctx, #[case] search: bool) {
-    let web = ctx
-        .owner_with(&[("x-topk-collection", &format!("missing-{}", ctx.run))])
-        .web();
+async fn unknown_collection_is_not_found(ctx: &Ctx, #[case] customer: bool, #[case] search: bool) {
+    let web = match customer {
+        true => ctx.customer.web(COLLECTION),
+        false => ctx.owner.web(format!("missing-{}", ctx.run)),
+    };
 
     let err = match search {
         true => web.search(vec!["llm".into()], 1).await.map(|_| ()),
