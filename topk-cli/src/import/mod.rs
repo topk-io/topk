@@ -1,15 +1,31 @@
-mod coerce;
-mod ddl;
-mod document;
+macro_rules! invalid {
+    ($($arg:tt)*) => {
+        $crate::import::Error::InvalidArgument(format!($($arg)*))
+    };
+}
+
+macro_rules! bail {
+    ($($arg:tt)*) => {
+        return Err(invalid!($($arg)*))
+    };
+}
+
+macro_rules! ensure {
+    ($cond:expr, $($arg:tt)*) => {
+        if !$cond {
+            bail!($($arg)*);
+        }
+    };
+}
+
 mod error;
-mod execution;
-pub mod plan;
+mod plan;
+mod run;
+mod sink;
 pub mod source;
-pub mod state;
+mod value;
 
-pub const ID: &str = "_id";
-pub const SEMANTIC_TEXT_LIMIT: usize = 32768;
-
-pub use coerce::floats;
 pub use error::Error;
-pub use execution::{Aimd, Event, Import, Outcome, ReadOptions, WriteOptions};
+pub use plan::{collection_name, Field, Plan, Schema, Spec};
+pub use run::{Aimd, Event, ExecuteOpts, ImportStream, Outcome, Run, RunId, RunOptions};
+pub use sink::{Sink, Topk};

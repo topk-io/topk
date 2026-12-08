@@ -1,0 +1,34 @@
+syntax = "proto3";
+package topk.web.v1;
+
+import "topk/data/v1/document.proto";
+import "topk/data/v1/query_service.proto";
+
+service WebWrite {
+  // Embed documents and upsert them into their partitions; on error some may be committed.
+  rpc Ingest(IngestRequest) returns (IngestResponse);
+}
+
+service WebSearch {
+  // Run each query against the web collection.
+  rpc Search(SearchRequest) returns (SearchResponse);
+}
+
+message IngestRequest {
+  // Documents to ingest.
+  repeated topk.data.v1.Document docs = 1;
+}
+
+message IngestResponse {}
+
+message SearchRequest {
+  // Query text with optional field filters, e.g. `llm date:2020..2023`.
+  repeated string queries = 1;
+  // Documents to return per query.
+  uint32 k = 2;
+}
+
+message SearchResponse {
+  // One result per query, in query order.
+  repeated topk.data.v1.QueryResponse results = 1;
+}

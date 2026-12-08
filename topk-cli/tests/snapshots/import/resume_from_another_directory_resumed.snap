@@ -1,0 +1,20 @@
+---
+source: tests/import/cli.rs
+expression: ctx.shown(& resumed)
+---
+code: 0
+stdout:
+
+stderr:
+Import into <collection>
+  Project    <project>
+  Region     <region>
+  Source     data/0.parquet
+  ID         id
+
+  Field  Type
+  n      int
+
+Skipped row 2: doc "2" field "n": cannot coerce "not-a-number" to int
+Imported 2 docs · 42 B · 1 skipped · <time>
+Skipped rows: <dir>/state/<run>.rejected.jsonl

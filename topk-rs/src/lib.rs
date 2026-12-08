@@ -11,6 +11,7 @@ pub use client::Client;
 pub use client::ClientConfig;
 pub use client::CollectionClient;
 pub use client::CollectionsClient;
+pub use client::WebClient;
 
 pub mod defaults {
     pub use crate::client::RETRY_BACKOFF_BASE;

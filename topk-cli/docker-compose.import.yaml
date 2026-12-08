@@ -65,7 +65,19 @@ services:
       RUSTFS_ACCESS_KEY: rustfsadmin
       RUSTFS_SECRET_KEY: rustfsadmin
     healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://localhost:9000/health || exit 1"]
+      # Healthy once the bucket the S3 tests write to exists and anyone can read it, which the
+      # anonymous http test needs. `up --wait` fails on a one-shot service, so the setup is here.
+      test:
+        - CMD-SHELL
+        - |
+          curl -sf http://localhost:9000/health || exit 1
+          test -f /tmp/bucket && exit 0
+          curl -sS -o /dev/null -X PUT http://localhost:9000/topk-it \
+            --aws-sigv4 aws:amz:us-east-1:s3 --user rustfsadmin:rustfsadmin
+          curl -sSf -X PUT 'http://localhost:9000/topk-it/?policy' \
+            --aws-sigv4 aws:amz:us-east-1:s3 --user rustfsadmin:rustfsadmin \
+            -d '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":["*"]},"Action":["s3:GetObject"],"Resource":["arn:aws:s3:::topk-it/*"]}]}' \
+            && touch /tmp/bucket
       interval: 5s
-      timeout: 2s
+      timeout: 5s
       retries: 30

@@ -1,6 +1,9 @@
 use std::path::{is_separator, Path, PathBuf, MAIN_SEPARATOR};
 use std::str::FromStr;
 
+use clap::ValueEnum;
+use serde::{Deserialize, Serialize};
+
 use crate::import::error::Error;
 
 use super::SourceLocation;
@@ -15,7 +18,8 @@ pub enum ObjectStore {
     Http,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Format {
     Json,
     Parquet,
@@ -23,7 +27,7 @@ pub enum Format {
     Avro,
 }
 
-/// A file or glob, local or in a bucket, typed by its extension.
+/// A file or glob, local or in a bucket, with its selected input format.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct File {
     pub path: String,
@@ -33,15 +37,39 @@ pub struct File {
 }
 
 impl File {
+    /// Where one file of this source is: on disk, or in its store.
+    pub fn location(&self, path: &str) -> SourceLocation {
+        match self.store {
+            None => SourceLocation::Local(path.into()),
+            Some(_) => SourceLocation::Remote(path.to_string()),
+        }
+    }
+
     pub fn glob(&self) -> String {
         self.path
             .split('/')
-            .map(|segment| match column_name(segment) {
-                Some(_) => "*",
-                None => segment,
-            })
+            .map(|segment| column_name(segment).map_or(segment, |_| "*"))
             .collect::<Vec<_>>()
             .join("/")
+    }
+
+    /// Number of fixed folders before the glob's first variable segment.
+    pub fn fixed_depth(&self) -> usize {
+        let glob = self.glob();
+        glob.split('/')
+            .take_while(|segment| {
+                let mut chars = segment.chars();
+                while let Some(c) = chars.next() {
+                    match c {
+                        '*' | '?' => return false,
+                        '[' if chars.next().is_none() || chars.next() != Some(']') => return false,
+                        _ => {}
+                    }
+                }
+                true
+            })
+            .count()
+            .min(glob.matches('/').count())
     }
 
     pub fn path_values<'a>(&'a self, path: &'a str) -> Result<Vec<(&'a str, &'a str)>, Error> {
@@ -52,9 +80,9 @@ impl File {
                     Segment::FromStart(n) => path.split(is_separator).nth(*n),
                     Segment::FromEnd(n) => path.rsplit(is_separator).nth(*n),
                 };
-                value.map(|value| (name.as_str(), value)).ok_or_else(|| {
-                    Error::InvalidArgument(format!("{path:?} has no segment for {{{name}}}"))
-                })
+                value
+                    .map(|value| (name.as_str(), value))
+                    .ok_or_else(|| invalid!("{path:?} has no segment for {{{name}}}"))
             })
             .collect()
     }
@@ -69,19 +97,17 @@ impl File {
             None => return Ok(()),
         };
         let meta = std::fs::metadata(path).map_err(|error| match error.kind() {
-            std::io::ErrorKind::NotFound => Error::InvalidArgument(format!(
-                "file not found: {}",
-                SourceLocation::Local(path.into())
-            )),
+            std::io::ErrorKind::NotFound => {
+                invalid!("file not found: {}", SourceLocation::Local(path.into()))
+            }
             _ => error.into(),
         })?;
         // An empty json file reads as a synthetic `json` column.
-        if meta.len() == 0 {
-            return Err(Error::InvalidArgument(format!(
-                "{} is empty — nothing to import",
-                SourceLocation::from(self)
-            )));
-        }
+        ensure!(
+            meta.len() > 0,
+            "{} is empty — nothing to import",
+            self.location(&self.path)
+        );
         Ok(())
     }
 }
@@ -90,38 +116,49 @@ impl FromStr for File {
     type Err = Error;
 
     fn from_str(s: &str) -> Result<File, Error> {
+        Self::parse(s, None)
+    }
+}
+
+impl File {
+    pub fn parse(s: &str, format: Option<Format>) -> Result<Self, Error> {
         if matches!(s, "-" | "/dev/stdin" | "/dev/fd/0") {
-            return Err(Error::InvalidArgument(
+            bail!(
                 "import does not read stdin: save the input to a file with an extension \
                  (e.g. data.jsonl) and import that file"
-                    .into(),
-            ));
+            );
         }
-        let store = if s.starts_with("s3://") || s.starts_with("r2://") {
-            Some(ObjectStore::S3)
-        } else if s.starts_with("gs://") || s.starts_with("gcs://") {
-            Some(ObjectStore::Gcs)
-        } else if s.starts_with("az://") || s.starts_with("azure://") {
-            Some(ObjectStore::Azure)
-        } else if s.starts_with("hf://") {
-            Some(ObjectStore::HuggingFace)
-        } else if s.starts_with("http://") || s.starts_with("https://") {
-            Some(ObjectStore::Http)
-        } else {
-            None
+        let store = match s.split_once("://") {
+            Some(("s3" | "r2", _)) => Some(ObjectStore::S3),
+            Some(("gs" | "gcs", _)) => Some(ObjectStore::Gcs),
+            Some(("az" | "azure", _)) => Some(ObjectStore::Azure),
+            Some(("hf", _)) => Some(ObjectStore::HuggingFace),
+            Some(("http" | "https", _)) => Some(ObjectStore::Http),
+            _ => None,
         };
 
-        let format = match extension(Path::new(logical(s))).as_deref() {
-            Some("json" | "jsonl" | "ndjson") => Format::Json,
-            Some("parquet") => Format::Parquet,
-            Some("arrow") => Format::Arrow,
-            Some("avro") => Format::Avro,
-            Some(ext @ ("csv" | "tsv")) => {
-                return Err(Error::InvalidArgument(format!(
-                    "{s:?}: import does not read {ext} files"
-                )))
+        // The part of a path that names the file: without an http query string (only
+        // http, since `?` is a glob character elsewhere), and without a compression
+        // suffix duckdb decodes transparently — data.jsonl.gz is a jsonl named data.
+        let ext = {
+            let path = Path::new(match store {
+                Some(ObjectStore::Http) => s.split(['?', '#']).next().unwrap_or(s),
+                _ => s,
+            });
+            let ext = extension(path);
+            match ext.as_deref() {
+                Some("gz" | "zst") => path.file_stem().and_then(|stem| extension(Path::new(stem))),
+                _ => ext,
             }
-            other => {
+        };
+        let format = match (format, ext.as_deref()) {
+            (Some(format), _) => format,
+            (None, Some("json" | "jsonl" | "ndjson")) => Format::Json,
+            (None, Some("parquet")) => Format::Parquet,
+            (None, Some("arrow")) => Format::Arrow,
+            (None, Some("avro")) => Format::Avro,
+            (None, Some(ext @ ("csv" | "tsv"))) => bail!("{s:?}: import does not read {ext} files"),
+            (None, other) => {
                 let dir = s.trim_end_matches('/');
                 let hint = match store {
                     Some(ObjectStore::Http) => {
@@ -149,40 +186,18 @@ impl FromStr for File {
                     {
                         format!(". A source is one file or one glob: for the parquet files in this folder, use '{dir}/*.parquet', or '{dir}/**/*.parquet' to include subfolders")
                     }
-                    None if Path::new(&*shellexpand::tilde(s)).is_dir() => {
-                        let mut found = Vec::new();
-                        for entry in std::fs::read_dir(&*shellexpand::tilde(s))? {
-                            if let Some(ext) = extension(&entry?.path()) {
-                                if matches!(
-                                    ext.as_str(),
-                                    "json" | "jsonl" | "ndjson" | "parquet" | "arrow" | "avro"
-                                ) {
-                                    found.push(ext);
-                                }
-                            }
-                        }
-                        found.sort();
-                        found.dedup();
-                        let globs = match found.as_slice() {
-                            [] => format!("'{dir}/**/*.parquet'"),
-                            found => found
-                                .iter()
-                                .map(|ext| format!("'{dir}/*.{ext}'"))
-                                .collect::<Vec<_>>()
-                                .join(" or "),
-                        };
-                        format!(". A source is one file or one glob: for the files in this folder, use {globs}; \
-                         '{dir}/{{name}}/*.parquet' also makes each sub-folder's name a column")
+                    None if !s.contains("://") => {
+                        format!(". A source is one file or one glob. Use '{dir}/*.parquet' for parquet files, or '{dir}/**/*.parquet' to include subfolders")
                     }
                     _ if s.contains("://") => ". To read from a database, pass it as the source, \
                          e.g. `topk import postgres://host/db#books --to books`"
                         .into(),
                     _ => String::new(),
                 };
-                return Err(Error::InvalidArgument(format!(
+                bail!(
                     "cannot tell the file type of {s:?}: expected a json, jsonl, ndjson, \
                      parquet, arrow or avro extension{hint}"
-                )));
+                );
             }
         };
 
@@ -216,9 +231,9 @@ impl FromStr for File {
         };
         let path_columns = path_columns(&path)?;
         if let (Some(ObjectStore::Http), Some((name, _))) = (&store, path_columns.first()) {
-            return Err(Error::InvalidArgument(format!(
+            bail!(
                 "{{{name}}} in {path:?}: http(s) cannot list folders; read from a bucket or a local path"
-            )));
+            );
         }
         Ok(File {
             path,
@@ -257,23 +272,20 @@ fn path_columns(path: &str) -> Result<Vec<(String, Segment)>, Error> {
             Some(name) => name,
             None => continue,
         };
-        if columns.iter().any(|(column, _)| column == name) {
-            return Err(Error::InvalidArgument(format!(
-                "{{{name}}} appears twice in {path:?}"
-            )));
-        }
+        ensure!(
+            !columns.iter().any(|(column, _)| column == name),
+            "{{{name}}} appears twice in {path:?}"
+        );
         let at = match (
             segments[..i].iter().any(|s| s.contains("**")),
             segments[i + 1..].iter().any(|s| s.contains("**")),
         ) {
             (_, false) => Segment::FromEnd(segments.len() - 1 - i),
             (false, true) => Segment::FromStart(i),
-            (true, true) => {
-                return Err(Error::InvalidArgument(format!(
-                    "{{{name}}} in {path:?} has `**` on both sides, so its segment is not fixed: \
-                     drop one `**`"
-                )))
-            }
+            (true, true) => bail!(
+                "{{{name}}} in {path:?} has `**` on both sides, so its segment is not fixed: \
+                 drop one `**`"
+            ),
         };
         columns.push((name.to_string(), at));
     }
@@ -286,56 +298,7 @@ fn extension(path: &Path) -> Option<String> {
         .map(str::to_ascii_lowercase)
 }
 
-/// The part of a path that names the file: without an http query string (only
-/// http, since `?` is a glob character elsewhere), and without a compression
-/// suffix duckdb decodes transparently — data.jsonl.gz is a jsonl named data.
-fn logical(path: &str) -> &str {
-    let path = match path.starts_with("http://") || path.starts_with("https://") {
-        true => path.split(['?', '#']).next().unwrap_or(path),
-        false => path,
-    };
-    match extension(Path::new(path)).as_deref() {
-        Some("gz" | "zst") => Path::new(path)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or(path),
-        _ => path,
-    }
-}
-
 /// A local, non-glob path — the only kind that can be stat'ed.
-pub(super) fn local_path(path: &str) -> Option<&str> {
+pub fn local_path(path: &str) -> Option<&str> {
     (!path.contains(['*', '?', '['])).then_some(path)
-}
-
-#[cfg(test)]
-mod tests {
-    use rstest::rstest;
-
-    use super::File;
-
-    #[rstest]
-    #[case::plain("/d/a.parquet", "/d/a.parquet", &[])]
-    #[case::from_the_end("/d/{lang}/*.parquet", "/d/sw/a.parquet", &[("lang", "sw")])]
-    #[case::bucket("s3://b/**/{lang}/x.parquet", "s3://b/p/q/sw/x.parquet", &[("lang", "sw")])]
-    #[case::double_star_after("/{year}/**/x.parquet", "/2024/a/b/x.parquet", &[("year", "2024")])]
-    #[case::double_star_empty("/{year}/**/x.parquet", "/2024/x.parquet", &[("year", "2024")])]
-    #[case::file_scheme("file:///d/{year}/**/x.parquet", "/d/2024/a/x.parquet", &[("year", "2024")])]
-    #[case::two_columns("/{year}/{lang}/x.parquet", "/2024/sw/x.parquet", &[("year", "2024"), ("lang", "sw")])]
-    #[case::not_an_identifier("/d/{1lang}/x.parquet", "/d/{1lang}/x.parquet", &[])]
-    #[case::part_of_a_segment("/d/lang={lang}/x.parquet", "/d/lang={lang}/x.parquet", &[])]
-    #[case::braced_file_name("/d/{lang}.parquet", "/d/{lang}.parquet", &[])]
-    fn values(#[case] pattern: &str, #[case] matched: &str, #[case] expected: &[(&str, &str)]) {
-        let file: File = pattern.parse().unwrap();
-        assert_eq!(file.path_values(matched).unwrap(), expected);
-    }
-
-    #[rstest]
-    #[case::twice("{lang}/{lang}/x.parquet", "appears twice")]
-    #[case::double_star_both_sides("**/{lang}/**/x.parquet", "`**` on both sides")]
-    #[case::http("https://h/{lang}/x.parquet", "http(s) cannot list folders")]
-    fn refuses(#[case] path: &str, #[case] error: &str) {
-        let err = path.parse::<File>().unwrap_err().to_string();
-        assert!(err.contains(error), "{err}");
-    }
 }

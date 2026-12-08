@@ -2,9 +2,12 @@ pub mod codec;
 mod control;
 mod data;
 mod macros;
+mod web;
+
 pub mod v1 {
     pub use super::control::v1 as control;
     pub use super::data::v1 as data;
+    pub use super::web::v1 as web;
 }
 
 #[cfg(test)]

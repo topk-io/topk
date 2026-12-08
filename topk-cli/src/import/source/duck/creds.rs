@@ -4,8 +4,9 @@ use duckdb::Connection;
 
 use crate::import::error::Error;
 
-use super::{extension_error, lit};
-use crate::import::source::ObjectStore;
+use super::conn::install;
+use super::sql::lit;
+use crate::import::source::file::ObjectStore;
 
 /// A synthetic AWS profile whose `credential_process` is `aws configure
 /// export-credentials`: the aws CLI resolves SSO → assume-role, which duckdb's
@@ -13,44 +14,42 @@ use crate::import::source::ObjectStore;
 /// keys are set, no `aws` is on PATH, or there is no profile. Sets
 /// `AWS_CONFIG_FILE`, so `main` runs it before the runtime spawns threads.
 pub fn aws_process_profile() -> Option<&'static str> {
-    static PROFILE: OnceLock<Option<String>> = OnceLock::new();
-    PROFILE
-        .get_or_init(|| {
-            if std::env::var("AWS_ACCESS_KEY_ID").is_ok() {
-                return None;
-            }
-            let aws = std::env::split_paths(&std::env::var_os("PATH")?)
-                .map(|dir| dir.join("aws"))
-                .find(|p| p.is_file())?;
-            let profile = std::env::var("AWS_PROFILE").unwrap_or_else(|_| "default".into());
-            // The inner command must read the real config, not the synthetic one.
-            let inner = match std::env::var("AWS_CONFIG_FILE") {
-                Ok(original) => format!("AWS_CONFIG_FILE='{original}'"),
-                Err(_) => {
-                    // No profile anywhere: leave the default chain alone.
-                    if !dirs::home_dir()?.join(".aws/config").is_file() {
-                        return None;
-                    }
-                    "-u AWS_CONFIG_FILE".to_string()
+    static PROFILE: OnceLock<Option<&'static str>> = OnceLock::new();
+    *PROFILE.get_or_init(|| {
+        if std::env::var("AWS_ACCESS_KEY_ID").is_ok() {
+            return None;
+        }
+        let aws = std::env::split_paths(&std::env::var_os("PATH")?)
+            .map(|dir| dir.join("aws"))
+            .find(|p| p.is_file())?;
+        let profile = std::env::var("AWS_PROFILE").unwrap_or_else(|_| "default".into());
+        // The inner command must read the real config, not the synthetic one.
+        let inner = match std::env::var("AWS_CONFIG_FILE") {
+            Ok(original) => format!("AWS_CONFIG_FILE='{original}'"),
+            Err(_) => {
+                // No profile anywhere: leave the default chain alone.
+                if !dirs::home_dir()?.join(".aws/config").is_file() {
+                    return None;
                 }
-            };
-            let path = std::env::temp_dir().join(format!("topk-aws-{}.ini", std::process::id()));
-            std::fs::write(
-                &path,
-                format!(
-                    "[profile topk-import]\ncredential_process = env {inner} '{}' \
+                "-u AWS_CONFIG_FILE".to_string()
+            }
+        };
+        let path = std::env::temp_dir().join(format!("topk-aws-{}.ini", std::process::id()));
+        std::fs::write(
+            &path,
+            format!(
+                "[profile topk-import]\ncredential_process = env {inner} '{}' \
                      configure export-credentials --profile '{profile}' --format process\n",
-                    aws.display()
-                ),
-            )
-            .ok()?;
-            std::env::set_var("AWS_CONFIG_FILE", &path);
-            Some("topk-import".to_string())
-        })
-        .as_deref()
+                aws.display()
+            ),
+        )
+        .ok()?;
+        std::env::set_var("AWS_CONFIG_FILE", &path);
+        Some("topk-import")
+    })
 }
 
-pub(super) fn secret(conn: &Connection, store: &ObjectStore) -> Result<(), Error> {
+pub fn secret(conn: &Connection, store: &ObjectStore) -> Result<(), Error> {
     // `REFRESH auto`: everything but a static key pair expires within the run.
     match store {
         ObjectStore::S3 => match std::env::var("AWS_ENDPOINT_URL") {
@@ -74,9 +73,7 @@ pub(super) fn secret(conn: &Connection, store: &ObjectStore) -> Result<(), Error
                          CHAIN 'process', PROFILE '{profile}', REFRESH auto);"
                     ))
                     .map_err(|e| {
-                        Error::InvalidArgument(format!(
-                            "{e} — if your AWS profile uses SSO, run `aws sso login`"
-                        ))
+                        invalid!("{e} — if your AWS profile uses SSO, run `aws sso login`")
                     })?,
                 None => conn.execute_batch(
                     "CREATE OR REPLACE SECRET s3 (TYPE s3, PROVIDER credential_chain, REFRESH auto);",
@@ -94,8 +91,7 @@ pub(super) fn secret(conn: &Connection, store: &ObjectStore) -> Result<(), Error
             )?;
         }
         ObjectStore::Azure => {
-            conn.execute_batch("INSTALL azure; LOAD azure;")
-                .map_err(|e| extension_error("azure", e))?;
+            install(conn, "azure")?;
             // The azure extension rejects REFRESH.
             conn.execute_batch(
                 "CREATE OR REPLACE SECRET az (TYPE azure, PROVIDER credential_chain);",
