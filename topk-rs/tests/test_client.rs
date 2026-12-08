@@ -30,6 +30,23 @@ async fn test_invalid_api_key() {
     assert!(matches!(response, Error::Unauthenticated(_)));
 }
 
+#[rstest]
+#[case::authority_end("127.0.0.1:18080/")]
+#[case::port("evil.example:443")]
+#[case::userinfo("user@evil.example")]
+#[case::dot("evil.example")]
+#[case::query("elastica?")]
+#[case::fragment("elastica#")]
+#[case::whitespace("elastica ")]
+#[case::empty("")]
+fn test_invalid_region_is_rejected(#[case] region: &str) {
+    let err = ClientConfig::new("api-key", region)
+        .endpoint()
+        .expect_err("region should be rejected");
+
+    assert!(matches!(err, Error::InvalidArgument(_)), "{err}");
+}
+
 #[test_context(ProjectTestContext)]
 #[tokio::test]
 async fn test_protobuf_recursion_limit_returns_invalid_argument(ctx: &mut ProjectTestContext) {

@@ -120,6 +120,14 @@ impl ClientConfig {
     pub fn endpoint(&self) -> Result<Endpoint, Error> {
         let protocol = if self.https() { "https" } else { "http" };
         let uri = match self.region() {
+            Some(region)
+                if region.is_empty()
+                    || !region
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-') =>
+            {
+                return Err(Error::InvalidArgument(format!("invalid region `{region}`")));
+            }
             Some(region) => format!("{}://{}.api.{}", protocol, region, self.host()),
             None => format!("{}://api.{}", protocol, self.host()),
         };
