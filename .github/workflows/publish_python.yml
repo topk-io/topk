@@ -144,10 +144,10 @@ jobs:
       fail-fast: false
       matrix:
         platform:
-          - runner: macos-14
+          - runner: macos-latest
             target: x86_64
             protoc_arch: osx-x86_64
-          - runner: macos-14
+          - runner: macos-latest
             target: aarch64
             protoc_arch: osx-aarch_64
     steps:
