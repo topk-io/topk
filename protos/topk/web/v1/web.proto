@@ -9,7 +9,7 @@ service WebWrite {
   rpc Ingest(IngestRequest) returns (IngestResponse);
 }
 
-service WebRead {
+service WebSearch {
   // Run each query against the web collection.
   rpc Search(SearchRequest) returns (SearchResponse);
 }

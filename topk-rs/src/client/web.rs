@@ -7,7 +7,8 @@ use super::config::ClientConfig;
 use super::retry::call_with_retry;
 use crate::proto::v1::data::Document;
 use crate::proto::v1::web::{
-    web_read_client::WebReadClient, web_write_client::WebWriteClient, IngestRequest, SearchRequest,
+    web_search_client::WebSearchClient, web_write_client::WebWriteClient, IngestRequest,
+    SearchRequest,
 };
 use crate::{create_client, Error};
 
@@ -39,7 +40,7 @@ impl WebClient {
 
     /// Returns one list of documents per query, in query order.
     pub async fn search(&self, queries: Vec<String>, k: u32) -> Result<Vec<Vec<Document>>, Error> {
-        let client = create_client!(WebReadClient, self.channel, self.config).await?;
+        let client = create_client!(WebSearchClient, self.channel, self.config).await?;
         let request = SearchRequest { queries, k };
 
         let response = call_with_retry(self.config.retry_config(), || {
