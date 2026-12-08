@@ -459,12 +459,15 @@ await client.collections().create("books", {
 ### semanticIndex()
 
 ```ts
-function semanticIndex(): FieldIndex;
+function semanticIndex(options?: SemanticIndexOptions): FieldIndex;
 ```
 
 Creates a [FieldIndex](https://docs.topk.io/sdk/topk-js/schema#FieldIndex) type for `semantic_index` values.
 
-`semanticIndex()` also supports BM25 keyword search.
+On text fields, `semanticIndex()` also builds an inverted index over the raw text:
+- `keyword` (default) - supports BM25 keyword search
+- `ngram` - accelerates `contains` and `regexp_match` filters
+- `none` - no inverted index
 
 Example:
 
@@ -472,9 +475,16 @@ Example:
 import { text, semanticIndex } from "topk-js/schema";
 
 await client.collections().create("books", {
-  title: text().index(semanticIndex())
+  title: text().index(semanticIndex()),
+  body: text().index(semanticIndex({ invertedIndex: "ngram" }))
 });
 ```
+
+**Parameters**
+
+| Parameter | Type |
+| ------ | ------ |
+| `options?` | [`SemanticIndexOptions`](/sdk/topk-js/Namespace.schema#semanticindexoptions) |
 
 **Returns**
 
@@ -773,6 +783,18 @@ including the distance metric to use.
 
 ***
 
+### SemanticIndexOptions
+
+Options for semantic index specifications.
+
+**Properties**
+
+| Property | Type | Description |
+| ------ | ------ | ------ |
+| <a id="property-invertedindex"></a> `invertedIndex?` | [`InvertedIndexType`](/sdk/topk-js/Namespace.schema#invertedindextype) | Inverted index built over the raw text: `keyword` (default), `ngram` or `none` |
+
+***
+
 ### VectorIndexOptions
 
 Options for vector index specifications.
@@ -802,6 +824,14 @@ including the required dimension parameter.
 | <a id="property-dimension-1"></a> `dimension` | `number` | The dimension of the vector |
 
 ## Type Aliases
+
+### InvertedIndexType
+
+```ts
+type InvertedIndexType = "keyword" | "ngram" | "none";
+```
+
+***
 
 ### KeywordIndexType
 

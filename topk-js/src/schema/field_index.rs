@@ -3,7 +3,7 @@ use napi_derive::napi;
 
 use crate::data::UNSUPPORTED;
 use topk_rs::proto::v1::control::{
-    KeywordIndexType as KeywordIndexTypePb,
+    InvertedIndexType as InvertedIndexTypePb, KeywordIndexType as KeywordIndexTypePb,
     MultiVectorDistanceMetric as MultiVectorDistanceMetricPb,
     MultiVectorQuantization as MultiVectorQuantizationPb,
     VectorDistanceMetric as VectorDistanceMetricPb,
@@ -25,7 +25,9 @@ pub enum FieldIndexUnion {
     VectorIndex {
         metric: VectorDistanceMetric,
     },
-    SemanticIndex {},
+    SemanticIndex {
+        inverted_index: Option<InvertedIndexType>,
+    },
     NGramIndex {},
     MultiVectorIndex {
         metric: MultiVectorDistanceMetric,
@@ -49,8 +51,8 @@ impl FieldIndex {
         Self(FieldIndexUnion::Unknown {})
     }
 
-    pub(crate) fn semantic_index() -> Self {
-        Self(FieldIndexUnion::SemanticIndex {})
+    pub(crate) fn semantic_index(inverted_index: Option<InvertedIndexType>) -> Self {
+        Self(FieldIndexUnion::SemanticIndex { inverted_index })
     }
 
     pub(crate) fn ngram_index() -> Self {
@@ -97,6 +99,24 @@ impl From<KeywordIndexType> for topk_rs::proto::v1::control::KeywordIndexType {
         match index_type {
             KeywordIndexType::Text => topk_rs::proto::v1::control::KeywordIndexType::Text,
             KeywordIndexType::Exact => topk_rs::proto::v1::control::KeywordIndexType::Exact,
+        }
+    }
+}
+
+#[napi(string_enum = "lowercase", namespace = "schema")]
+#[derive(Clone, Debug)]
+pub enum InvertedIndexType {
+    Keyword,
+    Ngram,
+    None,
+}
+
+impl From<InvertedIndexType> for InvertedIndexTypePb {
+    fn from(inverted_index: InvertedIndexType) -> Self {
+        match inverted_index {
+            InvertedIndexType::Keyword => InvertedIndexTypePb::Keyword,
+            InvertedIndexType::Ngram => InvertedIndexTypePb::Ngram,
+            InvertedIndexType::None => InvertedIndexTypePb::None,
         }
     }
 }
@@ -210,8 +230,13 @@ impl From<topk_rs::proto::v1::control::FieldIndex> for FieldIndex {
                         VectorDistanceMetricPb::Unspecified => return FieldIndex::unknown(),
                     }
                 }
-                topk_rs::proto::v1::control::field_index::Index::SemanticIndex(_) => {
-                    FieldIndex::semantic_index()
+                topk_rs::proto::v1::control::field_index::Index::SemanticIndex(s) => {
+                    FieldIndex::semantic_index(match s.inverted_index() {
+                        InvertedIndexTypePb::Unspecified => None,
+                        InvertedIndexTypePb::Keyword => Some(InvertedIndexType::Keyword),
+                        InvertedIndexTypePb::Ngram => Some(InvertedIndexType::Ngram),
+                        InvertedIndexTypePb::None => Some(InvertedIndexType::None),
+                    })
                 }
                 topk_rs::proto::v1::control::field_index::Index::NgramIndex(_) => {
                     FieldIndex::ngram_index()
@@ -253,8 +278,9 @@ impl From<FieldIndex> for topk_rs::proto::v1::control::FieldIndex {
             FieldIndexUnion::VectorIndex { metric } => {
                 topk_rs::proto::v1::control::FieldIndex::vector(metric.into())
             }
-            FieldIndexUnion::SemanticIndex {} => {
+            FieldIndexUnion::SemanticIndex { inverted_index } => {
                 topk_rs::proto::v1::control::FieldIndex::semantic()
+                    .inverted_index(inverted_index.map(Into::into).unwrap_or_default())
             }
             FieldIndexUnion::NGramIndex {} => topk_rs::proto::v1::control::FieldIndex::ngram(),
             FieldIndexUnion::MultiVectorIndex {

@@ -208,4 +208,17 @@ message SemanticIndex {
   optional string model = 1 [deprecated = true];
   // Data type of the embedding vectors.
   optional EmbeddingDataType embedding_type = 2 [deprecated = true];
+  // Inverted index built over the raw text. Unspecified means keyword.
+  InvertedIndexType inverted_index = 3;
+}
+
+enum InvertedIndexType {
+  // Unspecified (keyword)
+  INVERTED_INDEX_TYPE_UNSPECIFIED = 0;
+  // Keyword index (BM25)
+  INVERTED_INDEX_TYPE_KEYWORD = 1;
+  // N-gram index
+  INVERTED_INDEX_TYPE_NGRAM = 2;
+  // No inverted index
+  INVERTED_INDEX_TYPE_NONE = 3;
 }

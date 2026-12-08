@@ -5,8 +5,8 @@ use topk_rs::proto::v1::control::field_index::Index;
 use topk_rs::proto::v1::control::field_type_list::ListValueType;
 use topk_rs::proto::v1::control::field_type_matrix::MatrixValueType;
 use topk_rs::proto::v1::control::{
-    FieldIndex, FieldSpec, KeywordIndexType, MultiVectorDistanceMetric, MultiVectorIndex,
-    MultiVectorQuantization, SemanticIndex, VectorDistanceMetric, VectorIndex,
+    FieldIndex, FieldSpec, InvertedIndexType, KeywordIndexType, MultiVectorDistanceMetric,
+    MultiVectorIndex, MultiVectorQuantization, SemanticIndex, VectorDistanceMetric, VectorIndex,
 };
 use topk_rs::proto::v1::data::{Document, Value};
 use topk_rs::{doc, schema};
@@ -145,7 +145,8 @@ async fn refused_sources(ctx: &Ctx, #[case] sql: &str, #[case] spec: Spec, #[cas
 
 #[rstest_ctx(Ctx)]
 #[allow(deprecated)]
-#[case::semantic_model_filled("'dune'", spec!("-f v=semantic"), FieldSpec::text(false).with_index(FieldIndex { index: Some(Index::SemanticIndex(SemanticIndex { model: Some("model-a".into()), embedding_type: Some(1) })) }), FieldSpec::text(false).with_index(FieldIndex::semantic()))]
+#[case::semantic_model_filled("'dune'", spec!("-f v=semantic"), FieldSpec::text(false).with_index(FieldIndex { index: Some(Index::SemanticIndex(SemanticIndex { model: Some("model-a".into()), embedding_type: Some(1), ..Default::default() })) }), FieldSpec::text(false).with_index(FieldIndex::semantic()))]
+#[case::semantic_inverted_filled("'dune'", spec!("-f v=semantic"), FieldSpec::text(false).with_index(FieldIndex::semantic().inverted_index(InvertedIndexType::Ngram)), FieldSpec::text(false).with_index(FieldIndex::semantic()))]
 #[case::vector_exact_filled("[1.0, 0.0, 0.0]::FLOAT[]", spec!("-f v=vector:3:cosine"), FieldSpec::f32_vector(3, false).with_index(FieldIndex { index: Some(Index::VectorIndex(VectorIndex { metric: VectorDistanceMetric::Cosine.into(), exact: Some(true) })) }), FieldSpec::f32_vector(3, false).with_index(FieldIndex::vector(VectorDistanceMetric::Cosine)))]
 #[case::maxsim_defaults_filled("[[1.0, 2.0]]", spec!("-f v=matrix:2:maxsim"), FieldSpec::matrix(false, 2, MatrixValueType::F32).with_index(FieldIndex { index: Some(Index::MultiVectorIndex(MultiVectorIndex { metric: MultiVectorDistanceMetric::Maxsim.into(), quantization: Some(MultiVectorQuantization::Scalar.into()), width: Some(32768), top_k: Some(32), encoding_version: 2, ..Default::default() })) }), FieldSpec::matrix(false, 2, MatrixValueType::F32).with_index(FieldIndex::multi_vector(MultiVectorDistanceMetric::Maxsim, None, None, None)))]
 #[case::declared_vector_bare("[1.0, 0.0, 0.0]::FLOAT[]", spec!(), FieldSpec::f32_vector(3, true).with_index(FieldIndex::vector(VectorDistanceMetric::Cosine)), FieldSpec::f32_vector(3, true).with_index(FieldIndex::vector(VectorDistanceMetric::Cosine)))]
@@ -173,6 +174,7 @@ async fn declared_schema_binds(
 #[case::vector_metric_differs("[1.0, 0.0, 0.0]::FLOAT[]", spec!("-f v=vector:3:cosine"), FieldSpec::f32_vector(3, false).with_index(FieldIndex::vector(VectorDistanceMetric::Euclidean)))]
 #[case::chosen_metric_differs("[1.0, 2.0]::FLOAT[]", spec!("-f v=vector:2:euclidean"), FieldSpec::f32_vector(2, false).with_index(FieldIndex::vector(VectorDistanceMetric::Cosine)))]
 #[case::maxsim_width_differs("[[1.0, 2.0]]", spec!("-f v=matrix:2:maxsim"), FieldSpec::matrix(false, 2, MatrixValueType::F32).with_index(FieldIndex { index: Some(Index::MultiVectorIndex(MultiVectorIndex { metric: MultiVectorDistanceMetric::Maxsim.into(), quantization: Some(MultiVectorQuantization::Scalar.into()), width: Some(4096), top_k: Some(32), encoding_version: 2, ..Default::default() })) }))]
+#[case::semantic_inverted_differs("'dune'", spec!("-f v=semantic:none"), FieldSpec::text(false).with_index(FieldIndex::semantic().inverted_index(InvertedIndexType::Ngram)))]
 async fn declared_schema_refused(
     ctx: &Ctx,
     #[case] value: &str,
@@ -243,6 +245,9 @@ async fn renamed_fields_and_inferred_vector(ctx: &Ctx, #[case] ty: &str) -> Resu
 #[case::text_list_keyword("['a','b']", "value=text_list:keyword", FieldSpec::list(false, ListValueType::String).with_index(FieldIndex::keyword(KeywordIndexType::Text)), Value::list(vec!["a", "b"]))]
 #[case::typed_semantic("'hello'", "value=text:semantic", FieldSpec::text(false).with_index(FieldIndex::semantic()), Value::string("hello"))]
 #[case::semantic("'hello'", "value=semantic", FieldSpec::text(false).with_index(FieldIndex::semantic()), Value::string("hello"))]
+#[case::semantic_keyword("'hello'", "value=semantic:keyword", FieldSpec::text(false).with_index(FieldIndex::semantic()), Value::string("hello"))]
+#[case::semantic_ngram("'hello'", "value=semantic:ngram", FieldSpec::text(false).with_index(FieldIndex::semantic().inverted_index(InvertedIndexType::Ngram)), Value::string("hello"))]
+#[case::typed_semantic_none("'hello'", "value=text:semantic:none", FieldSpec::text(false).with_index(FieldIndex::semantic().inverted_index(InvertedIndexType::None)), Value::string("hello"))]
 #[case::ngram("'hello'", "value=ngram", FieldSpec::text(false).with_index(FieldIndex::ngram()), Value::string("hello"))]
 #[case::vector_cosine("[1.0,2.0]", "value=vector:cosine", FieldSpec::f32_vector(2, false).with_index(FieldIndex::vector(VectorDistanceMetric::Cosine)), Value::list(vec![1.0_f32, 2.0]))]
 #[case::vector_euclidean("[1.0,2.0]", "value=vector:2:euclidean", FieldSpec::f32_vector(2, false).with_index(FieldIndex::vector(VectorDistanceMetric::Euclidean)), Value::list(vec![1.0_f32, 2.0]))]

@@ -6,8 +6,8 @@ pub mod field_spec;
 
 use data_type::DataType;
 use field_index::{
-    FieldIndex, KeywordIndexType, MultiVectorDistanceMetric, MultiVectorQuantization,
-    VectorDistanceMetric,
+    FieldIndex, InvertedIndexType, KeywordIndexType, MultiVectorDistanceMetric,
+    MultiVectorQuantization, VectorDistanceMetric,
 };
 use field_spec::FieldSpec;
 use napi_derive::napi;
@@ -362,9 +362,19 @@ pub fn keyword_index(index_type: Option<KeywordIndexType>) -> FieldIndex {
     FieldIndex::keyword_index(index_type.unwrap_or(KeywordIndexType::Text))
 }
 
+/// Options for semantic index specifications.
+#[napi(object, namespace = "schema")]
+pub struct SemanticIndexOptions {
+    /// Inverted index built over the raw text: `keyword` (default), `ngram` or `none`
+    pub inverted_index: Option<InvertedIndexType>,
+}
+
 /// Creates a [FieldIndex](https://docs.topk.io/sdk/topk-js/schema#FieldIndex) type for `semantic_index` values.
 ///
-/// `semanticIndex()` also supports BM25 keyword search.
+/// On text fields, `semanticIndex()` also builds an inverted index over the raw text:
+/// - `keyword` (default) - supports BM25 keyword search
+/// - `ngram` - accelerates `contains` and `regexp_match` filters
+/// - `none` - no inverted index
 ///
 /// Example:
 ///
@@ -372,12 +382,13 @@ pub fn keyword_index(index_type: Option<KeywordIndexType>) -> FieldIndex {
 /// import { text, semanticIndex } from "topk-js/schema";
 ///
 /// await client.collections().create("books", {
-///   title: text().index(semanticIndex())
+///   title: text().index(semanticIndex()),
+///   body: text().index(semanticIndex({ invertedIndex: "ngram" }))
 /// });
 /// ```
 #[napi(namespace = "schema")]
-pub fn semantic_index() -> FieldIndex {
-    FieldIndex::semantic_index()
+pub fn semantic_index(options: Option<SemanticIndexOptions>) -> FieldIndex {
+    FieldIndex::semantic_index(options.and_then(|o| o.inverted_index))
 }
 
 /// Creates a [FieldIndex](https://docs.topk.io/sdk/topk-js/schema#FieldIndex) type for `ngram_index` values.

@@ -1,10 +1,12 @@
 import pytest
 from topk_sdk import error
 from topk_sdk.schema import (
+    image,
     keyword_index,
     matrix,
     multi_vector_index,
     ngram_index,
+    semantic_index,
     text,
     vector_index,
 )
@@ -63,6 +65,29 @@ def test_collection_schema_with_ngram_index_round_trip(ctx: ProjectContext):
     assert created.schema["title"] == schema["title"]
     assert fetched.schema["title"] == schema["title"]
     assert listed.schema["title"] == schema["title"]
+
+
+@pytest.mark.parametrize("inverted_index", [None, "keyword", "ngram", "none"])
+def test_collection_schema_with_semantic_inverted_index_round_trip(
+    ctx: ProjectContext, inverted_index
+):
+    schema = {"title": text().index(semantic_index(inverted_index=inverted_index))}
+
+    created = ctx.client.collections().create(ctx.scope("test"), schema=schema)
+    fetched = ctx.client.collections().get(created.name)
+
+    assert created.schema["title"] == schema["title"]
+    assert fetched.schema["title"] == schema["title"]
+
+
+@pytest.mark.parametrize("inverted_index", ["keyword", "ngram"])
+def test_semantic_inverted_index_on_image(ctx: ProjectContext, inverted_index):
+    with pytest.raises(error.SchemaValidationError) as exc_info:
+        ctx.client.collections().create(
+            ctx.scope("test"),
+            schema={"cover": image().index(semantic_index(inverted_index=inverted_index))},
+        )
+    assert 'InvalidSemanticIndex { field: "cover"' in str(exc_info.value)
 
 
 def test_create_duplicate_collection(ctx: ProjectContext):

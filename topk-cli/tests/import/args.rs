@@ -60,6 +60,7 @@ use crate::import::common::refused;
 #[case::resume_path("--resume ../escape", "invalid character:")]
 #[case::incompatible_index("x.parquet -f value=int:semantic", "incompatible index")]
 #[case::unknown_field_choice("x.parquet -f title=unknown", "unknown field choice")]
+#[case::unknown_inverted_index("x.parquet -f value=semantic:fts", "unknown field index")]
 #[case::unknown_vector_metric("x.parquet -f value=vector:2:angular", "unknown vector metric")]
 #[case::unknown_matrix_index("x.parquet -f value=matrix:2:cosine", "unknown matrix index")]
 #[case::unknown_sparse_index("x.parquet -f value=sparse:cosine", "unknown field choice")]

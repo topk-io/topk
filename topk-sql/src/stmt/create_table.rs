@@ -7,8 +7,8 @@ use sqlparser::ast::{
 };
 use topk_rs::proto::v1::control::{
     field_index::Index, field_type::DataType as FieldDataType, field_type_list::ListValueType,
-    field_type_matrix::MatrixValueType, FieldIndex, FieldSpec, FieldType, KeywordIndexType,
-    MultiVectorDistanceMetric, MultiVectorQuantization, VectorDistanceMetric,
+    field_type_matrix::MatrixValueType, FieldIndex, FieldSpec, FieldType, InvertedIndexType,
+    KeywordIndexType, MultiVectorDistanceMetric, MultiVectorQuantization, VectorDistanceMetric,
 };
 
 use crate::{
@@ -228,8 +228,10 @@ impl FromSql<Function> for FieldIndex {
                 FieldIndex::keyword(index_type)
             }
             "semantic_index" => {
-                sql_unsupported!(!opts.is_empty(), "semantic_index does not take options");
-                FieldIndex::semantic()
+                let kwargs = Kwargs(&opts);
+                let inverted_index = kwargs.optional::<InvertedIndexType>("inverted_index")?;
+                kwargs.done(&["inverted_index"])?;
+                FieldIndex::semantic().inverted_index(inverted_index.unwrap_or_default())
             }
             "ngram_index" => {
                 sql_unsupported!(!opts.is_empty(), "ngram_index does not take options");
@@ -317,7 +319,10 @@ impl ToSql for Index {
                     "keyword_index()".to_string()
                 }
             },
-            Index::SemanticIndex(_) => "semantic_index()".to_string(),
+            Index::SemanticIndex(semantic) => match semantic.inverted_index() {
+                InvertedIndexType::Unspecified => "semantic_index()".to_string(),
+                inverted_index => format!("semantic_index(inverted_index = '{inverted_index}')"),
+            },
             Index::NgramIndex(_) => "ngram_index()".to_string(),
             Index::VectorIndex(vector) => format!("vector_index(metric = '{}')", vector.metric()),
             Index::MultiVectorIndex(multi) => {
@@ -348,6 +353,9 @@ mod tests {
             title TEXT NOT NULL INDEX keyword_index(),
             genre TEXT INDEX keyword_index(type = 'exact'),
             body TEXT INDEX semantic_index(),
+            summary TEXT INDEX semantic_index(inverted_index = 'keyword'),
+            notes TEXT INDEX semantic_index(inverted_index = 'ngram'),
+            caption TEXT INDEX semantic_index(inverted_index = 'none'),
             code TEXT INDEX ngram_index(),
             year INTEGER,
             price FLOAT,

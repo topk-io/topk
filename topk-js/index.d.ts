@@ -1165,7 +1165,7 @@ export declare namespace schema {
   export type FieldIndexUnion =
     | { type: 'KeywordIndex', indexType: KeywordIndexType }
     | { type: 'VectorIndex', metric: VectorDistanceMetric }
-    | { type: 'SemanticIndex' }
+    | { type: 'SemanticIndex', invertedIndex?: InvertedIndexType }
     | { type: 'NGramIndex' }
     | { type: 'MultiVectorIndex', metric: MultiVectorDistanceMetric, quantization?: MultiVectorQuantization, width?: number, topK?: number }
     | { type: 'Unknown' }
@@ -1227,6 +1227,9 @@ export declare namespace schema {
    * ```
    */
   export function int(): schema.FieldSpec
+  export type InvertedIndexType =  'keyword'|
+  'ngram'|
+  'none';
   /**
    * Creates a [FieldIndex](https://docs.topk.io/sdk/topk-js/schema#FieldIndex) type for `keyword_index` values.
    *
@@ -1360,7 +1363,10 @@ export declare namespace schema {
   /**
    * Creates a [FieldIndex](https://docs.topk.io/sdk/topk-js/schema#FieldIndex) type for `semantic_index` values.
    *
-   * `semanticIndex()` also supports BM25 keyword search.
+   * On text fields, `semanticIndex()` also builds an inverted index over the raw text:
+   * - `keyword` (default) - supports BM25 keyword search
+   * - `ngram` - accelerates `contains` and `regexp_match` filters
+   * - `none` - no inverted index
    *
    * Example:
    *
@@ -1368,11 +1374,17 @@ export declare namespace schema {
    * import { text, semanticIndex } from "topk-js/schema";
    *
    * await client.collections().create("books", {
-   *   title: text().index(semanticIndex())
+   *   title: text().index(semanticIndex()),
+   *   body: text().index(semanticIndex({ invertedIndex: "ngram" }))
    * });
    * ```
    */
-  export function semanticIndex(): schema.FieldIndex
+  export function semanticIndex(options?: schema.SemanticIndexOptions | undefined | null): schema.FieldIndex
+  /** Options for semantic index specifications. */
+  export interface SemanticIndexOptions {
+    /** Inverted index built over the raw text: `keyword` (default), `ngram` or `none` */
+    invertedIndex?: schema.InvertedIndexType
+  }
   /**
    * Creates a [FieldSpec](https://docs.topk.io/sdk/topk-js/schema#FieldSpec) type for `struct` values.
    *

@@ -75,7 +75,7 @@ Choose **one** index per field:
 
 | Need | Index | Notes |
 |---|---|---|
-| Natural-language search over text | `semantic_index()` | Server-side embeddings and reranking. **Also supports BM25**, so one field covers hybrid search. Max **32,768 characters** per value. `topk import` can also put it on image fields (JPEG/PNG, up to 512KB). |
+| Natural-language search over text | `semantic_index()` | Server-side embeddings and reranking. **Also supports BM25** by default, so one field covers hybrid search; `semantic_index(inverted_index = 'ngram')` builds an n-gram index instead and `'none'` builds neither. Max **32,768 characters** per value. `topk import` can also put it on image fields (JPEG/PNG, up to 512KB). |
 | Keyword-only (BM25) search over text | `keyword_index()` | No length cap beyond the document size. |
 | Your own embeddings | `vector_index(metric = 'cosine')` on `f32_vector(dim)` and similar | Metrics: `cosine`, `euclidean`, `dot_product`, `hamming` (binary). |
 | Late-interaction (ColBERT-style) | `multi_vector_index(metric = 'maxsim')` on `f16_matrix(dim)` and similar | |

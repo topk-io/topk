@@ -2,8 +2,8 @@ use std::str::FromStr;
 
 use topk_rs::proto::v1::control::{
     field_type::DataType, field_type_list::ListValueType, field_type_matrix::MatrixValueType,
-    FieldIndex, FieldSpec, FieldType, KeywordIndexType, MultiVectorDistanceMetric,
-    VectorDistanceMetric,
+    FieldIndex, FieldSpec, FieldType, InvertedIndexType, KeywordIndexType,
+    MultiVectorDistanceMetric, VectorDistanceMetric,
 };
 
 use super::{field, Field};
@@ -211,9 +211,7 @@ impl FromStr for FieldSelection {
                 Some(Type::Sparse),
                 suffix.map(|_| FieldIndex::vector(VectorDistanceMetric::DotProduct)),
             ),
-            "keyword" | "semantic" | "ngram" if suffix.is_none() => {
-                (None, Some(parse_index(kind)?))
-            }
+            "keyword" | "semantic" | "ngram" => (None, Some(parse_index(value)?)),
             _ => {
                 let ty = match kind {
                     "text" => FieldType::text(),
@@ -311,7 +309,9 @@ fn parse_shape<'a>(
 fn parse_index(index: &str) -> Result<FieldIndex, Error> {
     match index {
         "keyword" => Ok(FieldIndex::keyword(KeywordIndexType::Text)),
-        "semantic" => Ok(FieldIndex::semantic()),
+        "semantic" | "semantic:keyword" => Ok(FieldIndex::semantic()),
+        "semantic:ngram" => Ok(FieldIndex::semantic().inverted_index(InvertedIndexType::Ngram)),
+        "semantic:none" => Ok(FieldIndex::semantic().inverted_index(InvertedIndexType::None)),
         "ngram" => Ok(FieldIndex::ngram()),
         _ => Err(invalid!("unknown field index {index:?}")),
     }
