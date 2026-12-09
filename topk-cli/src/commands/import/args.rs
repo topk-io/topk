@@ -6,6 +6,7 @@ use clap::{Args, ValueEnum};
 
 use crate::import::source::{Format, Readers, Uri};
 
+use crate::config::Config;
 use crate::import::{collection_name, Aimd, ExecuteOpts, RunId, RunOptions, Spec, To};
 use crate::scope::ScopeArgs;
 
@@ -84,7 +85,7 @@ pub struct ImportArgs {
         help = "Show the import plan and validate a sample without writing"
     )]
     pub dry_run: bool,
-    #[arg(long, hide = true, value_enum, default_value_t = Sink::Topk, conflicts_with = "resume")]
+    #[arg(long, hide = true, value_enum, default_value_t = Sink::Collection, conflicts_with = "resume")]
     pub sink: Sink,
 
     #[command(flatten)]
@@ -178,15 +179,22 @@ impl ImportArgs {
         ))
     }
 
-    /// Where a new run writes: `--to` read as `--sink` names it.
-    pub fn destination(&self) -> anyhow::Result<To> {
+    /// Where a new run writes: `--to` read as `--sink` names it. A collection is in the project
+    /// and region `--project-id` and `--region` resolve to.
+    pub async fn destination(&self, config: &Config) -> anyhow::Result<To> {
         let to = self
             .to
             .as_deref()
             .context("--to <collection> is required")?;
         Ok(match self.sink {
-            Sink::Topk => To::Collection(collection_name(to)?),
-            Sink::Web => To::Web(collection_name(to)?),
+            Sink::Collection => To::Collection {
+                name: collection_name(to)?,
+                scope: self.scope.resolve(config).await?,
+            },
+            Sink::Web => To::Web {
+                name: collection_name(to)?,
+                scope: self.scope.resolve(config).await?,
+            },
             Sink::Parquet => To::Parquet(std::path::absolute(&*shellexpand::tilde(to))?),
         })
     }
@@ -196,7 +204,7 @@ impl ImportArgs {
 #[derive(Clone, Copy, Debug, PartialEq, ValueEnum)]
 pub enum Sink {
     /// A collection, written by upsert.
-    Topk,
+    Collection,
     /// A web collection, written by web ingest.
     Web,
     /// A directory of parquet parts.

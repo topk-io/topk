@@ -33,7 +33,7 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
         Some(id) => {
             let mut run = Run::load(&directory, id).await?;
             if run.remove_if_done()? {
-                ui.message(format_args!("run {id}: {} already imported", run.plan().to))?;
+                ui.message(format_args!("run {id}: {} already imported", run.to()))?;
                 return Ok(ExitCode::SUCCESS);
             }
 
@@ -42,14 +42,12 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
             let uri = run.source(args.source.as_ref().map(AsRef::as_ref), args.format)?;
             needs_credentials = uri.password().is_some();
             let source = connect_source(&config, uri).await?;
-            let client = config.data_client(run.scope().project_id.clone(), &run.scope().region)?;
-            if !ui.confirm(run.plan(), run.scope(), true)? {
+            if !ui.confirm(run.to(), run.plan(), true)? {
                 return Ok(ExitCode::SUCCESS);
             }
             Either::Left(async move {
-                let retry = client.config().retry_config().clone();
-                let sink = Destination::open(client, &run.plan().to).await?;
-                Ok(run.execute(source, sink, retry, execute))
+                let sink = Destination::open(&config, run.to()).await?;
+                Ok(run.execute(source, sink, config.retry_config(), execute))
             })
         }
         None => {
@@ -61,56 +59,49 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
                 args.plan.shard.is_none() || matches!(uri, Uri::Files(_)),
                 "--shard splits a glob's files; {uri} is not a file source"
             );
-            // A topk:// source without a project reads from the destination's project.
-            let scope = match &mut uri {
-                Uri::Topk { project, .. } if project.is_none() => {
-                    let scope = args.scope.resolve(&config).await?;
-                    uri = uri.with_project(&scope.project_id);
-                    Some(scope)
-                }
-                _ => None,
-            };
+            let to = args.destination(&config).await?;
+            // A topk:// source without a project reads from the destination's project, or the
+            // selected one for a parquet destination.
+            if let Uri::Topk { project: None, .. } = &uri {
+                let project = match to.scope() {
+                    Some(scope) => scope.project_id.clone(),
+                    None => args.scope.project_id(&config).await?,
+                };
+                uri = uri.with_project(&project);
+            }
 
             let (options, execute) = args.opts(None)?;
-            let to = args.destination()?;
             let requested = uri.clone();
             needs_credentials = uri.password().is_some();
             let source = connect_source(&config, uri).await?;
             source.discover(args.plan.sample_files).await?;
-            let scope = match scope {
-                Some(scope) => scope,
-                None => args.scope.resolve(&config).await?,
-            };
             if let Uri::Topk {
-                project,
+                project: Some(project),
                 collection,
             } = &requested
             {
                 anyhow::ensure!(
-                    !matches!(&to, To::Collection(name) | To::Web(name) if name == collection)
-                        || project.as_ref().is_some_and(|p| *p != scope.project_id),
+                    !matches!(&to, To::Collection { scope, name } | To::Web { scope, name } if name == collection && scope.project_id == *project),
                     "topk://{collection} is the destination; import into another collection"
                 );
             }
 
-            let client = config.data_client(scope.project_id.clone(), &scope.region)?;
-            let retry = client.config().retry_config().clone();
-            let sink = Destination::open(client, &to).await?;
+            let sink = Destination::open(&config, &to).await?;
             let plan = sink.plan(&source, &args.plan).await?;
             if args.dry_run {
-                ui.plan(&plan, &scope)?;
+                ui.plan(&to, &plan)?;
                 plan.sample(&source, 5)
                     .try_for_each(|_| ready(Ok(())))
                     .await?;
                 return Ok(ExitCode::SUCCESS);
             }
 
-            if !ui.confirm(&plan, &scope, args.yes)? {
+            if !ui.confirm(&to, &plan, args.yes)? {
                 return Ok(ExitCode::SUCCESS);
             }
             Either::Right(async move {
-                let run = Run::start(&directory, scope, plan, options).await?;
-                Ok(run.execute(source, sink, retry, execute))
+                let run = Run::start(&directory, to, plan, options).await?;
+                Ok(run.execute(source, sink, config.retry_config(), execute))
             })
         }
     };

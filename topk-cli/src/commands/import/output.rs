@@ -17,9 +17,8 @@ use tracing::Span;
 use tracing_indicatif::span_ext::IndicatifSpanExt;
 use tracing_indicatif::suspend_tracing_indicatif;
 
-use crate::import::{Error, Event, Plan};
+use crate::import::{Error, Event, Plan, To};
 use crate::output::{json_line, Output};
-use crate::Scope;
 
 pub struct ImportOutput {
     format: Output,
@@ -42,48 +41,50 @@ impl ImportOutput {
         suspend_tracing_indicatif(|| writeln!(io::stderr().lock(), "{message}"))
     }
 
-    pub fn confirm(&self, plan: &Plan, scope: &Scope, yes: bool) -> Result<bool> {
+    pub fn confirm(&self, to: &To, plan: &Plan, yes: bool) -> Result<bool> {
         suspend_tracing_indicatif(|| {
             let mut out = Term::stderr();
-            Self::write_plan(plan, scope, &mut out)?;
+            Self::write_plan(to, plan, &mut out)?;
             writeln!(out)
         })?;
-        crate::prompt::Prompt::confirm(format!("Import into {}?", plan.to), yes)
+        crate::prompt::Prompt::confirm(format!("Import into {to}?"), yes)
             .context("pass --yes to import without confirmation")
     }
 
-    pub fn plan(&self, plan: &Plan, scope: &Scope) -> Result<()> {
+    pub fn plan(&self, to: &To, plan: &Plan) -> Result<()> {
         match self.format {
             Output::Json => {
-                self.message(
-                    style(format!(
-                        "project {}, region {}",
+                let into = match to.scope() {
+                    Some(scope) => format!(
+                        "into {to}, project {}, region {}",
                         scope.project_id, scope.region
-                    ))
-                    .for_stderr()
-                    .dim(),
-                )?;
+                    ),
+                    None => format!("into {to}"),
+                };
+                self.message(style(into).for_stderr().dim())?;
                 json_line(&mut io::stdout().lock(), plan)?;
             }
-            Output::Text => Self::write_plan(plan, scope, &mut Term::stdout())?,
+            Output::Text => Self::write_plan(to, plan, &mut Term::stdout())?,
         }
         Ok(())
     }
 
-    fn write_plan(plan: &Plan, scope: &Scope, out: &mut Term) -> io::Result<()> {
+    fn write_plan(to: &To, plan: &Plan, out: &mut Term) -> io::Result<()> {
         let style = out.style();
         writeln!(
             out,
             "{} {}",
             style.clone().bold().apply_to("Import into"),
-            style.clone().cyan().bold().apply_to(&plan.to)
+            style.clone().cyan().bold().apply_to(to)
         )?;
-        writeln!(
-            out,
-            "  Project    {}\n  Region     {}",
-            style.clone().dim().apply_to(&scope.project_id),
-            style.clone().dim().apply_to(&scope.region)
-        )?;
+        if let Some(scope) = to.scope() {
+            writeln!(
+                out,
+                "  Project    {}\n  Region     {}",
+                style.clone().dim().apply_to(&scope.project_id),
+                style.clone().dim().apply_to(&scope.region)
+            )?;
+        }
         writeln!(out, "  Source     {}", plan.scan.from)?;
         writeln!(out, "  ID         {}", plan.id)?;
         if let Some(partition) = &plan.partition {
