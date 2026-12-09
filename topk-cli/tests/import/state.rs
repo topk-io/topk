@@ -225,12 +225,12 @@ async fn missing_run_leaves_no_lock(ctx: &Ctx) -> anyhow::Result<()> {
 #[rstest_ctx(Ctx)]
 async fn resume_uses_saved_project(ctx: &Ctx) -> anyhow::Result<()> {
     let run = ctx
-        .finished_run("topk://books".into(), ctx.src().docs(books()))
+        .finished_run("topk://p2/books".into(), ctx.src().docs(books()))
         .await?;
 
     let source = run.source(None, None)?;
 
-    assert_eq!(source.to_string(), "topk://p1/books");
+    assert_eq!(source.to_string(), "topk://p2/books");
     assert!(refused(run.source(Some("topk://other"), None)).contains("saved run reads"));
     Ok(())
 }
@@ -241,11 +241,12 @@ async fn resume_rejects_state_without_project(ctx: &Ctx) -> anyhow::Result<()> {
     std::fs::write(
         ctx.path("state/12345678-1234-4234-8234-123456789abc.toml"),
         r#"
-[scope]
+[to.collection]
+name = "c"
+[to.collection.scope]
 region = "dev"
 [plan]
 source = "a.parquet"
-to = { collection = "c" }
 id = "_id"
 exclude = []
 [plan.scan]

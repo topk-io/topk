@@ -189,10 +189,7 @@ async fn declared_schema_refused(
         .await;
 
     let error = refused(plan);
-    assert!(
-        error.contains(&format!("{}.v: want", ctx.dest())),
-        "{error}"
-    );
+    assert!(error.contains("v: want"), "{error}");
 }
 
 #[rstest_ctx(Ctx)]

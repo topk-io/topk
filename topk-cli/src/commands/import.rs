@@ -6,14 +6,14 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::Context;
-use futures::future::{ready, Either};
-use futures::{TryFutureExt, TryStreamExt};
+use futures::future::ready;
+use futures::TryStreamExt;
 use tracing::info;
 
 use crate::client::ManagementClient;
 use crate::config::Config;
 use crate::import::source::{Source, Uri};
-use crate::import::{Destination, Event, Run, RunId, To};
+use crate::import::{Destination, Event, Run, To};
 use crate::output::Output;
 use crate::util::Interrupted;
 
@@ -28,8 +28,7 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
         None => config.import_dir(),
     };
 
-    let needs_credentials;
-    let start = match args.resume {
+    let (run, source, sink, execute) = match args.resume {
         Some(id) => {
             let mut run = Run::load(&directory, id).await?;
             if run.remove_if_done()? {
@@ -40,15 +39,12 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
             let (options, execute) = args.opts(Some(run.options()))?;
             run.set_options(options);
             let uri = run.source(args.source.as_ref().map(AsRef::as_ref), args.format)?;
-            needs_credentials = uri.password().is_some();
             let source = connect_source(&config, uri).await?;
             if !ui.confirm(run.to(), run.plan(), true)? {
                 return Ok(ExitCode::SUCCESS);
             }
-            Either::Left(async move {
-                let sink = Destination::open(&config, run.to()).await?;
-                Ok(run.execute(source, sink, config.retry_config(), execute))
-            })
+            let sink = Destination::open(&config, run.to()).await?;
+            (run, source, sink, execute)
         }
         None => {
             let mut uri = Uri::parse(
@@ -59,22 +55,18 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
                 args.plan.shard.is_none() || matches!(uri, Uri::Files(_)),
                 "--shard splits a glob's files; {uri} is not a file source"
             );
-            let to = args.destination(&config).await?;
             // A topk:// source without a project reads from the destination's project, or the
             // selected one for a parquet destination.
             if let Uri::Topk { project: None, .. } = &uri {
-                let project = match to.scope() {
-                    Some(scope) => scope.project_id.clone(),
-                    None => args.scope.project_id(&config).await?,
-                };
+                let project = args.scope.project_id(&config).await?;
                 uri = uri.with_project(&project);
             }
 
             let (options, execute) = args.opts(None)?;
             let requested = uri.clone();
-            needs_credentials = uri.password().is_some();
             let source = connect_source(&config, uri).await?;
             source.discover(args.plan.sample_files).await?;
+            let to = args.destination(&config).await?;
             if let Uri::Topk {
                 project: Some(project),
                 collection,
@@ -99,23 +91,30 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
             if !ui.confirm(&to, &plan, args.yes)? {
                 return Ok(ExitCode::SUCCESS);
             }
-            Either::Right(async move {
-                let run = Run::start(&directory, to, plan, options).await?;
-                Ok(run.execute(source, sink, config.retry_config(), execute))
-            })
+            let run = Run::start(&directory, to, plan, options).await?;
+            (run, source, sink, execute)
         }
     };
 
     let mut refresh = tokio::time::interval(Duration::from_millis(250));
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let command = |run: RunId| {
-        format!(
-            "topk import {}--resume {run}",
-            if needs_credentials { "SOURCE " } else { "" }
-        )
+    let command = match run.to() {
+        To::Parquet(_) => None,
+        To::Collection { .. } | To::Web { .. } => {
+            let uri = Uri::parse(&run.plan().source, run.plan().format)?;
+            Some(format!(
+                "topk import {}--resume {}",
+                if uri.password().is_some() {
+                    "SOURCE "
+                } else {
+                    ""
+                },
+                run.id,
+            ))
+        }
     };
-    let mut resume = None;
-    let mut events = std::pin::pin!(start.try_flatten_stream());
+    let mut resume = args.resume.and(command.clone());
+    let mut events = run.execute(source, sink, config.retry_config(), execute);
     let mut interrupt = std::pin::pin!(tokio::signal::ctrl_c());
 
     loop {
@@ -126,9 +125,9 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
                 continue;
             }
             _ = &mut interrupt => {
-                // A resumed run is saved before its first event.
-                match resume.or_else(|| args.resume.map(command)) {
+                match &resume {
                     Some(resume) => ui.message(format_args!("Stopped. Rows already written are kept.\nResume with:\n  {resume}"))?,
+                    None if command.is_none() => ui.message("Stopped. Parquet files already written are kept. Start a new import into an empty directory.")?,
                     None => ui.message("Stopped. Nothing was imported")?,
                 }
                 return Err(Interrupted.into());
@@ -137,8 +136,8 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
 
         match event {
             Ok(Some(event)) => {
-                if let Event::Started { run, .. } = &event {
-                    resume = Some(command(*run));
+                if let Event::Started { .. } = &event {
+                    resume = command.clone();
                 }
                 ui.event(event)?
             }
@@ -152,6 +151,8 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
                         )),
                         false => ui.message(format_args!("Resume with:\n  {resume}")),
                     }?;
+                } else if command.is_none() {
+                    ui.message("Parquet imports cannot be resumed. Start a new import into an empty directory.")?;
                 }
                 return Ok(ExitCode::FAILURE);
             }

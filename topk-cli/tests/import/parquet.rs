@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use futures::TryStreamExt;
 use test_macros::rstest_ctx;
 use topk::import::source::Source;
-use topk::import::{Error, Outcome, Parquet, Plan, Sink};
+use topk::import::{Error, Event, Outcome, Parquet, Plan, Run, Sink, To};
 use topk_rs::client::retry::RetryConfig;
 use topk_rs::doc;
 use topk_rs::proto::v1::data::{Document, Value};
@@ -120,6 +120,119 @@ async fn refuses_mixed_types(ctx: &Ctx) {
         error.contains("field \"x\" holds values of different types"),
         "{error}"
     );
+}
+
+#[rstest_ctx(Ctx)]
+#[case::top_level(Value::r#struct(Vec::<(String, Value)>::new()), "meta")]
+#[case::nested_field(Value::r#struct([("inner", Value::r#struct(Vec::<(String, Value)>::new()))]), "meta.inner")]
+async fn refuses_empty_structs(ctx: &Ctx, #[case] value: Value, #[case] field: &str) {
+    let sink = Parquet {
+        dir: ctx.path("out"),
+    };
+
+    let error = refused(
+        sink.write(None, vec![doc!("_id" => "a", "meta" => value)])
+            .await,
+    );
+
+    assert!(
+        error.contains(&format!(
+            "field {field:?}: Parquet cannot store a struct with no fields"
+        )),
+        "{error}"
+    );
+    assert!(!ctx.path("out").exists());
+}
+
+#[rstest_ctx(Ctx)]
+#[case::before_write(false)]
+#[case::after_write(true)]
+async fn refuses_resume(ctx: &Ctx, #[case] written: bool) -> anyhow::Result<()> {
+    let source = ctx.connect(ctx.src().docs(books())).await;
+    let plan = ctx.plan(&source, spec!(), None).await?;
+    let (options, execute) = opts!(ctx, "--batch-bytes 1B --concurrency 1 --readers 1");
+    let run = Run::start(
+        &ctx.path("state"),
+        To::Parquet(ctx.path("out")),
+        plan,
+        options,
+    )
+    .await?;
+    let id = run.id;
+    let mut events = run.execute(
+        source,
+        Parquet {
+            dir: ctx.path("out"),
+        },
+        RetryConfig::default(),
+        execute,
+    );
+    while let Some(event) = events.try_next().await? {
+        if matches!(event, Event::Started { .. }) && !written
+            || matches!(event, Event::Progress { written: 1, .. }) && written
+        {
+            break;
+        }
+    }
+    drop(events);
+
+    let result = anon!(ctx, "import --resume {id}");
+
+    assert_ne!(result.code, 0, "{result:?}");
+    assert!(
+        result.stderr.contains("Parquet imports cannot be resumed"),
+        "{result:?}"
+    );
+    assert!(ctx.path(&format!("state/{id}.toml")).exists());
+    if written {
+        let conn = duckdb::Connection::open_in_memory()?;
+        let count: u64 = conn.query_row(
+            &format!(
+                "SELECT count(*) FROM read_parquet('{}/*.parquet')",
+                ctx.path("out").display()
+            ),
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(count, 1);
+    } else {
+        assert!(!ctx.path("out").exists());
+    }
+    Ok(())
+}
+
+#[rstest_ctx(Ctx)]
+fn failure_keeps_parts_without_resume_hint(ctx: &Ctx) -> anyhow::Result<()> {
+    let src = ctx.src().raw(
+        "input.jsonl",
+        "{\"id\":\"a\",\"n\":\"1\"}\n{\"id\":\"b\",\"n\":\"no\"}\n",
+    );
+    let out = ctx.path("out");
+
+    let result = anon!(
+        ctx,
+        "import {src} --to {} --sink parquet -f n=int --batch-bytes 1B --concurrency 1 --yes",
+        out.display()
+    );
+
+    assert_ne!(result.code, 0, "{result:?}");
+    assert!(result.stderr.contains("cannot coerce"), "{result:?}");
+    assert!(
+        result.stderr.contains("Parquet imports cannot be resumed"),
+        "{result:?}"
+    );
+    assert!(!result.stderr.contains("--resume"), "{result:?}");
+    let conn = duckdb::Connection::open_in_memory()?;
+    let count: u64 = conn.query_row(
+        &format!(
+            "SELECT count(*) FROM read_parquet('{}/*.parquet')",
+            out.display()
+        ),
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(count, 1);
+    Ok(())
 }
 
 /// The documents `plan` reads from `source`, by id and without their partition.

@@ -131,6 +131,10 @@ impl Run {
     }
 
     pub fn source(&self, supplied: Option<&str>, format: Option<Format>) -> Result<Uri, Error> {
+        ensure!(
+            !matches!(self.to(), To::Parquet(_)),
+            "Parquet imports cannot be resumed. Start a new import into an empty directory."
+        );
         Uri::resume(&self.plan().source, self.plan().format, supplied, format)
     }
 
