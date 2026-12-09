@@ -1,16 +1,20 @@
 mod parquet;
 
+use std::fmt;
 use std::future::Future;
+use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
 use topk_rs::client::retry::RetryConfig;
 use topk_rs::proto::v1::data::Document;
 use topk_rs::{Client, CollectionClient, WebClient};
 use tracing::{info, warn};
 
+use crate::config::Config;
 use crate::Scope;
 
 use super::error::Error;
-use super::plan::{Plan, Schema, Spec, To};
+use super::plan::{Plan, Schema, Spec};
 use super::source::Source;
 
 pub use parquet::Parquet;
@@ -18,7 +22,7 @@ pub use parquet::Parquet;
 /// A destination for partitioned document batches.
 pub trait Sink: Send + Sync + 'static {
     /// Checks the destination before reading the source or saving a checkpoint.
-    fn validate(&self, _plan: &Plan, _scope: &Scope, _consumed: u64) -> Result<(), Error> {
+    fn validate(&self, _plan: &Plan, _consumed: u64) -> Result<(), Error> {
         Ok(())
     }
 
@@ -35,7 +39,38 @@ pub trait Sink: Send + Sync + 'static {
     ) -> impl Future<Output = Result<(), Error>> + Send;
 }
 
-/// The sink a plan's `to` names.
+/// Where an import writes.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum To {
+    /// A collection, written by upsert.
+    Collection { scope: Scope, name: String },
+    /// A web collection, written by web ingest.
+    Web { scope: Scope, name: String },
+    /// A directory of parquet parts.
+    Parquet(PathBuf),
+}
+
+impl To {
+    /// The project and region a collection is in.
+    pub fn scope(&self) -> Option<&Scope> {
+        match self {
+            To::Collection { scope, .. } | To::Web { scope, .. } => Some(scope),
+            To::Parquet(_) => None,
+        }
+    }
+}
+
+impl fmt::Display for To {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            To::Collection { name, .. } | To::Web { name, .. } => f.write_str(name),
+            To::Parquet(dir) => write!(f, "{}", dir.display()),
+        }
+    }
+}
+
+/// The sink `To` names.
 pub enum Destination {
     Collection(Collection),
     Web(Web),
@@ -44,20 +79,18 @@ pub enum Destination {
 
 impl Destination {
     /// Opens `to` without creating it; an existing collection's schema is read.
-    pub async fn open(client: Client, to: &To) -> Result<Self, Error> {
+    pub async fn open(config: &Config, to: &To) -> Result<Self, Error> {
         Ok(match to {
-            To::Collection(name) => Self::Collection(Collection::open(client, name).await?),
-            To::Web(name) => Self::Web(Web::open(client, name).await?),
+            To::Collection { scope, name } => {
+                let client = config.data_client(scope.project_id.clone(), &scope.region)?;
+                Self::Collection(Collection::open(client, name).await?)
+            }
+            To::Web { scope, name } => {
+                let client = config.data_client(scope.project_id.clone(), &scope.region)?;
+                Self::Web(Web::open(client, name).await?)
+            }
             To::Parquet(dir) => Self::Parquet(Parquet { dir: dir.clone() }),
         })
-    }
-
-    pub fn to(&self) -> To {
-        match self {
-            Self::Collection(sink) => To::Collection(sink.topk.name.clone()),
-            Self::Web(sink) => To::Web(sink.topk.name.clone()),
-            Self::Parquet(sink) => To::Parquet(sink.dir.clone()),
-        }
     }
 
     /// Plans `source` into this destination, against the collection's schema when it exists.
@@ -67,16 +100,16 @@ impl Destination {
             Self::Web(sink) => sink.topk.existing.as_ref(),
             Self::Parquet(_) => None,
         };
-        Plan::build(source, self.to(), spec, existing).await
+        Plan::build(source, spec, existing).await
     }
 }
 
 impl Sink for Destination {
-    fn validate(&self, plan: &Plan, scope: &Scope, consumed: u64) -> Result<(), Error> {
+    fn validate(&self, plan: &Plan, consumed: u64) -> Result<(), Error> {
         match self {
-            Self::Collection(sink) => sink.validate(plan, scope, consumed),
-            Self::Web(sink) => sink.validate(plan, scope, consumed),
-            Self::Parquet(sink) => sink.validate(plan, scope, consumed),
+            Self::Collection(sink) => sink.validate(plan, consumed),
+            Self::Web(sink) => sink.validate(plan, consumed),
+            Self::Parquet(sink) => sink.validate(plan, consumed),
         }
     }
 
@@ -114,8 +147,8 @@ impl Collection {
 }
 
 impl Sink for Collection {
-    fn validate(&self, plan: &Plan, scope: &Scope, consumed: u64) -> Result<(), Error> {
-        self.topk.validate(plan, scope, consumed)
+    fn validate(&self, plan: &Plan, consumed: u64) -> Result<(), Error> {
+        self.topk.validate(plan, consumed)
     }
 
     async fn prepare(&self, plan: &Plan) -> Result<(), Error> {
@@ -171,11 +204,11 @@ impl Web {
 }
 
 impl Sink for Web {
-    fn validate(&self, plan: &Plan, scope: &Scope, consumed: u64) -> Result<(), Error> {
+    fn validate(&self, plan: &Plan, consumed: u64) -> Result<(), Error> {
         if plan.partition.is_some() {
             warn!("web sink ignores --partition; partitions are assigned on the server");
         }
-        self.topk.validate(plan, scope, consumed)
+        self.topk.validate(plan, consumed)
     }
 
     async fn write(&self, _partition: Option<&str>, docs: Vec<Document>) -> Result<(), Error> {
@@ -215,7 +248,7 @@ impl Topk {
         Client::new(config.with_retry_config(retry))
     }
 
-    fn validate(&self, plan: &Plan, scope: &Scope, consumed: u64) -> Result<(), Error> {
+    fn validate(&self, plan: &Plan, consumed: u64) -> Result<(), Error> {
         match &self.existing {
             Some(schema) => plan.validate_schema(schema)?,
             None if consumed > 0 => bail!(
@@ -224,10 +257,6 @@ impl Topk {
             ),
             None => {}
         }
-        ensure!(
-            self.client.config().region() == Some(scope.region.as_str()),
-            "destination region does not match the saved run"
-        );
         Ok(())
     }
 }

@@ -339,8 +339,9 @@ async fn saved_run_lifecycle(
     let run = Run::load(&ctx.path("state"), id).await?;
 
     assert_eq!(toml::to_string(run.plan())?, plan);
-    assert_eq!(run.scope().project_id.as_str(), "p1");
-    assert_eq!(run.scope().region, "unused");
+    let scope = run.to().scope().unwrap();
+    assert_eq!(scope.project_id.as_str(), "p1");
+    assert_eq!(scope.region, "unused");
     assert_eq!(run.options(), options);
     assert_eq!(run.source(None, None)?.to_string(), uri.to_string());
     assert_eq!(run.resumed_after(), consumed);

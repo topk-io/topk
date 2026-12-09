@@ -58,7 +58,7 @@ impl fmt::Display for ProjectId {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Scope {
     pub project_id: ProjectId,
     pub region: String,
