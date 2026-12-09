@@ -1,0 +1,16 @@
+---
+source: tests/import/cli.rs
+expression: ctx.shown(& run)
+---
+code: 0
+stdout:
+Import into <collection>
+  Project    <project>
+  Region     <region>
+  Source     <dir>/0.parquet
+  ID         id
+
+  Field  Type  Index
+  body   text  semantic:ngram
+
+stderr:

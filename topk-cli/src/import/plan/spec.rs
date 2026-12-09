@@ -48,7 +48,7 @@ Run with 1/3, 2/3, and 3/3 to cover all files without overlap. Files stay whole.
         help = "Override name=type[:index] or name=index. Repeat or separate with commas.
 
 Types:   text int float bool bytes image timestamp text_list int_list float_list
-Indexes: keyword semantic ngram
+Indexes: keyword semantic[:ngram|:none] ngram
 Vectors: vector[:<dim>][:<metric>]  matrix[:<cols>][:maxsim]  sparse[:dot_product]
 Metrics: cosine euclidean dot_product hamming"
     )]

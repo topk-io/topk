@@ -301,6 +301,12 @@ async fn previews_carry_no_credentials(ctx: &Ctx) {
     "-f body=semantic",
     "semantic_plan_in_text"
 )]
+#[case::semantic_ngram(
+    "SELECT 'one' AS id, 'a' AS body",
+    "",
+    "-f body=semantic:ngram",
+    "semantic_ngram_plan"
+)]
 #[case::missing_id("SELECT 'x' AS a, 'y' AS b", "", "", "missing_id_rejected_dry_run")]
 async fn previews(
     ctx: &Ctx,

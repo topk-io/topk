@@ -10,8 +10,8 @@ use comfy_table::{presets::NOTHING, Attribute, Cell, Color, ContentArrangement, 
 use dialoguer::console::{style, Term};
 use indicatif::{HumanCount, ProgressStyle};
 use topk_rs::proto::v1::control::{
-    field_index, field_type::DataType, field_type_list::ListValueType, KeywordIndexType,
-    VectorDistanceMetric,
+    field_index, field_type::DataType, field_type_list::ListValueType, InvertedIndexType,
+    KeywordIndexType, VectorDistanceMetric,
 };
 use tracing::Span;
 use tracing_indicatif::span_ext::IndicatifSpanExt;
@@ -177,7 +177,11 @@ impl ImportOutput {
                     "exact"
                 }
                 Some(field_index::Index::KeywordIndex(_)) => "keyword",
-                Some(field_index::Index::SemanticIndex(_)) => "semantic",
+                Some(field_index::Index::SemanticIndex(i)) => match i.inverted_index() {
+                    InvertedIndexType::Ngram => "semantic:ngram",
+                    InvertedIndexType::None => "semantic:none",
+                    _ => "semantic",
+                },
                 Some(field_index::Index::NgramIndex(_)) => "ngram",
                 Some(field_index::Index::VectorIndex(i)) => match i.metric() {
                     VectorDistanceMetric::Cosine => "cosine",
