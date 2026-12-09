@@ -13,9 +13,6 @@ use utils::dataset::web_pages::{self, TEXTS};
 /// Results per query.
 const K: u32 = 3;
 
-/// The seeded web collection.
-const COLLECTION: &str = "web";
-
 /// `owner` owns the web collection; `customer` is another project. Teardown deletes the
 /// documents of `web_pages::docs(run)`.
 struct Ctx {
@@ -38,11 +35,7 @@ impl Ctx {
     /// Ingests `web_pages::docs(run)` and returns them.
     async fn ingest(&self) -> Vec<Document> {
         let docs = web_pages::docs(&self.run);
-        self.owner
-            .web(COLLECTION)
-            .ingest(docs.clone())
-            .await
-            .unwrap();
+        self.owner.web("latest").ingest(docs.clone()).await.unwrap();
         docs
     }
 
@@ -50,7 +43,7 @@ impl Ctx {
     async fn run_docs(&self) -> Vec<(String, Vec<Document>)> {
         let partitions: Vec<_> = self
             .owner
-            .collection(COLLECTION)
+            .collection("latest")
             .list_partitions(None)
             .await
             .unwrap()
@@ -66,7 +59,7 @@ impl Ctx {
         for p in partitions {
             let docs = self
                 .owner
-                .collection(COLLECTION)
+                .collection("latest")
                 .partition(&p.name)
                 .query(query.clone(), None, Some(ConsistencyLevel::Strong))
                 .await
@@ -104,7 +97,7 @@ impl AsyncTestContext for Ctx {
 
             let ids: Vec<String> = docs.iter().map(|d| d.id().unwrap().to_string()).collect();
             self.owner
-                .collection(COLLECTION)
+                .collection("latest")
                 .partition(&partition)
                 .delete(ids)
                 .await
@@ -149,7 +142,7 @@ async fn search(ctx: &Ctx, #[case] filters: &str, #[case] matches: fn(i64) -> bo
         .iter()
         .map(|text| format!("{text} title:{}{filters}", ctx.run))
         .collect();
-    let results = ctx.owner.web(COLLECTION).search(queries, K).await.unwrap();
+    let results = ctx.owner.web("latest").search(queries, K).await.unwrap();
 
     // Each query returns K documents of this run that pass its filters.
     assert_eq!(results.len(), TEXTS.len());
@@ -172,7 +165,7 @@ async fn search_keeps_query_order(ctx: &Ctx) {
     let missing = format!("{} title:{}", TEXTS[1], Uuid::new_v4().simple());
     let results = ctx
         .owner
-        .web(COLLECTION)
+        .web("latest")
         .search(vec![query.clone(), missing, query], K)
         .await
         .unwrap();
@@ -201,7 +194,7 @@ async fn search_validates(
     #[case] error: Option<&str>,
 ) {
     let n = queries.len();
-    match (ctx.owner.web(COLLECTION).search(queries, k).await, error) {
+    match (ctx.owner.web("latest").search(queries, k).await, error) {
         (Ok(results), None) => assert_eq!(results.len(), n),
         (Err(Error::InvalidArgument(m)), Some(prefix)) => assert!(m.starts_with(prefix), "{m}"),
         (result, _) => panic!("expected {error:?}, got {result:?}"),
@@ -221,7 +214,7 @@ async fn ingest_rejects(
 ) {
     let err = ctx
         .owner_with(headers)
-        .web(COLLECTION)
+        .web("latest")
         .ingest(docs)
         .await
         .unwrap_err();
@@ -239,7 +232,7 @@ async fn forged_web_origin_is_rejected(ctx: &Ctx) {
 
     let err = ctx
         .owner_with(&[("x-topk-request-origin", "web")])
-        .collection(COLLECTION)
+        .collection("latest")
         .partition("p0")
         .upsert(vec![doc])
         .await
@@ -255,7 +248,7 @@ async fn forged_web_origin_is_rejected(ctx: &Ctx) {
 #[ignore = "needs the seeded web collection"]
 async fn unknown_collection_is_not_found(ctx: &Ctx, #[case] customer: bool, #[case] search: bool) {
     let web = match customer {
-        true => ctx.customer.web(COLLECTION),
+        true => ctx.customer.web("latest"),
         false => ctx.owner.web(format!("missing-{}", ctx.run)),
     };
 
