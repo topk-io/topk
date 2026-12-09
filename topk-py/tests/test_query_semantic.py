@@ -1,6 +1,7 @@
 import pytest
 from topk_sdk import error
-from topk_sdk.query import field, fn, match, select
+from topk_sdk.query import field, filter, fn, match, select
+from topk_sdk.schema import semantic_index, text
 
 from . import ProjectContext
 from .utils import dataset
@@ -102,3 +103,18 @@ def test_semantic_index_query_image_field(ctx: ProjectContext):
     )
 
     assert len(result) == 2
+
+
+@pytest.mark.parametrize("inverted_index", ["ngram", "none"])
+def test_semantic_index_without_keyword_index_rejects_text_query(
+    ctx: ProjectContext, inverted_index
+):
+    collection = ctx.client.collections().create(
+        ctx.scope("semantic"),
+        schema={"title": text().index(semantic_index(inverted_index=inverted_index))},
+    )
+
+    with pytest.raises(error.InvalidArgumentError):
+        ctx.client.collection(collection.name).query(
+            filter(match("love", "title")).limit(10)
+        )

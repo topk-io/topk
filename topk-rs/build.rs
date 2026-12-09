@@ -113,6 +113,7 @@ fn build_topk_v1_protos() {
         "topk.control.v1.MultiVectorIndex.skip_smve",
         "topk.control.v1.MultiVectorIndex.encoding_version",
         "topk.control.v1.MultiVectorIndex.prequantized",
+        "topk.control.v1.SemanticIndex.inverted_index",
     ] {
         builder = builder.field_attribute(path, "#[serde(default)]");
     }

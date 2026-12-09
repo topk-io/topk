@@ -6,7 +6,8 @@ use super::Field;
 use crate::import::error::{Error, MAX_IMAGE_BYTES, SEMANTIC_TEXT_LIMIT};
 use crate::import::value::{exact_int, finite, float, floats, int, ints, text};
 use topk_rs::proto::v1::control::{
-    field_type::DataType, field_type_list::ListValueType, field_type_matrix::MatrixValueType,
+    field_index, field_type::DataType, field_type_list::ListValueType,
+    field_type_matrix::MatrixValueType,
 };
 
 impl Field {
@@ -44,7 +45,10 @@ impl Field {
         Ok(match ty {
             DataType::Text(_) => {
                 let mut text = text(value.into_owned())?;
-                if self.schema.as_semantic_index().is_some() {
+                if matches!(
+                    self.schema.index.as_ref().and_then(|i| i.index.as_ref()),
+                    Some(field_index::Index::SemanticIndex(_))
+                ) {
                     if let Some((at, _)) = text.char_indices().nth(SEMANTIC_TEXT_LIMIT) {
                         text.truncate(at);
                     }

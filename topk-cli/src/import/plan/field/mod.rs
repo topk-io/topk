@@ -3,8 +3,8 @@ mod coerce;
 use serde::{Deserialize, Serialize};
 use topk_rs::proto::v1::control::{
     field_index, field_index::Index, field_type::DataType, field_type_list::ListValueType,
-    field_type_matrix::MatrixValueType, FieldSpec, KeywordIndexType, MultiVectorDistanceMetric,
-    MultiVectorQuantization, VectorDistanceMetric,
+    field_type_matrix::MatrixValueType, FieldSpec, InvertedIndexType, KeywordIndexType,
+    MultiVectorDistanceMetric, MultiVectorQuantization, VectorDistanceMetric,
 };
 
 use crate::import::error::Error;
@@ -53,6 +53,9 @@ impl Field {
             (Some(Index::SemanticIndex(want)), Some(Index::SemanticIndex(got))) => {
                 want.model = want.model.clone().or_else(|| got.model.clone());
                 want.embedding_type = want.embedding_type.or(got.embedding_type);
+                if want.inverted_index() == InvertedIndexType::Unspecified {
+                    want.inverted_index = got.inverted_index;
+                }
             }
             (Some(Index::MultiVectorIndex(index)), Some(Index::MultiVectorIndex(got))) => {
                 index.encoding_version = got.encoding_version;

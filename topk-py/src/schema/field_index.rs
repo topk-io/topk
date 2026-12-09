@@ -13,7 +13,9 @@ pub enum FieldIndex {
     VectorIndex {
         metric: VectorDistanceMetric,
     },
-    SemanticIndex {},
+    SemanticIndex {
+        inverted_index: Option<InvertedIndexType>,
+    },
     NGramIndex {},
     MultiVectorIndex {
         metric: MultiVectorDistanceMetric,
@@ -68,6 +70,59 @@ impl From<KeywordIndexType> for topk_rs::proto::v1::control::KeywordIndexType {
     }
 }
 
+impl TryFrom<topk_rs::proto::v1::control::KeywordIndexType> for KeywordIndexType {
+    type Error = topk_rs::Error;
+
+    fn try_from(
+        index_type: topk_rs::proto::v1::control::KeywordIndexType,
+    ) -> Result<Self, Self::Error> {
+        match index_type {
+            topk_rs::proto::v1::control::KeywordIndexType::Text => Ok(KeywordIndexType::Text),
+            topk_rs::proto::v1::control::KeywordIndexType::Exact => Ok(KeywordIndexType::Exact),
+            topk_rs::proto::v1::control::KeywordIndexType::Unspecified => Err(
+                topk_rs::Error::InvalidArgument("unspecified keyword index type".into()),
+            ),
+        }
+    }
+}
+
+#[pyclass(eq, eq_int, from_py_object)]
+#[derive(Debug, Clone, PartialEq)]
+pub enum InvertedIndexType {
+    Keyword,
+    Ngram,
+    None,
+}
+
+impl From<InvertedIndexType> for topk_rs::proto::v1::control::InvertedIndexType {
+    fn from(inverted_index: InvertedIndexType) -> Self {
+        match inverted_index {
+            InvertedIndexType::Keyword => topk_rs::proto::v1::control::InvertedIndexType::Keyword,
+            InvertedIndexType::Ngram => topk_rs::proto::v1::control::InvertedIndexType::Ngram,
+            InvertedIndexType::None => topk_rs::proto::v1::control::InvertedIndexType::None,
+        }
+    }
+}
+
+impl TryFrom<topk_rs::proto::v1::control::InvertedIndexType> for InvertedIndexType {
+    type Error = topk_rs::Error;
+
+    fn try_from(
+        inverted_index: topk_rs::proto::v1::control::InvertedIndexType,
+    ) -> Result<Self, Self::Error> {
+        match inverted_index {
+            topk_rs::proto::v1::control::InvertedIndexType::Keyword => {
+                Ok(InvertedIndexType::Keyword)
+            }
+            topk_rs::proto::v1::control::InvertedIndexType::Ngram => Ok(InvertedIndexType::Ngram),
+            topk_rs::proto::v1::control::InvertedIndexType::None => Ok(InvertedIndexType::None),
+            topk_rs::proto::v1::control::InvertedIndexType::Unspecified => Err(
+                topk_rs::Error::InvalidArgument("unspecified inverted index type".into()),
+            ),
+        }
+    }
+}
+
 #[pyclass(eq, eq_int, from_py_object)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum MultiVectorDistanceMetric {
@@ -117,7 +172,10 @@ impl Into<topk_rs::proto::v1::control::FieldIndex> for FieldIndex {
             FieldIndex::VectorIndex { metric } => {
                 topk_rs::proto::v1::control::FieldIndex::vector(metric.into())
             }
-            FieldIndex::SemanticIndex {} => topk_rs::proto::v1::control::FieldIndex::semantic(),
+            FieldIndex::SemanticIndex { inverted_index } => {
+                topk_rs::proto::v1::control::FieldIndex::semantic()
+                    .inverted_index(inverted_index.map(Into::into).unwrap_or_default())
+            }
             FieldIndex::NGramIndex {} => topk_rs::proto::v1::control::FieldIndex::ngram(),
             FieldIndex::MultiVectorIndex {
                 metric,
@@ -143,16 +201,9 @@ impl From<topk_rs::proto::v1::control::FieldIndex> for FieldIndex {
         };
         match index {
             topk_rs::proto::v1::control::field_index::Index::KeywordIndex(keyword_index) => {
-                FieldIndex::KeywordIndex {
-                    index_type: match keyword_index.index_type() {
-                        topk_rs::proto::v1::control::KeywordIndexType::Text => {
-                            KeywordIndexType::Text
-                        }
-                        topk_rs::proto::v1::control::KeywordIndexType::Exact => {
-                            KeywordIndexType::Exact
-                        }
-                        _ => return FieldIndex::Unknown(),
-                    },
+                match keyword_index.index_type().try_into() {
+                    Ok(index_type) => FieldIndex::KeywordIndex { index_type },
+                    Err(_) => FieldIndex::Unknown(),
                 }
             }
             topk_rs::proto::v1::control::field_index::Index::VectorIndex(vector_index) => {
@@ -174,8 +225,10 @@ impl From<topk_rs::proto::v1::control::FieldIndex> for FieldIndex {
                     },
                 }
             }
-            topk_rs::proto::v1::control::field_index::Index::SemanticIndex(_) => {
-                FieldIndex::SemanticIndex {}
+            topk_rs::proto::v1::control::field_index::Index::SemanticIndex(semantic_index) => {
+                FieldIndex::SemanticIndex {
+                    inverted_index: semantic_index.inverted_index().try_into().ok(),
+                }
             }
             topk_rs::proto::v1::control::field_index::Index::NgramIndex(_) => {
                 FieldIndex::NGramIndex {}

@@ -52,12 +52,7 @@ impl FieldIndex {
 
     pub fn semantic() -> FieldIndex {
         FieldIndex {
-            index: Some(field_index::Index::SemanticIndex(SemanticIndex {
-                #[allow(deprecated)]
-                model: None,
-                #[allow(deprecated)]
-                embedding_type: None,
-            })),
+            index: Some(field_index::Index::SemanticIndex(SemanticIndex::default())),
         }
     }
 
@@ -67,6 +62,40 @@ impl FieldIndex {
             mvi.skip_smve = true;
         }
         self
+    }
+
+    /// Inverted index built over the raw text of a semantic index.
+    pub fn inverted_index(mut self, inverted_index: InvertedIndexType) -> Self {
+        if let Some(field_index::Index::SemanticIndex(si)) = self.index.as_mut() {
+            si.inverted_index = inverted_index.into();
+        }
+        self
+    }
+}
+
+impl FromStr for InvertedIndexType {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.to_ascii_lowercase().as_str() {
+            "keyword" => Ok(Self::Keyword),
+            "ngram" => Ok(Self::Ngram),
+            "none" => Ok(Self::None),
+            other => Err(Error::InvalidArgument(format!(
+                "invalid inverted index type `{other}`, expected: keyword | ngram | none"
+            ))),
+        }
+    }
+}
+
+impl Display for InvertedIndexType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Unspecified => "unspecified",
+            Self::Keyword => "keyword",
+            Self::Ngram => "ngram",
+            Self::None => "none",
+        })
     }
 }
 

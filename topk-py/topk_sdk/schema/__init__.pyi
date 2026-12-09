@@ -401,11 +401,16 @@ def keyword_index(type: typing.Literal["text", "exact"] = "text") -> FieldIndex:
     """
     ...
 
-def semantic_index() -> FieldIndex:
+def semantic_index(
+    inverted_index: typing.Optional[typing.Literal["keyword", "ngram", "none"]] = None,
+) -> FieldIndex:
     """
     Create a [FieldIndex](https://docs.topk.io/sdk/topk-py/schema#FieldIndex) type for `semantic_index` values.
 
-    `semantic_index()` also supports BM25 keyword search.
+    On text fields, `semantic_index()` also builds an inverted index over the raw text:
+    - `keyword` (default) - supports BM25 keyword search
+    - `ngram` - accelerates `contains` and `regexp_match` filters
+    - `none` - no inverted index
 
     Example:
 
@@ -413,7 +418,8 @@ def semantic_index() -> FieldIndex:
     from topk_sdk.schema import text, semantic_index
 
     client.collections().create("books", schema={
-        "title": text().index(semantic_index())
+        "title": text().index(semantic_index()),
+        "body": text().index(semantic_index(inverted_index="ngram")),
     })
     ```
     """

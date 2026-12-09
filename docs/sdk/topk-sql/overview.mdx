@@ -638,7 +638,7 @@ CREATE TABLE [IF NOT EXISTS] <table> (
 | Method | Applies to | Options |
 |--------|------------|---------|
 | `keyword_index()` | `TEXT`, `VARCHAR` | type: `text` (default) — tokenized before indexing<br/>`exact` — indexed as a single term |
-| `semantic_index()` | `TEXT`, `VARCHAR` | — |
+| `semantic_index()` | `TEXT`, `VARCHAR`, `IMAGE` | inverted_index (text only): `keyword` (default) — BM25 keyword search<br/>`ngram` — accelerates `contains` and `regexp_match`<br/>`none` — no inverted index |
 | `ngram_index()` | `TEXT`, `VARCHAR` | — |
 | `vector_index()` | `*_vector(n)`, `*_sparse_vector` | metric: `cosine`, `dot_product`, `euclidean`, `hamming` |
 | `multi_vector_index()` | `*_matrix(n)` | metric: `maxsim`<br/>quantization: `1bit`, `2bit`, `scalar`<br/>width, top_k |

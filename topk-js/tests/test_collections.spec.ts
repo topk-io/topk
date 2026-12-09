@@ -5,11 +5,13 @@ import {
   bytes,
   f32Vector,
   float,
+  image,
   int,
   keywordIndex,
   matrix,
   multiVectorIndex,
   ngramIndex,
+  semanticIndex,
   text,
   u8Vector,
   vectorIndex,
@@ -155,6 +157,40 @@ describe("Collections", () => {
       type: "NGramIndex",
     });
   });
+
+  test.each([undefined, "keyword", "ngram", "none"] as const)(
+    "collection schema with semantic inverted index %s round trip",
+    async (invertedIndex) => {
+      const ctx = getContext();
+      const collection = await ctx.createCollection("test", {
+        title: text().index(semanticIndex({ invertedIndex })),
+      });
+
+      const fetched = await ctx.client.collections().get(collection.name);
+
+      expect(collection.schema.title.index).toEqual({
+        type: "SemanticIndex",
+        invertedIndex,
+      });
+      expect(fetched.schema.title.index).toEqual({
+        type: "SemanticIndex",
+        invertedIndex,
+      });
+    }
+  );
+
+  test.each(["keyword", "ngram"] as const)(
+    "semantic inverted index %s on image",
+    async (invertedIndex) => {
+      const ctx = getContext();
+
+      await expect(
+        ctx.client.collections().create(ctx.scope("test"), {
+          cover: image().index(semanticIndex({ invertedIndex })),
+        })
+      ).rejects.toThrow(/InvalidSemanticIndex { field: \"cover\"/);
+    }
+  );
 
   test("create collection with invalid schema", async () => {
     const ctx = getContext();

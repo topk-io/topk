@@ -1,7 +1,7 @@
 import { readFileSync } from "fs";
 import { join } from "path";
 import { image as dataImage } from "../lib/data";
-import { field, fn, match, select } from "../lib/query";
+import { field, filter, fn, match, select } from "../lib/query";
 import { image, int, semanticIndex, text } from "../lib/schema";
 import { newProjectContext, ProjectContext } from "./setup";
 
@@ -362,4 +362,20 @@ describe("Semantic Index", () => {
 
     expect(result.length).toBe(2);
   });
+
+  test.each(["ngram", "none"] as const)(
+    "semantic index with %s inverted index rejects text query",
+    async (invertedIndex) => {
+      const ctx = getContext();
+      const collection = await ctx.createCollection("semantic", {
+        title: text().index(semanticIndex({ invertedIndex })),
+      });
+
+      await expect(
+        ctx.client
+          .collection(collection.name)
+          .query(filter(match("love", { field: "title" })).limit(10))
+      ).rejects.toThrow("invalid argument");
+    }
+  );
 });

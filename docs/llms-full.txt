@@ -3708,6 +3708,34 @@ CREATE TABLE books (
 
 </CodeGroup>
 
+On text fields, `semantic_index()` also builds an inverted index over the raw text. The `inverted_index` option selects it:
+
+- `keyword` (default) - supports BM25 keyword search, like [`keyword_index()`](#keyword-index)
+- `ngram` - accelerates `contains` and `regexp_match` filters, like [`ngram_index()`](#ngram-index)
+- `none` - no inverted index
+
+<CodeGroup>
+
+```python Python
+schema = {
+    "title": text().index(semantic_index(inverted_index="ngram")),
+}
+```
+
+```typescript Javascript
+const schema = {
+  title: text().index(semanticIndex({ invertedIndex: "ngram" })),
+};
+```
+
+```sql SQL
+CREATE TABLE books (
+  title TEXT INDEX semantic_index(inverted_index = 'ngram')
+);
+```
+
+</CodeGroup>
+
 See [semantic_index()](../sdk/topk-py/schema#semantic-index) for details.
 
 ###### NGram Index
@@ -6458,7 +6486,7 @@ topk import books.parquet --to books --rename raw_body=body -f body=semantic --e
 | choice | values |
 | --- | --- |
 | type | `text` `int` `float` `bool` `bytes` `image` `timestamp` `text_list` `int_list` `float_list` |
-| index | `keyword` `semantic` `ngram`, alone or after a type: `text_list:keyword`, `image:semantic` |
+| index | `keyword` `semantic` `ngram`, alone or after a type: `text_list:keyword`, `image:semantic`. `semantic[:keyword\|ngram\|none]` picks the inverted index on text (default `keyword`) |
 | vector | `vector[:<dim>][:cosine\|euclidean\|dot_product\|hamming]`, `matrix[:<cols>][:maxsim]`, `sparse[:dot_product]` |
 
 Every column is imported. `-f` sets a field's type or index, and `--exclude` leaves fields out. Both use names after `--rename`; `--exclude` also accepts the source column name. A column with no TopK type, such as a list of booleans, structs or timestamps, fails the plan until it is excluded, or given a type with `-f` where one applies. The document ID is always read separately. A field name cannot start with `_`, so a source field such as `_lang` imports as `lang` and the plan shows `lang ← _lang`; `--rename` gives it another name. For MongoDB, Elasticsearch and TopK sources, a field outside the plan, such as one the discovery sample or the index mapping missed, is written as read; `--exclude`, `-f` and `--rename` accept such fields, and an existing collection's declared fields are read from each row, so a row without a required one fails. Files and databases list every column, so a name that is not a column is an error. A semantic index on text shortens stored values over 32,768 characters; the preview warns about this. Other text is not shortened.
@@ -10842,12 +10870,15 @@ client.collections().create("books", schema={
 ##### semantic_index()
 
 ```python
-semantic_index() -> FieldIndex
+semantic_index(inverted_index: Optional[Literal['keyword', 'ngram', 'none']] = None) -> FieldIndex
 ```
 
 Create a [FieldIndex](/sdk/topk-py/schema#FieldIndex) type for `semantic_index` values.
 
-`semantic_index()` also supports BM25 keyword search.
+On text fields, `semantic_index()` also builds an inverted index over the raw text:
+- `keyword` (default) - supports BM25 keyword search
+- `ngram` - accelerates `contains` and `regexp_match` filters
+- `none` - no inverted index
 
 Example:
 
@@ -10855,9 +10886,16 @@ Example:
 from topk_sdk.schema import text, semantic_index
 
 client.collections().create("books", schema={
-    "title": text().index(semantic_index())
+    "title": text().index(semantic_index()),
+    "body": text().index(semantic_index(inverted_index="ngram")),
 })
 ```
+
+**Parameters**
+
+| Parameter | Type |
+| --------- | ---- |
+| `inverted_index` | Optional[Literal['keyword', 'ngram', 'none']] |
 
 **Returns**
 
@@ -14707,12 +14745,15 @@ await client.collections().create("books", {
 ##### semanticIndex()
 
 ```ts
-function semanticIndex(): FieldIndex;
+function semanticIndex(options?: SemanticIndexOptions): FieldIndex;
 ```
 
 Creates a [FieldIndex](https://docs.topk.io/sdk/topk-js/schema#FieldIndex) type for `semantic_index` values.
 
-`semanticIndex()` also supports BM25 keyword search.
+On text fields, `semanticIndex()` also builds an inverted index over the raw text:
+- `keyword` (default) - supports BM25 keyword search
+- `ngram` - accelerates `contains` and `regexp_match` filters
+- `none` - no inverted index
 
 Example:
 
@@ -14720,9 +14761,16 @@ Example:
 import { text, semanticIndex } from "topk-js/schema";
 
 await client.collections().create("books", {
-  title: text().index(semanticIndex())
+  title: text().index(semanticIndex()),
+  body: text().index(semanticIndex({ invertedIndex: "ngram" }))
 });
 ```
+
+**Parameters**
+
+| Parameter | Type |
+| ------ | ------ |
+| `options?` | [`SemanticIndexOptions`](/sdk/topk-js/Namespace.schema#semanticindexoptions) |
 
 **Returns**
 
@@ -15021,6 +15069,18 @@ including the distance metric to use.
 
 ***
 
+##### SemanticIndexOptions
+
+Options for semantic index specifications.
+
+**Properties**
+
+| Property | Type | Description |
+| ------ | ------ | ------ |
+| <a id="property-invertedindex"></a> `invertedIndex?` | [`InvertedIndexType`](/sdk/topk-js/Namespace.schema#invertedindextype) | Inverted index built over the raw text: `keyword` (default), `ngram` or `none` |
+
+***
+
 ##### VectorIndexOptions
 
 Options for vector index specifications.
@@ -15050,6 +15110,14 @@ including the required dimension parameter.
 | <a id="property-dimension-1"></a> `dimension` | `number` | The dimension of the vector |
 
 #### Type Aliases
+
+##### InvertedIndexType
+
+```ts
+type InvertedIndexType = "keyword" | "ngram" | "none";
+```
+
+***
 
 ##### KeywordIndexType
 
@@ -15738,7 +15806,7 @@ CREATE TABLE [IF NOT EXISTS] <table> (
 | Method | Applies to | Options |
 |--------|------------|---------|
 | `keyword_index()` | `TEXT`, `VARCHAR` | type: `text` (default) — tokenized before indexing<br/>`exact` — indexed as a single term |
-| `semantic_index()` | `TEXT`, `VARCHAR` | — |
+| `semantic_index()` | `TEXT`, `VARCHAR`, `IMAGE` | inverted_index (text only): `keyword` (default) — BM25 keyword search<br/>`ngram` — accelerates `contains` and `regexp_match`<br/>`none` — no inverted index |
 | `ngram_index()` | `TEXT`, `VARCHAR` | — |
 | `vector_index()` | `*_vector(n)`, `*_sparse_vector` | metric: `cosine`, `dot_product`, `euclidean`, `hamming` |
 | `multi_vector_index()` | `*_matrix(n)` | metric: `maxsim`<br/>quantization: `1bit`, `2bit`, `scalar`<br/>width, top_k |
