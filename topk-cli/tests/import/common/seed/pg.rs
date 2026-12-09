@@ -35,6 +35,7 @@ impl Pg {
         Temp {
             pg,
             names: tables.iter().map(|(name, _)| name.clone()).collect(),
+            schema: None,
         }
     }
 
@@ -51,6 +52,7 @@ impl Pg {
 pub struct Temp {
     pg: Pg,
     names: Vec<String>,
+    pub schema: Option<String>,
 }
 
 impl Drop for Temp {
@@ -60,6 +62,12 @@ impl Drop for Temp {
                 .pg
                 .conn
                 .execute_batch(&format!("DROP TABLE IF EXISTS p.{name};"));
+        }
+        if let Some(schema) = &self.schema {
+            self.pg
+                .conn
+                .execute_batch(&format!("DROP SCHEMA p.{schema};"))
+                .expect("drop schema");
         }
     }
 }
