@@ -37,7 +37,7 @@ impl Sink for Parquet {
             None => self.dir.clone(),
         };
         tokio::task::spawn_blocking(move || {
-            let (fields, columns) = columns(docs.into_iter().map(|doc| Some(doc.fields)))?;
+            let (fields, columns) = columns("", docs.into_iter().map(|doc| Some(doc.fields)))?;
             let batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns)?;
 
             fs::create_dir_all(&dir)?;
@@ -59,6 +59,7 @@ impl Sink for Parquet {
 
 /// One nullable column per name in `rows`, typed by its first value; rows without it hold null.
 fn columns(
+    parent: &str,
     rows: impl ExactSizeIterator<Item = Option<HashMap<String, Value>>>,
 ) -> Result<(Fields, Vec<ArrayRef>), Error> {
     let len = rows.len();
@@ -74,7 +75,12 @@ fn columns(
     let (fields, columns): (Vec<Field>, Vec<ArrayRef>) = cells
         .into_iter()
         .map(|(name, cells)| {
-            let column = column(&name, cells)?;
+            let path = if parent.is_empty() {
+                name.clone()
+            } else {
+                format!("{parent}.{name}")
+            };
+            let column = column(&path, cells)?;
             Ok((Field::new(name, column.data_type().clone(), true), column))
         })
         .collect::<Result<Vec<_>, Error>>()?
@@ -133,7 +139,11 @@ fn column(name: &str, cells: Vec<Option<value::Value>>) -> Result<ArrayRef, Erro
         Some(value::Value::Struct(_)) => {
             let rows = cells!(Struct(v) => v.fields);
             let nulls = NullBuffer::from(rows.iter().map(Option::is_some).collect::<Vec<_>>());
-            let (fields, columns) = columns(rows.into_iter())?;
+            let (fields, columns) = columns(name, rows.into_iter())?;
+            ensure!(
+                !fields.is_empty(),
+                "field {name:?}: Parquet cannot store a struct with no fields"
+            );
             Arc::new(StructArray::try_new(fields, columns, Some(nulls))?)
         }
         // CONVENTION: sparse → STRUCT{indices: LIST, values: LIST}
