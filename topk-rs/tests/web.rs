@@ -148,7 +148,7 @@ async fn search(ctx: &Ctx, #[case] filters: &str, #[case] matches: fn(i64) -> bo
     assert_eq!(results.len(), TEXTS.len());
     for docs in &results {
         assert_eq!(docs.len(), K as usize, "{docs:?}");
-        assert_fields!(docs, ["_id", "_score", "text", "url", "title", "date"]);
+        assert_fields!(docs, ["_id", "score", "text", "url", "title", "date"]);
         for doc in docs {
             assert_eq!(doc.fields["title"], Value::string(&ctx.run), "{doc:?}");
             assert!(matches(doc.fields["date"].as_i64().unwrap()), "{doc:?}");
