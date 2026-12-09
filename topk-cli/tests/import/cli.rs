@@ -289,6 +289,22 @@ async fn previews_carry_no_credentials(ctx: &Ctx) {
 }
 
 #[rstest_ctx(Ctx)]
+async fn failed_import_requests_source_credentials(ctx: &Ctx) {
+    let src = ctx.src().seed(Backend::Postgres, books()).await;
+    let dst = ctx.dest();
+
+    let run = topk!(ctx, "import {src} --to {dst} -f author=int --yes");
+
+    assert_ne!(run.code, 0, "{run:?}");
+    assert!(run.stderr.contains("cannot coerce"), "{run:?}");
+    assert!(
+        run.stderr.contains("topk import SOURCE --resume "),
+        "{run:?}"
+    );
+    assert!(!format!("{run:?}").contains("postgres:postgres"), "{run:?}");
+}
+
+#[rstest_ctx(Ctx)]
 #[case::semantic_json(
     "SELECT 'one' AS id, repeat('a', 32769) AS body",
     "-o json",

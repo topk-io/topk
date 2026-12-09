@@ -57,16 +57,26 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
             );
             // A topk:// source without a project reads from the destination's project, or the
             // selected one for a parquet destination.
-            if let Uri::Topk { project: None, .. } = &uri {
-                let project = args.scope.project_id(&config).await?;
+            let to = if let Uri::Topk { project: None, .. } = &uri {
+                let to = args.destination(&config).await?;
+                let project = match to.scope() {
+                    Some(scope) => scope.project_id.clone(),
+                    None => args.scope.project_id(&config).await?,
+                };
                 uri = uri.with_project(&project);
-            }
+                Some(to)
+            } else {
+                None
+            };
 
             let (options, execute) = args.opts(None)?;
             let requested = uri.clone();
             let source = connect_source(&config, uri).await?;
             source.discover(args.plan.sample_files).await?;
-            let to = args.destination(&config).await?;
+            let to = match to {
+                Some(to) => to,
+                None => args.destination(&config).await?,
+            };
             if let Uri::Topk {
                 project: Some(project),
                 collection,
