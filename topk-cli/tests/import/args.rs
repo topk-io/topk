@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use clap::{Args, Command};
 use rstest::rstest;
 use topk::commands::import::ImportArgs;
@@ -202,8 +204,20 @@ fn path_destination(#[case] flags: &str, #[case] refused: bool) -> anyhow::Resul
 #[case::default_sink("", To::Collection("c".into()))]
 #[case::ordinary_sink("--sink topk", To::Collection("c".into()))]
 #[case::web_sink("--sink web", To::Web("c".into()))]
-#[case::parquet_sink("--sink parquet", To::Parquet("c".into()))]
 fn sink_selection(#[case] flags: &str, #[case] expected: To) -> anyhow::Result<()> {
     assert_eq!(args!("x.parquet --to c {flags}")?.destination()?, expected);
+    Ok(())
+}
+
+/// A parquet destination is saved absolute, so `--resume` from another directory writes to it.
+#[rstest]
+#[case::relative("c", std::env::current_dir().unwrap().join("c"))]
+#[case::home("~/c", dirs::home_dir().unwrap().join("c"))]
+#[case::absolute(std::env::temp_dir().join("c").display().to_string(), std::env::temp_dir().join("c"))]
+fn parquet_destination(#[case] to: String, #[case] expected: PathBuf) -> anyhow::Result<()> {
+    assert_eq!(
+        args!("x.parquet --sink parquet --to {to}")?.destination()?,
+        To::Parquet(expected)
+    );
     Ok(())
 }

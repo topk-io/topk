@@ -187,7 +187,7 @@ impl ImportArgs {
         Ok(match self.sink {
             Sink::Topk => To::Collection(collection_name(to)?),
             Sink::Web => To::Web(collection_name(to)?),
-            Sink::Parquet => To::Parquet(to.into()),
+            Sink::Parquet => To::Parquet(std::path::absolute(&*shellexpand::tilde(to))?),
         })
     }
 }
