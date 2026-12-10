@@ -8,7 +8,7 @@ use duckdb::arrow::array::{
     Int32Array, Int64Array, Int8Array, ListArray, NullArray, StringArray, StructArray, UInt32Array,
     UInt64Array, UInt8Array,
 };
-use duckdb::arrow::buffer::{NullBuffer, OffsetBuffer};
+use duckdb::arrow::buffer::OffsetBuffer;
 use duckdb::arrow::compute::concat;
 use duckdb::arrow::datatypes::{DataType, Field, Fields, Schema};
 use duckdb::arrow::record_batch::RecordBatch;
@@ -83,9 +83,7 @@ fn columns(
             let column = column(&path, cells)?;
             Ok((Field::new(name, column.data_type().clone(), true), column))
         })
-        .collect::<Result<Vec<_>, Error>>()?
-        .into_iter()
-        .unzip();
+        .collect::<Result<_, Error>>()?;
     Ok((fields.into(), columns))
 }
 
@@ -122,7 +120,7 @@ fn column(name: &str, cells: Vec<Option<value::Value>>) -> Result<ArrayRef, Erro
                     image::Data::Jpeg(bytes) | image::Data::Png(bytes) => Some(bytes),
                 })
                 .collect();
-            let nulls = NullBuffer::from(bytes.iter().map(Option::is_some).collect::<Vec<_>>());
+            let nulls = bytes.iter().map(Option::is_some).collect();
             let len = bytes.len();
             Arc::new(StructArray::try_new(
                 Fields::from(vec![
@@ -138,7 +136,7 @@ fn column(name: &str, cells: Vec<Option<value::Value>>) -> Result<ArrayRef, Erro
         }
         Some(value::Value::Struct(_)) => {
             let rows = cells!(Struct(v) => v.fields);
-            let nulls = NullBuffer::from(rows.iter().map(Option::is_some).collect::<Vec<_>>());
+            let nulls = rows.iter().map(Option::is_some).collect();
             let (fields, columns) = columns(name, rows.into_iter())?;
             ensure!(
                 !fields.is_empty(),
@@ -168,7 +166,7 @@ fn column(name: &str, cells: Vec<Option<value::Value>>) -> Result<ArrayRef, Erro
             .into_iter()
             .map(|cell| cell.map_or((None, None), |(i, v)| (Some(i), Some(v))))
             .unzip();
-            let nulls = NullBuffer::from(indices.iter().map(Option::is_some).collect::<Vec<_>>());
+            let nulls = indices.iter().map(Option::is_some).collect();
             let indices = list(name, indices)?;
             let values = list(name, values)?;
             Arc::new(StructArray::try_new(
@@ -254,7 +252,7 @@ fn list(name: &str, cells: Vec<Option<ArrayRef>>) -> Result<ArrayRef, Error> {
             .iter()
             .map(|cell| cell.as_ref().map_or(0, |cell| cell.len())),
     );
-    let nulls = NullBuffer::from(cells.iter().map(Option::is_some).collect::<Vec<_>>());
+    let nulls = cells.iter().map(Option::is_some).collect();
     let field = Field::new_list_field(values.data_type().clone(), true);
     Ok(Arc::new(ListArray::try_new(
         Arc::new(field),

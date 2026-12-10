@@ -22,20 +22,20 @@ async fn reimports(ctx: &Ctx, #[case] flags: &str, #[case] parts: &str) -> anyho
     let plan = ctx.plan(&source, spec!("{flags}"), None).await?;
     let sent = by_id(&plan, &source).await?;
 
-    let options = opts!(ctx, "--batch-bytes 1B --concurrency 1");
-    let sink = Parquet {
-        dir: ctx.path("out"),
-    };
-    let outcome = ctx
-        .offline(plan, options.0)
-        .await?
-        .execute(source, sink, RetryConfig::default(), options.1)
-        .drain()
-        .await?;
+    let result = anon!(
+        ctx,
+        "import {} --sink parquet --to {} {flags} --batch-bytes 1B --concurrency 1 --yes -o json",
+        source.locator(),
+        ctx.path("out").display()
+    );
+    assert_eq!(result.code, 0, "{result:?}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&result.stdout)?,
+        serde_json::to_value(Outcome::default().success(4))?
+    );
 
     let source = ctx.connect(ctx.src().glob(parts)).await;
     let plan = ctx.plan(&source, spec!(), None).await?;
-    assert_eq!(outcome, Outcome::default().success(4));
     assert_eq!(by_id(&plan, &source).await?, sent);
     Ok(())
 }
@@ -105,42 +105,26 @@ async fn value_types(ctx: &Ctx) -> anyhow::Result<()> {
 }
 
 #[rstest_ctx(Ctx)]
-async fn refuses_mixed_types(ctx: &Ctx) {
+#[case::mixed_types(
+    vec![doc!("_id" => "a", "x" => 1_i64), doc!("_id" => "b", "x" => "one")],
+    "field \"x\" holds values of different types"
+)]
+#[case::empty_struct(
+    vec![doc!("_id" => "a", "meta" => Value::r#struct(Vec::<(String, Value)>::new()))],
+    "field \"meta\": Parquet cannot store a struct with no fields"
+)]
+#[case::nested_empty_struct(
+    vec![doc!("_id" => "a", "meta" => Value::r#struct([("inner", Value::r#struct(Vec::<(String, Value)>::new()))]))],
+    "field \"meta.inner\": Parquet cannot store a struct with no fields"
+)]
+async fn refuses_values(ctx: &Ctx, #[case] docs: Vec<Document>, #[case] message: &str) {
     let sink = Parquet {
         dir: ctx.path("out"),
     };
-    let docs = vec![
-        doc!("_id" => "a", "x" => 1_i64),
-        doc!("_id" => "b", "x" => "one"),
-    ];
 
     let error = refused(sink.write(None, docs).await);
 
-    assert!(
-        error.contains("field \"x\" holds values of different types"),
-        "{error}"
-    );
-}
-
-#[rstest_ctx(Ctx)]
-#[case::top_level(Value::r#struct(Vec::<(String, Value)>::new()), "meta")]
-#[case::nested_field(Value::r#struct([("inner", Value::r#struct(Vec::<(String, Value)>::new()))]), "meta.inner")]
-async fn refuses_empty_structs(ctx: &Ctx, #[case] value: Value, #[case] field: &str) {
-    let sink = Parquet {
-        dir: ctx.path("out"),
-    };
-
-    let error = refused(
-        sink.write(None, vec![doc!("_id" => "a", "meta" => value)])
-            .await,
-    );
-
-    assert!(
-        error.contains(&format!(
-            "field {field:?}: Parquet cannot store a struct with no fields"
-        )),
-        "{error}"
-    );
+    assert!(error.contains(message), "{error}");
     assert!(!ctx.path("out").exists());
 }
 
