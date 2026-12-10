@@ -10,7 +10,7 @@ use topk_rs::{doc, schema};
 
 use crate::import::common::books;
 use crate::import::common::seed::pg::Pg;
-use crate::import::common::seed::Backend;
+use crate::import::common::seed::{object, Backend};
 use crate::import::common::{Ctx, Output};
 
 #[rstest_ctx(Ctx)]
@@ -241,10 +241,8 @@ async fn bare_scheme_connects_from_environment(
     #[case] env: &str,
     #[case] scheme: &str,
 ) {
-    let object = match ctx.src().seed(backend, books()).await {
-        Uri::Postgres { object, .. } | Uri::Mongo { object, .. } => object,
-        uri => panic!("{uri}"),
-    };
+    let src = ctx.src().seed(backend, books()).await;
+    let object = object(&src);
     let dst = ctx.dest();
 
     let run = topk!(
@@ -265,10 +263,8 @@ async fn bare_scheme_connects_from_environment(
 
 #[rstest_ctx(Ctx)]
 async fn previews_carry_no_credentials(ctx: &Ctx) {
-    let object = match ctx.src().seed(Backend::Postgres, books()).await {
-        Uri::Postgres { object, .. } => object,
-        uri => panic!("{uri}"),
-    };
+    let src = ctx.src().seed(Backend::Postgres, books()).await;
+    let object = object(&src);
     let dst = ctx.dest();
 
     let run = topk!(ctx, "import {}#{object} --to {dst} --dry-run", Pg::URL);
@@ -291,9 +287,14 @@ async fn previews_carry_no_credentials(ctx: &Ctx) {
 #[rstest_ctx(Ctx)]
 async fn failed_import_requests_source_credentials(ctx: &Ctx) {
     let src = ctx.src().seed(Backend::Postgres, books()).await;
+    let object = object(&src);
     let dst = ctx.dest();
 
-    let run = topk!(ctx, "import {src} --to {dst} -f author=int --yes");
+    let run = topk!(
+        ctx,
+        "import {}#{object} --to {dst} -f author=int --yes",
+        Pg::URL
+    );
 
     assert_ne!(run.code, 0, "{run:?}");
     assert!(run.stderr.contains("cannot coerce"), "{run:?}");
