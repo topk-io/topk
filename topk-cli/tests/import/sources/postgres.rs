@@ -13,9 +13,9 @@ use crate::import::common::{after, refused, Ctx};
 fn catalog(base: &str) -> anyhow::Result<Temp> {
     Pg::new()?
         .conn
-        .execute_batch("CREATE SCHEMA IF NOT EXISTS p.other;")?;
+        .execute_batch(&format!("CREATE SCHEMA p.{base};"))?;
     let columns = "(id INTEGER PRIMARY KEY, title TEXT)";
-    Ok(Pg::temp(&[
+    let mut tables = Pg::temp(&[
         (
             format!("public.{base}_keyed"),
             "(sku TEXT PRIMARY KEY, title TEXT)",
@@ -33,10 +33,12 @@ fn catalog(base: &str) -> anyhow::Result<Temp> {
             "(sku TEXT UNIQUE, title TEXT)",
         ),
         (format!("public.{base}"), columns),
-        (format!("other.{base}"), columns),
+        (format!("{base}.{base}"), columns),
         (format!("public.\"{base} x\""), columns),
         (format!("public.{base}_x"), columns),
-    ]))
+    ]);
+    tables.schema = Some(base.to_string());
+    Ok(tables)
 }
 
 #[rstest_ctx(Ctx)]
@@ -45,7 +47,7 @@ fn catalog(base: &str) -> anyhow::Result<Temp> {
 #[case::nullable_unique("public.{base}_nullable", None, &["sku", "title"])]
 #[case::composite_key("public.{base}_composite", None, &["a", "b", "title"])]
 #[case::public_schema("public.{base}", Some("id"), &["id", "title"])]
-#[case::other_schema("other.{base}", Some("id"), &["id", "title"])]
+#[case::other_schema("{base}.{base}", Some("id"), &["id", "title"])]
 #[case::space_in_name("public.{base} x", Some("id"), &["id", "title"])]
 #[case::underscore_in_name("public.{base}_x", Some("id"), &["id", "title"])]
 async fn catalog_metadata(
@@ -98,7 +100,7 @@ async fn catalog_refusals(
 async fn connect_errors_redact_the_password() -> Result<(), Error> {
     let src: Uri = "postgres://u:hunter2@127.0.0.1:1/db#orders".parse()?;
 
-    let plan = Plan::build(&Source::connect(src).await?, "c", &spec!(), None).await;
+    let plan = Plan::build(&Source::connect(src).await?, &spec!(), None).await;
 
     let error = refused(plan);
     assert!(!error.contains("hunter2"), "{error}");

@@ -16,11 +16,7 @@ use crate::import::common::{books, refused, Ctx, Refused};
 struct Collected(Arc<Mutex<BTreeMap<String, (Option<String>, Document)>>>);
 
 impl Sink for Collected {
-    async fn write(
-        &self,
-        partition: Option<&str>,
-        docs: Vec<Document>,
-    ) -> Result<(), topk_rs::Error> {
+    async fn write(&self, partition: Option<&str>, docs: Vec<Document>) -> Result<(), Error> {
         tokio::task::yield_now().await;
         let mut collected = self.0.lock().unwrap();
         for doc in docs {
@@ -38,14 +34,10 @@ impl Sink for Collected {
 struct PendingWrites(mpsc::UnboundedSender<oneshot::Sender<Result<(), topk_rs::Error>>>);
 
 impl Sink for PendingWrites {
-    async fn write(
-        &self,
-        _partition: Option<&str>,
-        _docs: Vec<Document>,
-    ) -> Result<(), topk_rs::Error> {
+    async fn write(&self, _partition: Option<&str>, _docs: Vec<Document>) -> Result<(), Error> {
         let (ack, done) = oneshot::channel();
         self.0.send(ack).unwrap();
-        done.await.unwrap()
+        Ok(done.await.unwrap()?)
     }
 }
 
@@ -155,30 +147,6 @@ async fn write_deadline_keeps_checkpoint(ctx: &Ctx, #[case] retry: bool) -> anyh
 }
 
 #[rstest_ctx(Ctx)]
-async fn destination_must_match_saved_collection(ctx: &Ctx) -> anyhow::Result<()> {
-    let source = ctx.connect(ctx.src().docs(books())).await;
-    let sink = ctx.dest().sink().await?;
-    let mut plan = sink.plan(&source, &spec!()).await?;
-    plan.collection.push_str("-other");
-    let run = ctx.start(plan, opts!(ctx).0).await?;
-    let id = run.id;
-
-    let error = refused(
-        run.execute(source, sink, RetryConfig::default(), opts!(ctx).1)
-            .drain()
-            .await,
-    );
-
-    assert!(
-        error.contains("destination collection does not match the saved run"),
-        "{error}"
-    );
-    assert!(!ctx.path(&format!("state/{id}.toml")).exists());
-    assert_eq!(ctx.dest().schema().await, None);
-    Ok(())
-}
-
-#[rstest_ctx(Ctx)]
 async fn resume_does_not_recreate_destination(ctx: &Ctx) -> anyhow::Result<()> {
     let source = ctx.connect(ctx.src().docs(books())).await;
     let plan = ctx.plan(&source, spec!(), None).await?;
@@ -257,12 +225,12 @@ async fn missing_run_leaves_no_lock(ctx: &Ctx) -> anyhow::Result<()> {
 #[rstest_ctx(Ctx)]
 async fn resume_uses_saved_project(ctx: &Ctx) -> anyhow::Result<()> {
     let run = ctx
-        .finished_run("topk://books".into(), ctx.src().docs(books()))
+        .finished_run("topk://p2/books".into(), ctx.src().docs(books()))
         .await?;
 
     let source = run.source(None, None)?;
 
-    assert_eq!(source.to_string(), "topk://p1/books");
+    assert_eq!(source.to_string(), "topk://p2/books");
     assert!(refused(run.source(Some("topk://other"), None)).contains("saved run reads"));
     Ok(())
 }
@@ -273,11 +241,12 @@ async fn resume_rejects_state_without_project(ctx: &Ctx) -> anyhow::Result<()> {
     std::fs::write(
         ctx.path("state/12345678-1234-4234-8234-123456789abc.toml"),
         r#"
-[scope]
+[to.collection]
+name = "c"
+[to.collection.scope]
 region = "dev"
 [plan]
 source = "a.parquet"
-collection = "c"
 id = "_id"
 exclude = []
 [plan.scan]
@@ -371,8 +340,9 @@ async fn saved_run_lifecycle(
     let run = Run::load(&ctx.path("state"), id).await?;
 
     assert_eq!(toml::to_string(run.plan())?, plan);
-    assert_eq!(run.scope().project_id.as_str(), "p1");
-    assert_eq!(run.scope().region, "unused");
+    let scope = run.to().scope().unwrap();
+    assert_eq!(scope.project_id.as_str(), "p1");
+    assert_eq!(scope.region, "unused");
     assert_eq!(run.options(), options);
     assert_eq!(run.source(None, None)?.to_string(), uri.to_string());
     assert_eq!(run.resumed_after(), consumed);

@@ -15,7 +15,6 @@ fn document_plan<const N: usize>(fields: [(&str, Field); N]) -> Plan {
     Plan {
         source: "part.parquet".into(),
         format: None,
-        collection: "test".into(),
         scan: Scan {
             from: SourceLocation::Local("part.parquet".into()),
             filter: None,

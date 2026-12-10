@@ -1,7 +1,11 @@
-use clap::{Args, Command};
+use std::path::PathBuf;
+
+use clap::{Args, Command, FromArgMatches};
 use rstest::rstest;
 use topk::commands::import::ImportArgs;
-use topk::import::RunOptions;
+use topk::config::{Args as ConfigArgs, Config};
+use topk::import::{RunOptions, To};
+use topk::Scope;
 
 use crate::import::common::refused;
 
@@ -41,6 +45,11 @@ use crate::import::common::refused;
 #[case::zero_window_bytes("x.parquet --to c --write-buffer 0", "must be at least 1B")]
 #[case::zero_batch_bytes("x.parquet --to c -b 0", "must be at least 1B")]
 #[case::preview_flag("x.parquet --preview", "unexpected argument '--preview'")]
+#[case::invalid_sink("x.parquet --to c --sink unknown", "invalid value 'unknown'")]
+#[case::web_resume(
+    "--resume 12345678-1234-4234-8234-123456789abc --sink web",
+    "cannot be used with"
+)]
 #[case::resume_partition(
     "--resume 12345678-1234-4234-8234-123456789abc --partition tenant",
     "cannot be used with"
@@ -72,7 +81,6 @@ use crate::import::common::refused;
 #[case::stdin_source("- --to c --id id --dry-run", "import does not read stdin")]
 #[case::stdin_device("/dev/stdin --to c --dry-run", "import does not read stdin")]
 #[case::missing_destination("x.parquet --dry-run", "--to <COLLECTION>")]
-#[case::invalid_destination("x.parquet --to a/b", "collection names start with a letter or digit")]
 #[case::object_argument(
     "postgres://host/db#orders orders --to orders",
     "put the table, collection or index in its URI"
@@ -174,5 +182,75 @@ fn window_must_hold_a_batch() {
 
 #[test]
 fn import_argument_schema() {
-    ImportArgs::augment_args(Command::new("import")).debug_assert();
+    let mut command = ImportArgs::augment_args(Command::new("import"));
+    assert!(!command.render_long_help().to_string().contains("--sink"));
+    command.debug_assert();
+}
+
+#[rstest]
+#[case::collection_sink("", true)]
+#[case::parquet_sink("--sink parquet", false)]
+#[tokio::test]
+async fn path_destination(#[case] flags: &str, #[case] refused: bool) -> anyhow::Result<()> {
+    let result = args!("x.parquet --to out/a.parquet --project-id p1 --region r {flags}")?
+        .destination(&config().await)
+        .await;
+
+    assert_eq!(
+        result.err().is_some_and(|error| error
+            .to_string()
+            .contains("collection names start with a letter or digit")),
+        refused
+    );
+    Ok(())
+}
+
+#[rstest]
+#[case::default_sink("", |scope, name| To::Collection { scope, name })]
+#[case::collection_sink("--sink collection", |scope, name| To::Collection { scope, name })]
+#[case::web_sink("--sink web", |scope, name| To::Web { scope, name })]
+#[tokio::test]
+async fn sink_selection(
+    #[case] flags: &str,
+    #[case] expected: fn(Scope, String) -> To,
+) -> anyhow::Result<()> {
+    let scope = Scope {
+        project_id: "p1".parse()?,
+        region: "r".into(),
+    };
+    let to = args!("x.parquet --to c --project-id p1 --region r {flags}")?
+        .destination(&config().await)
+        .await?;
+    assert_eq!(to, expected(scope, "c".into()));
+    Ok(())
+}
+
+/// A parquet destination is saved absolute, so `--resume` from another directory writes to it.
+#[rstest]
+#[case::relative("c", std::env::current_dir().unwrap().join("c"))]
+#[case::home("~/c", dirs::home_dir().unwrap().join("c"))]
+#[case::absolute(std::env::temp_dir().join("c").display().to_string(), std::env::temp_dir().join("c"))]
+#[tokio::test]
+async fn parquet_destination(#[case] to: String, #[case] expected: PathBuf) -> anyhow::Result<()> {
+    assert_eq!(
+        args!("x.parquet --sink parquet --to {to}")?
+            .destination(&config().await)
+            .await?,
+        To::Parquet(expected)
+    );
+    Ok(())
+}
+
+/// A config for the default host, which loads without the network.
+async fn config() -> Config {
+    let matches = ConfigArgs::augment_args(Command::new("test"))
+        .mut_args(|arg| arg.env(None::<&str>))
+        .get_matches_from(["test"]);
+    let dir = tempfile::tempdir().unwrap();
+    Config::load(
+        ConfigArgs::from_arg_matches(&matches).unwrap(),
+        dir.path().to_owned(),
+    )
+    .await
+    .unwrap()
 }

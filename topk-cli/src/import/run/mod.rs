@@ -24,9 +24,9 @@ use tracing::{info, warn};
 use crate::import::error::Error;
 use crate::import::plan::Plan;
 use crate::import::sink::Sink;
+use crate::import::sink::To;
 use crate::import::source::{Format, Readers, Resume, Source, Uri};
 use crate::storage;
-use crate::Scope;
 
 use input::{Input, Item};
 use positions::Positions;
@@ -48,13 +48,13 @@ impl Run {
     /// Acquires the run lock. The execution stream saves the first checkpoint.
     pub async fn start(
         directory: &Path,
-        scope: Scope,
+        to: To,
         plan: Plan,
         options: RunOptions,
     ) -> Result<Run, Error> {
         let state = State {
+            to,
             plan: Arc::new(plan),
-            scope,
             options,
             progress: None,
         };
@@ -97,12 +97,12 @@ impl Run {
         })
     }
 
-    pub fn plan(&self) -> &Plan {
-        &self.state.plan
+    pub fn to(&self) -> &To {
+        &self.state.to
     }
 
-    pub fn scope(&self) -> &Scope {
-        &self.state.scope
+    pub fn plan(&self) -> &Plan {
+        &self.state.plan
     }
 
     pub fn options(&self) -> RunOptions {
@@ -131,8 +131,11 @@ impl Run {
     }
 
     pub fn source(&self, supplied: Option<&str>, format: Option<Format>) -> Result<Uri, Error> {
-        let uri = Uri::resume(&self.plan().source, self.plan().format, supplied, format)?;
-        Ok(uri.with_project(&self.scope().project_id))
+        ensure!(
+            !matches!(self.to(), To::Parquet(_)),
+            "Parquet imports cannot be resumed. Start a new import into an empty directory."
+        );
+        Uri::resume(&self.plan().source, self.plan().format, supplied, format)
     }
 
     /// Performs the import when polled. A successful sink write advances the checkpoint.
@@ -156,7 +159,7 @@ impl Run {
                     .min(options.concurrency.unwrap_or(DEFAULT_CONCURRENCY) as u64) as usize
             };
             let plan = Arc::clone(&self.state.plan);
-            sink.validate(&plan, self.scope(), consumed)?;
+            sink.validate(&plan, consumed)?;
             if source.locator() != plan.source || plan.format.is_some_and(|format| source.format() != Some(format)) {
                 Err(invalid!("source does not match the saved run"))?;
             }
@@ -181,7 +184,7 @@ impl Run {
             let options = self.options();
             let consumed = resumed_after.unwrap_or(0);
             let mut positions = Positions::after(self.state.resumed());
-            info!(run = %self.id, collection = %plan.collection, consumed, ?options, concurrency, mappers = opts.readers.count, "import started");
+            info!(run = %self.id, to = %self.state.to, consumed, ?options, concurrency, mappers = opts.readers.count, "import started");
             sink.prepare(&plan).await?;
             let mut input = Input::new(reader.events, Arc::clone(&plan), options.batch_bytes, concurrency, opts.readers.count, options.continue_on_error);
             let mut writes = Writes::new(sink, retry, Window::new(opts.window, concurrency), options.continue_on_error);
@@ -373,8 +376,8 @@ pub enum Event {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct State {
+    to: To,
     plan: Arc<Plan>,
-    scope: Scope,
     options: RunOptions,
     progress: Option<Progress>,
 }

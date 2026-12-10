@@ -36,7 +36,7 @@ impl ScopeArgs {
         Ok(scope)
     }
 
-    async fn project_id(&self, config: &Config) -> Result<ProjectId> {
+    pub async fn project_id(&self, config: &Config) -> Result<ProjectId> {
         if let Some(id) = &self.project_id {
             debug!("project from flag or environment");
             return Ok(id.clone());

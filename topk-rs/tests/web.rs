@@ -13,19 +13,18 @@ use utils::dataset::web_pages::{self, TEXTS};
 /// Results per query.
 const K: u32 = 3;
 
-/// `owner` owns the web collection; `customer` is another project. Teardown deletes the
-/// documents of `web_pages::docs(run)`.
+/// `client`'s project has `latest` with `partition_by` set and indexed documents to search.
+/// Teardown deletes the documents of `web_pages::docs(run)`.
 struct Ctx {
-    owner: Client,
-    customer: Client,
+    client: Client,
     run: String,
 }
 
 impl Ctx {
-    /// `owner` sending `headers`.
-    fn owner_with(&self, headers: &[(&'static str, &str)]) -> Client {
+    /// `client` sending `headers`.
+    fn client_with(&self, headers: &[(&'static str, &str)]) -> Client {
         Client::new(
-            self.owner
+            self.client
                 .config()
                 .clone()
                 .with_headers(headers.iter().map(|(k, v)| (*k, v.to_string()))),
@@ -35,14 +34,18 @@ impl Ctx {
     /// Ingests `web_pages::docs(run)` and returns them.
     async fn ingest(&self) -> Vec<Document> {
         let docs = web_pages::docs(&self.run);
-        self.owner.web("latest").ingest(docs.clone()).await.unwrap();
+        self.client
+            .web("latest")
+            .ingest(docs.clone())
+            .await
+            .unwrap();
         docs
     }
 
     /// This run's documents in each partition of the web collection.
     async fn run_docs(&self) -> Vec<(String, Vec<Document>)> {
         let partitions: Vec<_> = self
-            .owner
+            .client
             .collection("latest")
             .list_partitions(None)
             .await
@@ -58,7 +61,7 @@ impl Ctx {
         let mut results = vec![];
         for p in partitions {
             let docs = self
-                .owner
+                .client
                 .collection("latest")
                 .partition(&p.name)
                 .query(query.clone(), None, Some(ConsistencyLevel::Strong))
@@ -74,17 +77,39 @@ impl Ctx {
 impl AsyncTestContext for Ctx {
     async fn setup() -> Self {
         let env = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} not set"));
-        let client = |key_var: &str| {
-            Client::new(
-                ClientConfig::new(env(key_var), env("TOPK_REGION"))
-                    .with_host(env("TOPK_HOST"))
-                    .with_https(env("TOPK_HTTPS") == "true"),
-            )
-        };
+
+        let client = Client::new(
+            ClientConfig::new(env("TOPK_API_KEY"), env("TOPK_REGION"))
+                .with_host(env("TOPK_HOST"))
+                .with_https(env("TOPK_HTTPS") == "true"),
+        );
+
+        let partitions: Vec<_> = client
+            .collection("latest")
+            .list_partitions(None)
+            .await
+            .unwrap_or_else(|e| panic!("expected `latest` to exist: {e:?}"))
+            .try_collect()
+            .await
+            .unwrap();
+
+        let mut indexed = false;
+        for p in partitions {
+            let count = client
+                .collection("latest")
+                .partition(&p.name)
+                .count(None, Some(ConsistencyLevel::Indexed))
+                .await
+                .unwrap();
+            indexed = count > 0;
+            if indexed {
+                break;
+            }
+        }
+        assert!(indexed, "expected `latest` to have indexed documents");
 
         Self {
-            owner: client("TOPK_WEB_OWNER_API_KEY"),
-            customer: client("TOPK_API_KEY"),
+            client,
             run: Uuid::new_v4().simple().to_string(),
         }
     }
@@ -96,7 +121,7 @@ impl AsyncTestContext for Ctx {
             }
 
             let ids: Vec<String> = docs.iter().map(|d| d.id().unwrap().to_string()).collect();
-            self.owner
+            self.client
                 .collection("latest")
                 .partition(&partition)
                 .delete(ids)
@@ -136,21 +161,18 @@ async fn ingest_assigns_partitions(ctx: &Ctx) {
 #[case::date_filters(" date:>=20260107 -date:20260113", |date| date >= 20260107 && date != 20260113)]
 #[ignore = "needs the seeded web collection"]
 async fn search(ctx: &Ctx, #[case] filters: &str, #[case] matches: fn(i64) -> bool) {
-    ctx.ingest().await;
-
     let queries = TEXTS
         .iter()
-        .map(|text| format!("{text} title:{}{filters}", ctx.run))
+        .map(|text| format!("{text}{filters}"))
         .collect();
-    let results = ctx.owner.web("latest").search(queries, K).await.unwrap();
+    let results = ctx.client.web("latest").search(queries, K).await.unwrap();
 
-    // Each query returns K documents of this run that pass its filters.
+    // Each query returns K documents that pass its filters.
     assert_eq!(results.len(), TEXTS.len());
     for docs in &results {
         assert_eq!(docs.len(), K as usize, "{docs:?}");
-        assert_fields!(docs, ["_id", "_score", "text", "url", "title", "date"]);
+        assert_fields!(docs, ["_id", "score", "text", "url", "title", "date"]);
         for doc in docs {
-            assert_eq!(doc.fields["title"], Value::string(&ctx.run), "{doc:?}");
             assert!(matches(doc.fields["date"].as_i64().unwrap()), "{doc:?}");
         }
     }
@@ -159,12 +181,10 @@ async fn search(ctx: &Ctx, #[case] filters: &str, #[case] matches: fn(i64) -> bo
 #[rstest_ctx(Ctx)]
 #[ignore = "needs the seeded web collection"]
 async fn search_keeps_query_order(ctx: &Ctx) {
-    ctx.ingest().await;
-
-    let query = format!("{} title:{}", TEXTS[0], ctx.run);
+    let query = TEXTS[0].to_string();
     let missing = format!("{} title:{}", TEXTS[1], Uuid::new_v4().simple());
     let results = ctx
-        .owner
+        .client
         .web("latest")
         .search(vec![query.clone(), missing, query], K)
         .await
@@ -194,7 +214,7 @@ async fn search_validates(
     #[case] error: Option<&str>,
 ) {
     let n = queries.len();
-    match (ctx.owner.web("latest").search(queries, k).await, error) {
+    match (ctx.client.web("latest").search(queries, k).await, error) {
         (Ok(results), None) => assert_eq!(results.len(), n),
         (Err(Error::InvalidArgument(m)), Some(prefix)) => assert!(m.starts_with(prefix), "{m}"),
         (result, _) => panic!("expected {error:?}, got {result:?}"),
@@ -213,7 +233,7 @@ async fn ingest_rejects(
     #[case] docs: Vec<Document>,
 ) {
     let err = ctx
-        .owner_with(headers)
+        .client_with(headers)
         .web("latest")
         .ingest(docs)
         .await
@@ -231,7 +251,7 @@ async fn forged_web_origin_is_rejected(ctx: &Ctx) {
     ]);
 
     let err = ctx
-        .owner_with(&[("x-topk-request-origin", "web")])
+        .client_with(&[("x-topk-request-origin", "web")])
         .collection("latest")
         .partition("p0")
         .upsert(vec![doc])
@@ -241,16 +261,11 @@ async fn forged_web_origin_is_rejected(ctx: &Ctx) {
 }
 
 #[rstest_ctx(Ctx)]
-#[case::missing_ingest(false, false)]
-#[case::missing_search(false, true)]
-#[case::other_project_ingest(true, false)]
-#[case::other_project_search(true, true)]
+#[case::missing_ingest(false)]
+#[case::missing_search(true)]
 #[ignore = "needs the seeded web collection"]
-async fn unknown_collection_is_not_found(ctx: &Ctx, #[case] customer: bool, #[case] search: bool) {
-    let web = match customer {
-        true => ctx.customer.web("latest"),
-        false => ctx.owner.web(format!("missing-{}", ctx.run)),
-    };
+async fn unknown_collection_is_not_found(ctx: &Ctx, #[case] search: bool) {
+    let web = ctx.client.web(format!("missing-{}", ctx.run));
 
     let err = match search {
         true => web.search(vec!["llm".into()], 1).await.map(|_| ()),

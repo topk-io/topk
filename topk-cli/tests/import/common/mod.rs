@@ -18,7 +18,8 @@ use topk::commands::import::ImportArgs;
 use topk::config::{Args as ConfigArgs, Config};
 use topk::import::source::{Cursor, PartId, Resume, Source, Uri};
 use topk::import::{
-    Error, Event, ExecuteOpts, ImportStream, Plan, Run, RunId, RunOptions, Schema, Sink, Spec,
+    Destination, Error, Event, ExecuteOpts, ImportStream, Plan, Run, RunId, RunOptions, Schema,
+    Sink, Spec, To,
 };
 use topk::Scope;
 use topk_rs::client::retry::RetryConfig;
@@ -190,9 +191,12 @@ impl Ctx {
     pub async fn offline(&self, plan: Plan, options: RunOptions) -> Result<Run, Error> {
         Run::start(
             &self.path("state"),
-            Scope {
-                project_id: "p1".parse().unwrap(),
-                region: "unused".into(),
+            To::Collection {
+                scope: Scope {
+                    project_id: "p1".parse().unwrap(),
+                    region: "unused".into(),
+                },
+                name: self.collection.clone(),
             },
             plan,
             options,
@@ -252,7 +256,7 @@ impl Ctx {
         spec: Spec,
         existing: Option<&Schema>,
     ) -> Result<Plan, Error> {
-        Plan::build(source, &self.collection, &spec, existing).await
+        Plan::build(source, &spec, existing).await
     }
 
     pub async fn import(
@@ -274,20 +278,23 @@ impl Ctx {
         source: Source,
         (options, execute): (RunOptions, ExecuteOpts),
     ) -> Result<ImportStream, Error> {
-        let sink = self.dest().sink().await?;
-        let run = self.start(plan, options).await?;
-        let retry = self.remote().await.client.config().retry_config().clone();
-        Ok(run.execute(source, sink, retry, execute))
+        let remote = self.remote().await;
+        let to = self.to().await;
+        let sink = Destination::open(&remote.config, &to).await?;
+        let run = Run::start(&self.path("state"), to, plan, options).await?;
+        Ok(run.execute(source, sink, remote.config.retry_config(), execute))
     }
 
     pub async fn start(&self, plan: Plan, options: RunOptions) -> Result<Run, Error> {
-        Run::start(
-            &self.path("state"),
-            self.remote().await.scope.clone(),
-            plan,
-            options,
-        )
-        .await
+        Run::start(&self.path("state"), self.to().await, plan, options).await
+    }
+
+    /// This test's collection in the remote project and region.
+    pub async fn to(&self) -> To {
+        To::Collection {
+            scope: self.remote().await.scope.clone(),
+            name: self.collection.clone(),
+        }
     }
 
     /// The run this test left saved.
@@ -312,16 +319,16 @@ impl Ctx {
         let args = args(&format!("--resume {} {flags}", run.id)).map_err(anyhow::Error::from)?;
         let (options, execute) = args.opts(Some(run.options()))?;
         run.set_options(options);
-        let sink = self.dest().sink().await?;
-        let retry = self.remote().await.client.config().retry_config().clone();
-        Ok(run.execute(source, sink, retry, execute))
+        let remote = self.remote().await;
+        let sink = Destination::open(&remote.config, run.to()).await?;
+        Ok(run.execute(source, sink, remote.config.retry_config(), execute))
     }
 
     /// A completed checkpoint fixture. Its locator can require credentials without
     /// connecting to that source to create the fixture.
     pub async fn finished_run(&self, locator: String, src: Uri) -> anyhow::Result<Run> {
         let source = self.connect(src).await;
-        let mut plan = Plan::build(&source, "c", &spec(""), None).await?;
+        let mut plan = Plan::build(&source, &spec(""), None).await?;
         if plan.source != locator {
             plan.format = None;
         }
@@ -332,8 +339,14 @@ impl Ctx {
         };
         let (options, _) = self.opts("");
         let state = toml::Table::from_iter([
+            (
+                "to".into(),
+                toml::Value::try_from(To::Collection {
+                    scope,
+                    name: "c".into(),
+                })?,
+            ),
             ("plan".into(), toml::Value::try_from(plan)?),
-            ("scope".into(), toml::Value::try_from(scope)?),
             ("options".into(), toml::Value::try_from(options)?),
             ("progress".into(), toml::Value::String("Done".into())),
         ]);
@@ -384,7 +397,7 @@ impl Ctx {
     /// variables, as in a shell.
     pub async fn topk(&self, dir: Option<&Path>, line: String) -> Output {
         Output::from(
-            self.command(dir, line, &self.remote().await.config)
+            self.command(dir, line, &self.remote().await.config_dir)
                 .output()
                 .expect("run topk"),
         )
@@ -401,7 +414,7 @@ impl Ctx {
 
     /// Starts `topk` logged in, like [`Ctx::topk`], and returns without waiting for it.
     pub async fn spawn(&self, line: String) -> Child {
-        self.command(None, line, &self.remote().await.config)
+        self.command(None, line, &self.remote().await.config_dir)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -491,7 +504,8 @@ impl Ctx {
                         .data_client(project_id.clone(), &region)
                         .expect("data client"),
                     scope: Scope { project_id, region },
-                    config: Config::dir().expect("config directory"),
+                    config_dir: Config::dir().expect("config directory"),
+                    config,
                     _session: session,
                 }
             })
@@ -544,12 +558,8 @@ impl AsyncTestContext for Ctx {
 pub struct Refused;
 
 impl Sink for Refused {
-    async fn write(
-        &self,
-        _partition: Option<&str>,
-        _docs: Vec<Document>,
-    ) -> Result<(), topk_rs::Error> {
-        Err(topk_rs::Error::PermissionDenied)
+    async fn write(&self, _partition: Option<&str>, _docs: Vec<Document>) -> Result<(), Error> {
+        Err(topk_rs::Error::PermissionDenied.into())
     }
 }
 
@@ -558,7 +568,8 @@ struct Remote {
     _session: CliTestContext,
     client: Client,
     scope: Scope,
-    config: PathBuf,
+    config_dir: PathBuf,
+    config: Config,
 }
 
 /// What one run of the binary printed.

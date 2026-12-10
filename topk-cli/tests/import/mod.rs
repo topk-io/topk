@@ -6,6 +6,7 @@ mod cli;
 mod copy;
 mod document;
 mod import;
+mod parquet;
 mod plan;
 mod resume;
 mod sources;

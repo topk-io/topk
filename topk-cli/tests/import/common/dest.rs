@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use topk::import::{Error, Topk};
+use topk::import::{Destination, Error};
 use topk_rs::proto::v1::control::FieldSpec;
 use topk_rs::proto::v1::data::{ConsistencyLevel, Document};
 use topk_rs::query::{field, filter, SortOrder};
@@ -24,8 +24,10 @@ impl Ctx {
 }
 
 impl<'a> Dest<'a> {
-    pub async fn sink(&self) -> Result<Topk, Error> {
-        Topk::open(self.ctx.remote().await.client.clone(), &self.ctx.collection).await
+    pub async fn sink(&self) -> Result<Destination, Error> {
+        let remote = self.ctx.remote().await;
+        let to = self.ctx.to().await;
+        Destination::open(&remote.config, &to).await
     }
 
     pub fn partition(self, name: &'a str) -> Self {

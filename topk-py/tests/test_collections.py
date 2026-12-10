@@ -1,3 +1,5 @@
+from typing import Literal
+
 import pytest
 from topk_sdk import error
 from topk_sdk.schema import (
@@ -69,7 +71,7 @@ def test_collection_schema_with_ngram_index_round_trip(ctx: ProjectContext):
 
 @pytest.mark.parametrize("inverted_index", [None, "keyword", "ngram", "none"])
 def test_collection_schema_with_semantic_inverted_index_round_trip(
-    ctx: ProjectContext, inverted_index
+    ctx: ProjectContext, inverted_index: Literal["keyword", "ngram", "none"] | None
 ):
     schema = {"title": text().index(semantic_index(inverted_index=inverted_index))}
 
@@ -81,7 +83,9 @@ def test_collection_schema_with_semantic_inverted_index_round_trip(
 
 
 @pytest.mark.parametrize("inverted_index", ["keyword", "ngram"])
-def test_semantic_inverted_index_on_image(ctx: ProjectContext, inverted_index):
+def test_semantic_inverted_index_on_image(
+    ctx: ProjectContext, inverted_index: Literal["keyword", "ngram"]
+):
     with pytest.raises(error.SchemaValidationError) as exc_info:
         ctx.client.collections().create(
             ctx.scope("test"),

@@ -11,6 +11,19 @@ use crate::config::Config;
 use crate::ProjectId;
 
 impl Config {
+    /// A batch tool rides out transient errors: retries never run out, an hour of
+    /// continuous failures fails the request, and `--resume` picks up.
+    pub fn retry_config(&self) -> RetryConfig {
+        RetryConfig {
+            max_retries: usize::MAX,
+            timeout: Duration::from_secs(60 * 60),
+            backoff: BackoffConfig {
+                init_backoff: Duration::from_millis(250),
+                ..BackoffConfig::default()
+            },
+        }
+    }
+
     pub fn data_client(&self, project_id: ProjectId, region: &str) -> Result<Client> {
         let client = ClientConfig::default()
             .with_region(region)
@@ -19,20 +32,11 @@ impl Config {
                 self.clone(),
                 project_id,
             )));
-        // A batch tool rides out transient errors: retries never run out, an hour of
-        // continuous failures fails the request, and `--resume` picks up.
         Ok(Client::new(
             client
                 .with_host(self.host())
                 .with_https(self.https())
-                .with_retry_config(RetryConfig {
-                    max_retries: usize::MAX,
-                    timeout: Duration::from_secs(60 * 60),
-                    backoff: BackoffConfig {
-                        init_backoff: Duration::from_millis(250),
-                        ..BackoffConfig::default()
-                    },
-                }),
+                .with_retry_config(self.retry_config()),
         ))
     }
 }

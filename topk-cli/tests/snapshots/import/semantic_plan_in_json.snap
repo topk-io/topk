@@ -4,7 +4,7 @@ expression: ctx.shown(& run)
 ---
 code: 0
 stdout:
-{"source":"<dir>/0.parquet","format":"parquet","collection":"<collection>","scan":{"from":{"local":"<dir>/0.parquet"},"filter":null,"limit":null,"file_schema":[],"shard":null},"id":"id","partition":null,"fields":{"body":{"from":null,"schema":{"data_type":{"data_type":{"Text":{}}},"required":false,"index":{"index":{"SemanticIndex":{"model":null,"embedding_type":null}}}}}},"exclude":[]}
+{"source":"<dir>/0.parquet","format":"parquet","scan":{"from":{"local":"<dir>/0.parquet"},"filter":null,"limit":null,"file_schema":[],"shard":null},"id":"id","partition":null,"fields":{"body":{"from":null,"schema":{"data_type":{"data_type":{"Text":{}}},"required":false,"index":{"index":{"SemanticIndex":{"model":null,"embedding_type":null,"inverted_index":0}}}}}},"exclude":[]}
 
 stderr:
-project <project>, region <region>
+into <collection>, project <project>, region <region>

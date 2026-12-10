@@ -1,3 +1,5 @@
+from typing import Literal
+
 import pytest
 from topk_sdk import error
 from topk_sdk.query import field, filter, fn, match, select
@@ -107,7 +109,7 @@ def test_semantic_index_query_image_field(ctx: ProjectContext):
 
 @pytest.mark.parametrize("inverted_index", ["ngram", "none"])
 def test_semantic_index_without_keyword_index_rejects_text_query(
-    ctx: ProjectContext, inverted_index
+    ctx: ProjectContext, inverted_index: Literal["ngram", "none"]
 ):
     collection = ctx.client.collections().create(
         ctx.scope("semantic"),
