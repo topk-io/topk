@@ -161,6 +161,7 @@ impl ImportArgs {
         Ok((
             options,
             ExecuteOpts {
+                retry: Default::default(),
                 window: Aimd {
                     start: self.window_start,
                     cut: self.window_cut,

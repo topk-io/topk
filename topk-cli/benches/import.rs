@@ -29,10 +29,9 @@ use futures::TryStreamExt;
 use rand::distributions::{Alphanumeric, DistString};
 use rand::{rngs::StdRng, Rng, SeedableRng};
 use topk::commands::import::ImportArgs;
-use topk::import::source::{ReadEvent, Readers, Source, Uri};
-use topk::import::{ExecuteOpts, Outcome, Plan, Run, Sink, Spec};
+use topk::import::source::{ReadEvent, Source, Uri};
+use topk::import::{Error, Outcome, Plan, Run, Sink, To};
 use topk::Scope;
-use topk_rs::client::retry::RetryConfig;
 use topk_rs::doc;
 use topk_rs::proto::v1::control::FieldSpec;
 use topk_rs::proto::v1::data::{Document, Value};
@@ -104,11 +103,7 @@ impl Format {
 struct Discard;
 
 impl Sink for Discard {
-    async fn write(
-        &self,
-        _partition: Option<&str>,
-        docs: Vec<Document>,
-    ) -> Result<(), topk_rs::Error> {
+    async fn write(&self, _partition: Option<&str>, docs: Vec<Document>) -> Result<(), Error> {
         black_box(docs);
         Ok(())
     }
@@ -227,18 +222,6 @@ fn import(c: &mut Criterion) {
                 .join(","),
             Payload::Vector(dimensions) => format!("embedding=vector:{dimensions}"),
         };
-        let spec = Spec::from_arg_matches(
-            &Spec::augment_args(clap::Command::new("import-bench"))
-                .try_get_matches_from([
-                    "import-bench",
-                    "--field",
-                    &field,
-                    "--field",
-                    "score=int,active=bool",
-                ])
-                .unwrap(),
-        )
-        .unwrap();
         let uri = directory
             .path()
             .join(format!("*.{}", case.format.extension()))
@@ -246,10 +229,23 @@ fn import(c: &mut Criterion) {
             .unwrap()
             .parse::<Uri>()
             .unwrap();
+        let path = uri.to_string();
+        let fields = format!("--field={field},score=int,active=bool");
+        let mut imports = case
+            .readers
+            .iter()
+            .map(|readers| {
+                let readers = format!("--readers={readers}");
+                let matches = ImportArgs::augment_args(clap::Command::new("import-bench"))
+                    .try_get_matches_from(["import-bench", &path, "--to=bench", &fields, &readers])
+                    .unwrap();
+                ImportArgs::from_arg_matches(&matches).unwrap()
+            })
+            .peekable();
+
         let source = runtime.block_on(Source::connect(uri.clone())).unwrap();
-        let plan = runtime
-            .block_on(Plan::build(&source, "bench", &spec, None))
-            .unwrap();
+        let spec = &imports.peek().unwrap().plan;
+        let plan = runtime.block_on(Plan::build(&source, spec, None)).unwrap();
 
         let mut expected = HashMap::from([
             ("score".to_string(), FieldSpec::integer(false)),
@@ -283,18 +279,11 @@ fn import(c: &mut Criterion) {
         );
 
         let mut records = Vec::new();
-        for &readers in case.readers {
+        let runs: Vec<_> = imports.map(|args| args.opts(None).unwrap()).collect();
+        for (_, execute) in &runs {
             runtime.block_on(async {
                 let mut events = source
-                    .scan(
-                        &plan.scan,
-                        plan.projection(),
-                        None,
-                        Readers {
-                            count: readers,
-                            chunk_bytes: 32 << 20,
-                        },
-                    )
+                    .scan(&plan.scan, plan.projection(), None, execute.readers)
                     .await
                     .unwrap()
                     .events;
@@ -344,22 +333,14 @@ fn import(c: &mut Criterion) {
             );
         });
         group.throughput(Throughput::Elements(case.rows as u64));
-        for &readers in case.readers {
+        for (_, execute) in &runs {
             group.bench_with_input(
-                BenchmarkId::new("source", readers),
-                &readers,
+                BenchmarkId::new("source", execute.readers.count),
+                &execute.readers,
                 |b, &readers| {
                     b.to_async(&runtime).iter(|| async {
                         let mut events = source
-                            .scan(
-                                &plan.scan,
-                                plan.projection(),
-                                None,
-                                Readers {
-                                    count: readers,
-                                    chunk_bytes: 32 << 20,
-                                },
-                            )
+                            .scan(&plan.scan, plan.projection(), None, readers)
                             .await
                             .unwrap()
                             .events;
@@ -377,49 +358,31 @@ fn import(c: &mut Criterion) {
                 },
             );
         }
-        let args = ImportArgs::from_arg_matches(
-            &ImportArgs::augment_args(clap::Command::new("import-bench"))
-                .try_get_matches_from(["import-bench", "unused.parquet", "--to", "bench"])
-                .unwrap(),
-        )
-        .unwrap();
-        let (options, execute) = args.opts(None).unwrap();
-        for &readers in case.readers {
+        for (options, execute) in runs {
             group.bench_with_input(
-                BenchmarkId::new("pipeline", readers),
-                &readers,
-                |b, &readers| {
+                BenchmarkId::new("pipeline", execute.readers.count),
+                &execute,
+                |b, &execute| {
                     b.to_async(&runtime).iter_batched(
                         || plan.clone(),
                         |plan| async {
                             let source = Source::connect(uri.clone()).await.unwrap();
                             let run = Run::start(
                                 &directory.path().join("state"),
-                                Scope {
-                                    project_id: "bench".parse().unwrap(),
-                                    region: "offline".into(),
+                                To::Collection {
+                                    scope: Scope {
+                                        project_id: "bench".parse().unwrap(),
+                                        region: "offline".into(),
+                                    },
+                                    name: "bench".into(),
                                 },
                                 plan,
                                 options,
                             )
                             .await
                             .unwrap();
-                            let outcome = run
-                                .execute(
-                                    source,
-                                    Discard,
-                                    RetryConfig::default(),
-                                    ExecuteOpts {
-                                        window: execute.window,
-                                        readers: Readers {
-                                            count: readers,
-                                            chunk_bytes: execute.readers.chunk_bytes,
-                                        },
-                                    },
-                                )
-                                .drain()
-                                .await
-                                .unwrap();
+                            let outcome =
+                                run.execute(source, Discard, execute).drain().await.unwrap();
                             assert_eq!(outcome, Outcome::default().success(case.rows));
                         },
                         BatchSize::PerIteration,

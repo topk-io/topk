@@ -3,22 +3,40 @@ use std::time::Duration;
 
 use anyhow::Result;
 
-use topk_rs::client::retry::{BackoffConfig, RetryConfig};
+use topk_rs::client::retry::{BackoffConfig, RetryConfig as SdkRetryConfig};
 use topk_rs::{Client, ClientConfig};
 
 use crate::client::{AccessTokenProvider, ManagementClient};
 use crate::config::Config;
 use crate::ProjectId;
 
+#[derive(Clone, Copy, Debug)]
+pub struct RetryConfig {
+    /// Bounds the entire request, including waits between attempts.
+    pub timeout: Duration,
+    pub initial_backoff: Duration,
+    pub max_backoff: Duration,
+}
+
+impl Default for RetryConfig {
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_secs(5 * 60),
+            initial_backoff: Duration::from_millis(250),
+            max_backoff: BackoffConfig::default().max_backoff,
+        }
+    }
+}
+
 impl Config {
-    /// A batch tool rides out transient errors: retries never run out, an hour of
-    /// continuous failures fails the request, and `--resume` picks up.
-    pub fn retry_config(&self) -> RetryConfig {
-        RetryConfig {
+    pub fn retry_config(&self) -> SdkRetryConfig {
+        let retry = RetryConfig::default();
+        SdkRetryConfig {
             max_retries: usize::MAX,
-            timeout: Duration::from_secs(60 * 60),
+            timeout: retry.timeout,
             backoff: BackoffConfig {
-                init_backoff: Duration::from_millis(250),
+                init_backoff: retry.initial_backoff,
+                max_backoff: retry.max_backoff,
                 ..BackoffConfig::default()
             },
         }

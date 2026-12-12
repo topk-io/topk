@@ -1,5 +1,3 @@
-use std::collections::VecDeque;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
@@ -8,10 +6,10 @@ use futures::{FutureExt, StreamExt};
 use prost::Message;
 use rand::Rng;
 use tokio::time::{sleep_until, timeout_at, Instant as Deadline};
-use topk_rs::client::retry::RetryConfig;
 use topk_rs::proto::v1::data::Document;
 use tracing::debug;
 
+use crate::client::RetryConfig;
 use crate::import::error::Error;
 use crate::import::sink::Sink;
 
@@ -19,24 +17,22 @@ use super::input::Batch;
 use super::positions::ChunkId;
 use super::window::Window;
 
-pub struct Writes<S> {
-    sink: Arc<S>,
+pub struct Writes<'a> {
     retry: RetryConfig,
     continue_on_error: bool,
     window: Window,
-    inflight: FuturesUnordered<BoxFuture<'static, (Write, u64, Result<(), Error>)>>,
-    waiting: VecDeque<Write>,
+    inflight: FuturesUnordered<BoxFuture<'a, (Write, u64, Deadline, Result<(), Error>)>>,
+    waiting: Vec<Write>,
 }
 
-impl<S: Sink> Writes<S> {
-    pub fn new(sink: S, retry: RetryConfig, window: Window, continue_on_error: bool) -> Self {
+impl<'a> Writes<'a> {
+    pub fn new(window: Window, continue_on_error: bool, retry: RetryConfig) -> Self {
         Self {
-            sink: Arc::new(sink),
             retry,
             continue_on_error,
             window,
             inflight: FuturesUnordered::new(),
-            waiting: VecDeque::new(),
+            waiting: Vec::new(),
         }
     }
 
@@ -49,7 +45,7 @@ impl<S: Sink> Writes<S> {
     }
 
     pub fn push(&mut self, partition: Option<String>, batch: Batch) {
-        self.waiting.push_back(Write {
+        self.waiting.push(Write {
             partition,
             docs: Documents::Batch(batch.docs),
             bytes: batch.bytes,
@@ -57,77 +53,61 @@ impl<S: Sink> Writes<S> {
                 chunks: batch.chunks,
                 ..Default::default()
             },
-            deadline: None,
-            ready: Deadline::now(),
-            delay: Duration::ZERO,
-            last_error: None,
+            retry: None,
         });
     }
 
     /// Waits for one batch to resolve. Cancelling this wait retains requests and retries.
-    pub async fn wait_for_completion(&mut self) -> BatchOutcome {
+    pub async fn wait_for_completion(&mut self, sink: &'a impl Sink) -> BatchOutcome {
         loop {
             let now = Deadline::now();
-            // Send ready writes the window admits. An expired write goes regardless and fails
-            // with its last error.
-            while let Some(index) = self.waiting.iter().position(|write| {
-                write.deadline.is_some_and(|deadline| deadline <= now)
-                    || self.window.admits(self.inflight.len()) && write.ready <= now
-            }) {
-                if let Some(mut write) = self.waiting.remove(index) {
-                    let sink = Arc::clone(&self.sink);
-                    let generation = self.window.generation;
-                    let timeout = self.retry.timeout;
-                    let attempt = async move {
-                        let deadline = *write
-                            .deadline
-                            .get_or_insert_with(|| Deadline::now() + timeout);
-                        let result = if Deadline::now() < deadline {
-                            timeout_at(
-                                deadline,
-                                sink.write(
-                                    write.partition.as_deref(),
-                                    write.docs.as_slice().to_vec(),
-                                ),
-                            )
-                            .await
-                            .ok()
-                        } else {
-                            None
-                        };
-                        let result = result.unwrap_or_else(|| {
-                            Err(write
-                                .last_error
-                                .take()
-                                .unwrap_or(topk_rs::Error::RetryTimeout)
-                                .into())
-                        });
-                        (write, generation, result)
-                    };
-                    self.inflight.push(attempt.boxed());
-                }
-            }
+            let mut ready = None;
+            let mut expires = None;
+            let generation = self.window.generation;
+            let timeout = self.retry.timeout;
 
-            // Only a window that held back ready work may grow at its next judgement.
-            if self.waiting.iter().any(|write| write.ready <= now)
-                && !self.window.admits(self.inflight.len())
-            {
-                self.window.waiting = true;
-            }
-
-            let wake = self
-                .waiting
-                .iter()
-                .filter_map(|write| {
-                    match (self.window.admits(self.inflight.len()), write.deadline) {
-                        (true, Some(deadline)) => Some(write.ready.min(deadline)),
-                        (true, None) => Some(write.ready),
-                        (false, deadline) => deadline,
+            // Expired retries resolve even when all slots are occupied.
+            for mut write in self.waiting.extract_if(.., |write| {
+                let available = self.window.admits(self.inflight.len());
+                if let Some(retry) = &write.retry {
+                    if retry.deadline <= now || (available && retry.ready <= now) {
+                        return true;
                     }
-                })
+                    expires = Some(retry.deadline.min(expires.unwrap_or(retry.deadline)));
+                    ready = Some(retry.ready.min(ready.unwrap_or(retry.ready)));
+                    self.window.waiting |= retry.ready <= now;
+                    return false;
+                }
+                self.window.waiting |= !available;
+                available
+            }) {
+                let attempt = async move {
+                    let now = Deadline::now();
+                    let retry = write.retry.as_ref();
+                    let deadline = retry.map_or_else(|| now + timeout, |r| r.deadline);
+                    let result = if now < deadline {
+                        let send =
+                            sink.write(write.partition.as_deref(), write.docs.as_slice().to_vec());
+                        timeout_at(deadline, send).await.ok()
+                    } else {
+                        None
+                    };
+                    let result = result.unwrap_or_else(|| {
+                        let retry = write.retry.take();
+                        let error = retry.map_or(topk_rs::Error::RetryTimeout, |r| r.error);
+                        Err(error.into())
+                    });
+                    (write, generation, deadline, result)
+                };
+                self.inflight.push(attempt.boxed());
+            }
+
+            let wake = expires
+                .into_iter()
+                .chain(ready.filter(|_| self.window.admits(self.inflight.len())))
                 .min();
 
-            let (mut write, generation, result) = tokio::select! {
+            let (mut write, generation, deadline, result) = tokio::select! {
                 biased;
                 Some(completed) = self.inflight.next(), if !self.inflight.is_empty() => completed,
                 _ = sleep_until(wake.unwrap_or(now)), if wake.is_some() => continue,
@@ -150,7 +130,7 @@ impl<S: Sink> Writes<S> {
                         write.docs = Documents::Rows(docs.into_iter());
                     }
                     write.restart();
-                    self.waiting.push_back(write);
+                    self.waiting.push(write);
                     continue;
                 }
                 Err(error @ Error::Topk(topk_rs::Error::DocumentValidationError(_)))
@@ -158,23 +138,21 @@ impl<S: Sink> Writes<S> {
                 {
                     write.outcome.skipped.push(error);
                 }
-                Err(Error::Topk(error))
-                    if error.is_retryable()
-                        && write
-                            .deadline
-                            .is_some_and(|deadline| Deadline::now() < deadline) =>
-                {
-                    if matches!(error, topk_rs::Error::SlowDown(_)) {
-                        self.window.throttled(generation);
-                    }
-                    let base = self.retry.backoff.init_backoff;
-                    write.delay = rand::thread_rng()
-                        .gen_range(base..=3 * write.delay.max(base))
-                        .min(self.retry.backoff.max_backoff);
-                    debug!(%error, delay = ?write.delay, "retrying write");
-                    write.ready = Deadline::now() + write.delay;
-                    write.last_error = Some(error);
-                    self.waiting.push_back(write);
+                Err(Error::Topk(error)) if error.is_retryable() && Deadline::now() < deadline => {
+                    self.window.throttled(generation);
+                    let base = self.retry.initial_backoff;
+                    let previous = write.retry.as_ref().map_or(base, |retry| retry.delay);
+                    let delay = rand::thread_rng()
+                        .gen_range(base..=3 * previous.max(base))
+                        .min(self.retry.max_backoff);
+                    debug!(%error, ?delay, "retrying write");
+                    write.retry = Some(Retry {
+                        deadline,
+                        ready: Deadline::now() + delay,
+                        delay,
+                        error,
+                    });
+                    self.waiting.push(write);
                     continue;
                 }
                 Err(error) => write.outcome.error = Some(error),
@@ -185,7 +163,7 @@ impl<S: Sink> Writes<S> {
                     rows.next();
                     if !rows.as_slice().is_empty() {
                         write.restart();
-                        self.waiting.push_back(write);
+                        self.waiting.push(write);
                         continue;
                     }
                 }
@@ -209,10 +187,7 @@ struct Write {
     docs: Documents,
     bytes: u64,
     outcome: BatchOutcome,
-    deadline: Option<Deadline>,
-    ready: Deadline,
-    delay: Duration,
-    last_error: Option<topk_rs::Error>,
+    retry: Option<Retry>,
 }
 
 impl Write {
@@ -223,10 +198,7 @@ impl Write {
             .iter()
             .map(|doc| doc.encoded_len() as u64)
             .sum();
-        self.deadline = None;
-        self.ready = Deadline::now();
-        self.delay = Duration::ZERO;
-        self.last_error = None;
+        self.retry = None;
     }
 }
 
@@ -242,4 +214,11 @@ impl Documents {
             Self::Rows(rows) => &rows.as_slice()[..rows.len().min(1)],
         }
     }
+}
+
+struct Retry {
+    deadline: Deadline,
+    ready: Deadline,
+    delay: Duration,
+    error: topk_rs::Error,
 }

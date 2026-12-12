@@ -18,9 +18,9 @@ use futures::stream::LocalBoxStream;
 use futures::{Stream, StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
 use serde_with::{serde_as, FromInto};
-use topk_rs::client::retry::RetryConfig;
 use tracing::{info, warn};
 
+use crate::client::RetryConfig;
 use crate::import::error::Error;
 use crate::import::plan::Plan;
 use crate::import::sink::Sink;
@@ -139,13 +139,7 @@ impl Run {
     }
 
     /// Performs the import when polled. A successful sink write advances the checkpoint.
-    pub fn execute(
-        mut self,
-        source: Source,
-        sink: impl Sink,
-        retry: RetryConfig,
-        opts: ExecuteOpts,
-    ) -> ImportStream {
+    pub fn execute(mut self, source: Source, sink: impl Sink, opts: ExecuteOpts) -> ImportStream {
         ImportStream(Box::pin(async_stream::try_stream! {
             let consumed = self.resumed_after().unwrap_or(0);
             if self.remove_if_done()? {
@@ -153,11 +147,6 @@ impl Run {
                 return;
             }
 
-            let concurrency = {
-                let options = self.options();
-                (options.write_buffer / options.batch_bytes)
-                    .min(options.concurrency.unwrap_or(DEFAULT_CONCURRENCY) as u64) as usize
-            };
             let plan = Arc::clone(&self.state.plan);
             sink.validate(&plan, consumed)?;
             if source.locator() != plan.source || plan.format.is_some_and(|format| source.format() != Some(format)) {
@@ -182,12 +171,14 @@ impl Run {
 
             let started = Instant::now();
             let options = self.options();
+            let concurrency = (options.write_buffer / options.batch_bytes)
+                .min(options.concurrency.unwrap_or(DEFAULT_CONCURRENCY) as u64) as usize;
             let consumed = resumed_after.unwrap_or(0);
             let mut positions = Positions::after(self.state.resumed());
             info!(run = %self.id, to = %self.state.to, consumed, ?options, concurrency, mappers = opts.readers.count, "import started");
             sink.prepare(&plan).await?;
             let mut input = Input::new(reader.events, Arc::clone(&plan), options.batch_bytes, concurrency, opts.readers.count, options.continue_on_error);
-            let mut writes = Writes::new(sink, retry, Window::new(opts.window, concurrency), options.continue_on_error);
+            let mut writes = Writes::new(Window::new(opts.window, concurrency), options.continue_on_error, opts.retry);
             let mut outcome = Outcome::default().resumed_after(consumed);
             let mut bytes = 0;
 
@@ -195,7 +186,7 @@ impl Run {
                 let next = tokio::select! {
                     // Completions first: they free window slots and advance the checkpoint.
                     biased;
-                    batch = writes.wait_for_completion(), if !writes.is_empty() => Either::Left(batch),
+                    batch = writes.wait_for_completion(&sink), if !writes.is_empty() => Either::Left(batch),
                     next = input.next(&mut positions), if !input.is_done() && writes.can_accept() => Either::Right(next),
                 };
                 match next {
@@ -290,7 +281,9 @@ pub struct RunOptions {
     pub continue_on_error: bool,
 }
 
+#[derive(Clone, Copy)]
 pub struct ExecuteOpts {
+    pub retry: RetryConfig,
     pub window: Aimd,
     pub readers: Readers,
 }

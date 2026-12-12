@@ -124,7 +124,7 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
         }
     };
     let mut resume = args.resume.and(command.clone());
-    let mut events = run.execute(source, sink, config.retry_config(), execute);
+    let mut events = run.execute(source, sink, execute);
     let mut interrupt = std::pin::pin!(tokio::signal::ctrl_c());
 
     loop {
