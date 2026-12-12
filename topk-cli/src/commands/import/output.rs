@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use bytesize::ByteSize;
 use comfy_table::{presets::NOTHING, Attribute, Cell, Color, ContentArrangement, Table};
 use dialoguer::console::{style, Term};
-use indicatif::{HumanCount, ProgressStyle};
+use indicatif::HumanCount;
 use topk_rs::proto::v1::control::{
     field_index, field_type::DataType, field_type_list::ListValueType, InvertedIndexType,
     KeywordIndexType, VectorDistanceMetric,
@@ -17,7 +17,7 @@ use tracing::Span;
 use tracing_indicatif::span_ext::IndicatifSpanExt;
 use tracing_indicatif::suspend_tracing_indicatif;
 
-use crate::import::{Error, Event, Plan, To};
+use crate::import::{Error, Event, Plan, To, WriteProgress};
 use crate::output::{json_line, Output};
 
 pub struct ImportOutput {
@@ -230,16 +230,22 @@ impl ImportOutput {
         Ok(())
     }
 
-    pub fn tick(&mut self) {
+    pub fn tick(&mut self, writes: WriteProgress) {
+        // Started supplies the report path and resets the clock after confirmation.
+        if self.rejected.is_none() {
+            return;
+        }
+
         let now = Instant::now();
         if !self.status.is_disabled() {
-            self.status.pb_set_message(&self.progress.render(now));
-        } else if let Some(line) = self.progress.line(now) {
+            self.status
+                .pb_set_message(&self.progress.render(now, writes));
+        } else if let Some(line) = self.progress.line(now, writes) {
             let _ = self.message(line);
         }
     }
 
-    pub fn event(&mut self, event: Event) -> Result<()> {
+    pub fn event(&mut self, event: Event, retry_count: usize) -> Result<()> {
         match event {
             Event::Started {
                 rejected_path,
@@ -253,14 +259,11 @@ impl ImportOutput {
                 self.progress = ProgressDisplay::new(Instant::now());
                 if self.format == Output::Text && io::stderr().is_terminal() {
                     self.status = tracing::info_span!(parent: None, "import_progress", indicatif.pb_show = tracing::field::Empty);
-                    self.status
-                        .pb_set_style(&ProgressStyle::with_template("\n{spinner} {msg}\n")?);
+                    self.tick(WriteProgress::default());
                     self.status.pb_start();
                 }
             }
-            Event::Progress { written, bytes } => {
-                self.progress.written = (written, bytes);
-            }
+            Event::Progress { .. } => {}
             Event::Skipped { row, part, error } => {
                 self.progress.failed += 1;
                 match self.progress.failed {
@@ -284,12 +287,21 @@ impl ImportOutput {
                 bytes,
                 rejected_rows,
             } => {
+                let imported = if self.status.is_disabled() {
+                    "Imported"
+                } else {
+                    "✓ Imported"
+                };
                 self.status = Span::none();
-                if self.format == Output::Text {
-                    self.message(format_args!(
-                        "{} {} docs · {}{} · {}",
-                        style("Imported").for_stderr().green().bold(),
-                        HumanCount(outcome.rows as u64),
+                if self.format == Output::Json {
+                    json_line(&mut io::stdout().lock(), &outcome)?;
+                }
+
+                if self.format == Output::Text || retry_count != 0 {
+                    let summary = self.message(format_args!(
+                        "{} {} · {}{} · {}{}",
+                        style(imported).for_stderr().green().bold(),
+                        docs(outcome.rows, true),
                         ByteSize(bytes),
                         match outcome.failed {
                             0 => String::new(),
@@ -298,11 +310,12 @@ impl ImportOutput {
                                 style(format!("{rows} skipped")).for_stderr().yellow()
                             ),
                         },
-                        humantime::format_duration(Duration::from_secs(elapsed.as_secs())),
-                    ))?;
-                }
-                if self.format == Output::Json {
-                    json_line(&mut io::stdout().lock(), &outcome)?;
+                        time(elapsed),
+                        retries(retry_count),
+                    ));
+                    if self.format == Output::Text {
+                        summary?;
+                    }
                 }
                 if let Some(path) = &self.rejected {
                     if rejected_rows != 0 {
@@ -316,12 +329,11 @@ impl ImportOutput {
 }
 
 const LINE_EVERY: Duration = Duration::from_secs(10);
+const RATE_WINDOW: Duration = Duration::from_secs(5);
 
 struct ProgressDisplay {
     started: Instant,
-    printed: Instant,
     failed: usize,
-    written: (usize, u64),
     samples: VecDeque<(Instant, u64)>,
 }
 
@@ -329,120 +341,180 @@ impl ProgressDisplay {
     fn new(now: Instant) -> Self {
         Self {
             started: now,
-            printed: now,
             failed: 0,
-            written: (0, 0),
             samples: VecDeque::from([(now, 0)]),
         }
     }
 
     /// Without a terminal, a plain line every `LINE_EVERY` instead of the redrawn bar.
-    fn line(&mut self, now: Instant) -> Option<String> {
-        if now.duration_since(self.printed) < LINE_EVERY {
-            return None;
-        }
-        self.printed = now;
-        Some(self.render(now))
+    fn line(&mut self, now: Instant, writes: WriteProgress) -> Option<String> {
+        (now.duration_since(self.samples.back()?.0) >= LINE_EVERY).then(|| self.render(now, writes))
     }
 
-    fn render(&mut self, now: Instant) -> String {
-        let (rows, bytes) = self.written;
-        while self.samples.len() > 1
-            && now.duration_since(self.samples[1].0) >= Duration::from_secs(5)
-        {
+    fn render(&mut self, now: Instant, writes: WriteProgress) -> String {
+        while self.samples.len() > 1 && now.duration_since(self.samples[1].0) >= RATE_WINDOW {
             self.samples.pop_front();
         }
         let (sampled, old_bytes) = self.samples[0];
         let seconds = now.duration_since(sampled).as_secs_f64().max(f64::EPSILON);
-        self.samples.push_back((now, bytes));
-        let rows = match rows {
-            0..1_000 => rows.to_string(),
-            1_000..1_000_000 => format!("{:.2}k", rows as f64 / 1_000.0),
-            _ => format!("{:.2}M", rows as f64 / 1_000_000.0),
+        self.samples.push_back((now, writes.bytes));
+
+        let elapsed = time(now.duration_since(self.started));
+        let mut message = match writes.last_write {
+            None => format!("Starting import · {elapsed}"),
+            Some(last) => {
+                let docs = docs(writes.written, false);
+                let age = now.duration_since(last);
+                if writes.pending && age >= RATE_WINDOW {
+                    format!("{docs} · last write {} ago", time(age))
+                } else {
+                    let rate = ByteSize(((writes.bytes - old_bytes) as f64 / seconds) as u64);
+                    format!("{docs} · {rate}/s · {elapsed}")
+                }
+            }
         };
-        let mut message = format!(
-            "{rows} docs · {} written · {}/s · elapsed {}",
-            ByteSize(bytes),
-            ByteSize(((bytes - old_bytes) as f64 / seconds) as u64),
-            humantime::format_duration(Duration::from_secs(
-                now.duration_since(self.started).as_secs(),
-            )),
-        );
         if self.failed != 0 {
             message.push_str(&format!(" · {} skipped", self.failed));
         }
-        message
+        message + &retries(writes.retries)
+    }
+}
+
+fn time(duration: Duration) -> impl Display {
+    humantime::format_duration(Duration::from_secs(duration.as_secs()))
+}
+
+fn docs(rows: usize, exact: bool) -> String {
+    match rows {
+        1 => "1 doc".into(),
+        1_000..1_000_000 if !exact || rows.is_multiple_of(10) => {
+            format!("{}k docs", (rows as f64 / 10.0).round() / 100.0)
+        }
+        1_000_000.. if !exact || rows.is_multiple_of(10_000) => {
+            format!("{}M docs", (rows as f64 / 10_000.0).round() / 100.0)
+        }
+        _ => format!("{} docs", HumanCount(rows as u64)),
+    }
+}
+
+fn retries(count: usize) -> String {
+    match count {
+        0 => String::new(),
+        1 => " · 1 retry".into(),
+        _ => format!(" · {count} retries"),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+
     use super::*;
     use crate::import::Outcome;
     use rstest::rstest;
     use tracing_subscriber::prelude::*;
 
+    fn completed(outcome: Outcome) -> Event {
+        Event::Completed {
+            outcome,
+            elapsed: Duration::from_secs(2),
+            bytes: 1_048_576,
+            rejected_rows: 0,
+        }
+    }
+
     #[test]
-    fn progress_output() {
+    fn progress_output() -> Result<()> {
         let subscriber = tracing_subscriber::registry().with(
             tracing_indicatif::IndicatifLayer::new()
                 .with_progress_style(tracing_indicatif::style::ProgressStyle::default_spinner()),
         );
         let _guard = tracing::subscriber::set_default(subscriber);
         let mut output = ImportOutput::new(Output::Text);
-        output
-            .event(Event::Started {
-                run: "12345678-1234-4234-8234-123456789abc".parse().unwrap(),
-                rejected_path: std::env::temp_dir().join("unused.rejected.jsonl"),
-                resumed_after: None,
-            })
-            .unwrap();
+        output.progress = ProgressDisplay::new(Instant::now() - LINE_EVERY);
+        output.tick(Default::default());
+        assert_eq!(output.progress.samples.len(), 1);
+
+        let started = Event::Started {
+            run: "12345678-1234-4234-8234-123456789abc".parse()?,
+            rejected_path: std::env::temp_dir().join("unused.rejected.jsonl"),
+            resumed_after: None,
+        };
+        output.event(started, 0)?;
         assert_eq!(!output.status.is_disabled(), io::stderr().is_terminal());
-        output
-            .event(Event::Progress {
-                written: 100,
-                bytes: 1_048_576,
-            })
-            .unwrap();
-        output.progress.started -= Duration::from_secs(2);
-        output.progress.samples[0].0 -= Duration::from_secs(2);
-        output.tick();
-        output
-            .event(Event::Completed {
-                outcome: Outcome::default().success(100),
-                elapsed: Duration::from_secs(2),
-                bytes: 1_048_576,
-                rejected_rows: 0,
-            })
-            .unwrap();
-        assert_eq!(output.progress.written, (100, 1_048_576));
+        let writes = WriteProgress {
+            written: 100,
+            bytes: 1_048_576,
+            last_write: Some(Instant::now()),
+            ..Default::default()
+        };
+        output.progress = ProgressDisplay::new(Instant::now() - Duration::from_secs(2));
+        output.tick(writes);
+        output.event(completed(Outcome::default().success(100)), 0)?;
         assert!(output.status.is_disabled());
+        Ok(())
+    }
+
+    #[test]
+    fn json_after_retry_with_closed_stderr() -> Result<()> {
+        let outcome = Outcome::default().success(7);
+        if std::env::var_os("TOPK_TEST_CLOSED_STDERR").is_some() {
+            return ImportOutput::new(Output::Json).event(completed(outcome), 1);
+        }
+
+        let (_, stderr) = io::pipe()?;
+        let output = Command::new(std::env::current_exe()?)
+            .arg("--exact")
+            .arg("commands::import::output::tests::json_after_retry_with_closed_stderr")
+            .env("TOPK_TEST_CLOSED_STDERR", "1")
+            .stderr(stderr)
+            .output()?;
+        let stdout = String::from_utf8(output.stdout)?;
+        assert!(output.status.success(), "{stdout}");
+        assert!(
+            stdout.contains(&serde_json::to_string(&outcome)?),
+            "{stdout}"
+        );
+        Ok(())
     }
 
     #[test]
     fn progress_lines_without_terminal() {
-        let now = Instant::now();
-        let mut progress = ProgressDisplay::new(now);
-        assert_eq!(progress.line(now + Duration::from_secs(9)), None);
-        progress.written = (100, 1_048_576);
-        let line = progress.line(now + Duration::from_secs(10)).unwrap();
-        assert!(line.starts_with("100 docs · "), "{line}");
-        assert_eq!(progress.line(now + Duration::from_secs(15)), None);
-        assert!(progress.line(now + Duration::from_secs(20)).is_some());
+        let start = Instant::now();
+        let mut progress = ProgressDisplay::new(start);
+        let at = |s| start + Duration::from_secs(s);
+        let mut line = |s, writes| progress.line(at(s), writes);
+        let mut writes = WriteProgress {
+            pending: true,
+            ..Default::default()
+        };
+        assert_eq!(line(9, writes), None);
+        assert_eq!(line(10, writes).unwrap(), "Starting import · 10s");
+        writes.retries = 1;
+        assert_eq!(line(15, writes), None);
+        assert_eq!(line(20, writes).unwrap(), "Starting import · 20s · 1 retry");
+
+        writes.written = 142_000;
+        writes.bytes = 1_048_576;
+        writes.last_write = Some(at(21));
+        writes.retries = 4;
+        assert_eq!(
+            line(30, writes).unwrap(),
+            "142k docs · last write 9s ago · 4 retries"
+        );
+        writes.pending = false;
+        assert_eq!(
+            line(40, writes).unwrap(),
+            "142k docs · 0 B/s · 40s · 4 retries"
+        );
     }
 
     #[rstest]
-    #[case::writes_stall(
-        (400, 4_194_304), 3,
-        "400 docs · 4.2 MB written · 2.1 MB/s · elapsed 2s · 3 skipped"
-    )]
-    #[case::first_write_pending(
-        (0, 0), 0, "0 docs · 0 B written · 0 B/s · elapsed 2s"
-    )]
-    #[case::small_rate((1, 100), 0, "1 docs · 100 B written · 50 B/s · elapsed 2s")]
-    #[case::kilobyte_rate((1, 2048), 0, "1 docs · 2.0 KB written · 1.0 KB/s · elapsed 2s")]
-    #[case::thousand_docs((123_310, 0), 0, "123.31k docs · 0 B written · 0 B/s · elapsed 2s")]
-    #[case::million_docs((1_957_082, 0), 0, "1.96M docs · 0 B written · 0 B/s · elapsed 2s")]
+    #[case::writes_stall((400, 4_194_304), 3, "400 docs · 2.1 MB/s · 2s · 3 skipped")]
+    #[case::small_rate((1, 100), 0, "1 doc · 50 B/s · 2s")]
+    #[case::kilobyte_rate((1, 2048), 0, "1 doc · 1.0 KB/s · 2s")]
+    #[case::thousand_docs((123_310, 0), 0, "123.31k docs · 0 B/s · 2s")]
+    #[case::million_docs((1_957_082, 0), 0, "1.96M docs · 0 B/s · 2s")]
     fn progress_rates(
         #[case] written: (usize, u64),
         #[case] skipped: usize,
@@ -450,21 +522,29 @@ mod tests {
     ) {
         let now = Instant::now();
         let mut progress = ProgressDisplay::new(now);
-        progress.written = written;
         progress.failed = skipped;
-        assert_eq!(progress.render(now + Duration::from_secs(2)), initial);
-        let mut message = String::new();
+        let at = |s| now + Duration::from_secs(s);
+        let mut writes = WriteProgress {
+            written: written.0,
+            bytes: written.1,
+            last_write: Some(at(2)),
+            pending: true,
+            retries: 0,
+        };
+        assert_eq!(progress.render(at(2), writes), initial);
         for tick in 9..=40 {
-            message = progress.render(now + Duration::from_millis(tick * 250));
+            let message = progress.render(now + Duration::from_millis(tick * 250), writes);
+            assert_eq!(message.contains("last write"), tick >= 28, "{message}");
         }
-        assert!(message.contains(" · 0 B/s · elapsed 10s"), "{message}");
         assert!(progress.samples.len() <= 22);
-        assert!(!message.contains("last write"), "{message}");
-        assert!(!message.contains("waiting"), "{message}");
-        progress.written = (500, 5_242_880);
-        let message = progress.render(now + Duration::from_secs(11));
+        writes.written += 500;
+        writes.bytes += 5_242_880;
+        writes.last_write = Some(at(11));
+        let message = progress.render(at(11), writes);
         assert!(!message.contains(" · 0 B/s"), "{message}");
-        let message = progress.render(now + Duration::from_secs(656));
-        assert!(message.contains(" · elapsed 10m 56s"), "{message}");
+        assert!(message.contains("/s · 11s"), "{message}");
+        writes.pending = false;
+        let message = progress.render(at(656), writes);
+        assert!(message.contains(" · 10m 56s"), "{message}");
     }
 }

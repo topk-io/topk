@@ -475,7 +475,9 @@ Select an already typed image with `-f page=semantic`. For a data URI or image b
 
 Pending document buffers are bounded by `--batch-bytes × --concurrency`, independently of in-flight writes and source read-ahead. Under pressure, the importer sends individual partial batches to free space.
 
-Progress shows acknowledged documents, imported bytes, byte throughput, and elapsed time. The terminal rate uses a rolling five-second average. Byte counts use encoded document data acknowledged by TopK.
+After confirmation, `Starting import` shows elapsed time until the first write succeeds. The terminal then shows the acknowledged document count, a rolling five-second byte rate, and elapsed time. If writes are pending and five seconds pass without an acknowledgment, the display shows the time since the last successful write.
+
+Progress and the final text summary count retries scheduled for transient write errors. The summary shows the exact document count and total encoded bytes acknowledged by TopK. With `-o json`, the result goes to stdout. After retries, the CLI also prints the summary to stderr.
 
 By default, a row decoding, conversion, or document-validation failure stops the import. `--continue-on-error` skips these rows. Reader parsing and type-conversion errors stop the import even with `--continue-on-error`. If the destination rejects a batch for document validation, the importer retries its documents individually and skips only those rejected. Connection, authentication, query, and stream failures still stop the import after normal retries.
 

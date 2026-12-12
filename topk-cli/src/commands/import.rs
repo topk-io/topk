@@ -112,18 +112,11 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
         To::Parquet(_) => None,
         To::Collection { .. } | To::Web { .. } => {
             let uri = Uri::parse(&run.plan().source, run.plan().format)?;
-            Some(format!(
-                "topk import {}--resume {}",
-                if uri.password().is_some() {
-                    "SOURCE "
-                } else {
-                    ""
-                },
-                run.id,
-            ))
+            let source = uri.password().map_or("", |_| "SOURCE ");
+            Some(format!("topk import {source}--resume {}", run.id))
         }
     };
-    let mut resume = args.resume.and(command.clone());
+    let mut resume = args.resume.and(command.as_deref());
     let mut events = run.execute(source, sink, execute);
     let mut interrupt = std::pin::pin!(tokio::signal::ctrl_c());
 
@@ -131,11 +124,11 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
         let event = tokio::select! {
             event = events.try_next() => event,
             _ = refresh.tick() => {
-                ui.tick();
+                ui.tick(events.write_progress());
                 continue;
             }
             _ = &mut interrupt => {
-                match &resume {
+                match resume {
                     Some(resume) => ui.message(format_args!("Stopped. Rows already written are kept.\nResume with:\n  {resume}"))?,
                     None if command.is_none() => ui.message("Stopped. Parquet files already written are kept. Start a new import into an empty directory.")?,
                     None => ui.message("Stopped. Nothing was imported")?,
@@ -147,14 +140,14 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
         match event {
             Ok(Some(event)) => {
                 if let Event::Started { .. } = &event {
-                    resume = command.clone();
+                    resume = command.as_deref();
                 }
-                ui.event(event)?
+                ui.event(event, events.write_progress().retries)?
             }
             Ok(None) => break,
             Err(error) => {
                 ui.error(&error)?;
-                if let Some(resume) = &resume {
+                if let Some(resume) = resume {
                     match error.skippable() {
                         true => ui.message(format_args!(
                             "Skip invalid rows and resume with:\n  {resume} --continue-on-error"

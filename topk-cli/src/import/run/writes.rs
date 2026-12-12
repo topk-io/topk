@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
@@ -7,7 +8,7 @@ use prost::Message;
 use rand::Rng;
 use tokio::time::{sleep_until, timeout_at, Instant as Deadline};
 use topk_rs::proto::v1::data::Document;
-use tracing::debug;
+use tracing::{debug, info};
 
 use crate::client::RetryConfig;
 use crate::import::error::Error;
@@ -16,6 +17,15 @@ use crate::import::sink::Sink;
 use super::input::Batch;
 use super::positions::ChunkId;
 use super::window::Window;
+
+#[derive(Clone, Copy, Default)]
+pub struct WriteProgress {
+    pub written: usize,
+    pub bytes: u64,
+    pub pending: bool,
+    pub last_write: Option<Instant>,
+    pub retries: usize,
+}
 
 pub struct Writes<'a> {
     retry: RetryConfig,
@@ -58,8 +68,17 @@ impl<'a> Writes<'a> {
     }
 
     /// Waits for one batch to resolve. Cancelling this wait retains requests and retries.
-    pub async fn wait_for_completion(&mut self, sink: &'a impl Sink) -> BatchOutcome {
+    pub async fn wait_for_completion(
+        &mut self,
+        sink: &'a impl Sink,
+        progress: &Cell<WriteProgress>,
+    ) -> BatchOutcome {
+        let mut status = progress.get();
+        status.pending = true;
+
         loop {
+            progress.set(status);
+
             let now = Deadline::now();
             let mut ready = None;
             let mut expires = None;
@@ -115,10 +134,13 @@ impl<'a> Writes<'a> {
 
             match result {
                 Ok(()) => {
-                    write.outcome.written += write.docs.as_slice().len();
-                    write.outcome.bytes += write.bytes;
+                    let now = Instant::now();
+                    status.written += write.docs.as_slice().len();
+                    status.bytes += write.bytes;
+                    status.last_write = Some(now);
+
                     if matches!(write.docs, Documents::Batch(_)) {
-                        self.window.success(generation, write.bytes, Instant::now());
+                        self.window.success(generation, write.bytes, now);
                     }
                 }
                 Err(Error::Topk(topk_rs::Error::DocumentValidationError(_)))
@@ -145,7 +167,8 @@ impl<'a> Writes<'a> {
                     let delay = rand::thread_rng()
                         .gen_range(base..=3 * previous.max(base))
                         .min(self.retry.max_backoff);
-                    debug!(%error, ?delay, "retrying write");
+                    status.retries += 1;
+                    info!(%error, ?delay, retries = status.retries, "retrying write");
                     write.retry = Some(Retry {
                         deadline,
                         ready: Deadline::now() + delay,
@@ -168,6 +191,9 @@ impl<'a> Writes<'a> {
                     }
                 }
             }
+
+            status.pending = !self.is_empty();
+            progress.set(status);
             return write.outcome;
         }
     }
@@ -176,8 +202,6 @@ impl<'a> Writes<'a> {
 #[derive(Default)]
 pub struct BatchOutcome {
     pub chunks: Vec<(ChunkId, usize)>,
-    pub written: usize,
-    pub bytes: u64,
     pub skipped: Vec<Error>,
     pub error: Option<Error>,
 }

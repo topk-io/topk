@@ -27,5 +27,7 @@ mod value;
 
 pub use error::Error;
 pub use plan::{collection_name, Field, Plan, Schema, Spec};
-pub use run::{Aimd, Event, ExecuteOpts, ImportStream, Outcome, Run, RunId, RunOptions};
+pub use run::{
+    Aimd, Event, ExecuteOpts, ImportStream, Outcome, Run, RunId, RunOptions, WriteProgress,
+};
 pub use sink::{Destination, Parquet, Sink, To};

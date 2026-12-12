@@ -8,6 +8,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::{sleep, timeout, Instant};
 use topk::import::source::{Cursor, PartId, Resume, Uri};
 use topk::import::{Error, Event, Outcome, Run, Sink};
+use topk_rs::error::{DocumentValidationError, ValidationErrorBag};
 use topk_rs::proto::v1::data::Document;
 
 use crate::import::common::{books, refused, Ctx, Refused};
@@ -39,6 +40,35 @@ impl Sink for PendingWrites {
         self.0.send(ack).unwrap();
         Ok(done.await.unwrap()?)
     }
+}
+
+#[rstest_ctx(Ctx)]
+async fn progress_during_individual_writes(ctx: &Ctx) -> anyhow::Result<()> {
+    let mut run = ctx.local_run(spec!()).await?;
+    let (options, execute) = opts!(ctx, "--continue-on-error");
+    run.set_options(options);
+    let source = ctx.connect(run.source(None, None)?).await;
+    let (sent, mut writes) = mpsc::unbounded_channel();
+    let mut import = run.execute(source, PendingWrites(sent), execute);
+    let started = import.try_next().await?;
+    assert!(matches!(started, Some(Event::Started { .. })));
+
+    let missing = DocumentValidationError::MissingId { doc_offset: 0 };
+    let error = topk_rs::Error::DocumentValidationError(ValidationErrorBag::from([missing]));
+    for (written, result) in [(0, Err(error)), (0, Ok(())), (1, Ok(())), (2, Ok(()))] {
+        let ack = tokio::select! {
+            ack = writes.recv() => ack.unwrap(),
+            _ = import.try_next() => panic!("batch resolved before all acknowledgements"),
+        };
+        let progress = import.write_progress();
+        assert_eq!(progress.written, written);
+        assert_eq!(progress.last_write.is_some(), written > 0);
+        assert_eq!(progress.retries, 0);
+        assert!(progress.pending);
+        ack.send(result).unwrap();
+    }
+    assert_eq!(import.drain().await?, Outcome::default().success(3));
+    Ok(())
 }
 
 #[rstest_ctx(Ctx)]
