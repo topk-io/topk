@@ -59,7 +59,7 @@ async fn run_owns_write_capacity(
             source,
             PendingWrites(sent),
             RetryConfig::default(),
-            opts!(ctx, "--write-buffer 8B --batch-bytes 1B").1,
+            opts!(ctx, "--write-buffer 8B --batch-bytes 1B --window-start 8").1,
         )
         .drain(),
     );
@@ -495,8 +495,9 @@ async fn interrupted_input_format_resume(
     let sink = Collected::default();
     let docs = Arc::clone(&sink.0);
 
+    let (_, execute) = args.opts(Some(run.options()))?;
     let outcome = run
-        .execute(source, sink, RetryConfig::default(), args.opts(None)?.1)
+        .execute(source, sink, RetryConfig::default(), execute)
         .drain()
         .await?;
 

@@ -17,14 +17,14 @@ use crate::import::sink::Sink;
 
 use super::input::Batch;
 use super::positions::ChunkId;
-use super::window::{Slot, Window};
+use super::window::Window;
 
 pub struct Writes<S> {
     sink: Arc<S>,
     retry: RetryConfig,
     continue_on_error: bool,
     window: Window,
-    inflight: FuturesUnordered<BoxFuture<'static, (Write, Slot, Result<(), Error>)>>,
+    inflight: FuturesUnordered<BoxFuture<'static, (Write, u64, Result<(), Error>)>>,
     waiting: VecDeque<Write>,
 }
 
@@ -76,7 +76,7 @@ impl<S: Sink> Writes<S> {
             }) {
                 if let Some(mut write) = self.waiting.remove(index) {
                     let sink = Arc::clone(&self.sink);
-                    let slot = self.window.slot();
+                    let generation = self.window.generation;
                     let timeout = self.retry.timeout;
                     let attempt = async move {
                         let deadline = *write
@@ -102,7 +102,7 @@ impl<S: Sink> Writes<S> {
                                 .unwrap_or(topk_rs::Error::RetryTimeout)
                                 .into())
                         });
-                        (write, slot, result)
+                        (write, generation, result)
                     };
                     self.inflight.push(attempt.boxed());
                 }
@@ -112,7 +112,7 @@ impl<S: Sink> Writes<S> {
             if self.waiting.iter().any(|write| write.ready <= now)
                 && !self.window.admits(self.inflight.len())
             {
-                self.window.backlogged();
+                self.window.waiting = true;
             }
 
             let wake = self
@@ -127,7 +127,7 @@ impl<S: Sink> Writes<S> {
                 })
                 .min();
 
-            let (mut write, slot, result) = tokio::select! {
+            let (mut write, generation, result) = tokio::select! {
                 biased;
                 Some(completed) = self.inflight.next(), if !self.inflight.is_empty() => completed,
                 _ = sleep_until(wake.unwrap_or(now)), if wake.is_some() => continue,
@@ -138,7 +138,7 @@ impl<S: Sink> Writes<S> {
                     write.outcome.written += write.docs.as_slice().len();
                     write.outcome.bytes += write.bytes;
                     if matches!(write.docs, Documents::Batch(_)) {
-                        self.window.success(slot, write.bytes, Instant::now());
+                        self.window.success(generation, write.bytes, Instant::now());
                     }
                 }
                 Err(Error::Topk(topk_rs::Error::DocumentValidationError(_)))
@@ -165,7 +165,7 @@ impl<S: Sink> Writes<S> {
                             .is_some_and(|deadline| Deadline::now() < deadline) =>
                 {
                     if matches!(error, topk_rs::Error::SlowDown(_)) {
-                        self.window.throttled(slot);
+                        self.window.throttled(generation);
                     }
                     let base = self.retry.backoff.init_backoff;
                     write.delay = rand::thread_rng()
