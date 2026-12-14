@@ -3,6 +3,7 @@ mod parquet;
 use std::fmt;
 use std::future::Future;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use topk_rs::client::retry::RetryConfig;
@@ -80,6 +81,14 @@ pub enum Destination {
 impl Destination {
     /// Opens `to` without creating it; an existing collection's schema is read.
     pub async fn open(config: &Config, to: &To) -> Result<Self, Error> {
+        Self::open_with_connections(config, to, 1).await
+    }
+
+    pub(crate) async fn open_with_connections(
+        config: &Config,
+        to: &To,
+        connections: usize,
+    ) -> Result<Self, Error> {
         Ok(match to {
             To::Collection { scope, name } | To::Web { scope, name } => {
                 let client = config.data_client(scope.project_id.clone(), &scope.region)?;
@@ -94,7 +103,11 @@ impl Destination {
                         max_retries: 0,
                         ..config.retry_config().clone()
                     };
-                    Client::new(config.with_retry_config(retry))
+                    let config = config.with_retry_config(retry);
+                    // Cloning a client would share its HTTP/2 channel.
+                    (0..connections)
+                        .map(|_| Arc::new(Client::new(config.clone())))
+                        .collect()
                 };
                 let topk = Topk {
                     client,
@@ -170,14 +183,18 @@ impl Sink for Destination {
     async fn write(&self, partition: Option<&str>, docs: Vec<Document>) -> Result<(), Error> {
         match self {
             Self::Collection(topk) => {
-                let collection = topk.writes.collection(&topk.name);
+                let writer = topk.writer()?;
+                let collection = writer.collection(&topk.name);
                 let collection = match partition {
                     Some(partition) => collection.partition(partition),
                     None => collection,
                 };
                 collection.upsert(docs).await?;
             }
-            Self::Web(topk) => topk.writes.web(&topk.name).ingest(docs).await?,
+            Self::Web(topk) => {
+                let writer = topk.writer()?;
+                writer.web(&topk.name).ingest(docs).await?;
+            }
             Self::Parquet(sink) => sink.write(partition, docs).await?,
         }
         Ok(())
@@ -187,7 +204,18 @@ impl Sink for Destination {
 /// A TopK collection, opened without creating it.
 pub struct Topk {
     client: Client,
-    writes: Client,
+    writes: Vec<Arc<Client>>,
     name: String,
     existing: Option<Schema>,
+}
+
+impl Topk {
+    /// Each live attempt holds one extra reference until it completes or is canceled.
+    fn writer(&self) -> Result<Arc<Client>, Error> {
+        self.writes
+            .iter()
+            .min_by_key(|client| Arc::strong_count(client))
+            .cloned()
+            .ok_or_else(|| invalid!("at least one write connection is required"))
+    }
 }

@@ -107,6 +107,15 @@ pub struct ImportArgs {
     )]
     pub concurrency: Option<usize>,
     #[arg(
+        long,
+        value_name = "N",
+        default_value_t = 4,
+        value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..=1024),
+        help_heading = "Tuning options",
+        help = "Maximum TopK write connections sharing the concurrency limit"
+    )]
+    pub connections: usize,
+    #[arg(
         short = 'b',
         long,
         value_name = "SIZE",

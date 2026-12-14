@@ -350,6 +350,7 @@ topk import --to <COLLECTION> <SOURCE> [OPTIONS]
 | `--write-buffer <SIZE>` | Nominal document bytes retained for queued and active writes (default `8GiB`) |
 | `--shard <SHARE/SHARES>` | Read one share of the files matched by a glob, such as `1/3`. The file path determines its share. |
 | `-c`, `--concurrency <N>` | Cap on concurrent upserts within `--write-buffer`. The window starts at 1. Throttling or other retryable write errors can shrink it. A cooldown limits how often it shrinks. |
+| `--connections <N>` | Maximum number of write connections to TopK (default `4`, range `1` to `1024`). The CLI opens connections on demand. All connections share one concurrency window and one write buffer. |
 | `-b`, `--batch-bytes <SIZE>` | Target document bytes per partition batch (default `8MiB`) |
 | `--project-id <PROJECT_ID>` | Project to import into with your login (env `TOPK_PROJECT_ID`); defaults to the project selected with `topk project select` |
 
@@ -439,6 +440,8 @@ topk import postgres://host/db#orders --resume 12345678-1234-4234-8234-123456789
 ```
 
 Resume continues from the last source checkpoint, after all preceding partition writes succeeded. Limits include rows consumed before the checkpoint, including skipped rows. A resumed run keeps its `--write-buffer`, `--concurrency`, `--batch-bytes` and `--continue-on-error`; pass one again to change it. Without `--resume`, a re-run re-imports everything — upserts are idempotent.
+
+The CLI uses `--connections` for one run only. To keep a different value when you resume, pass `--connections` again.
 
 MongoDB checkpoints use the source `_id`, independently of the destination ID mapping. Legacy checkpoints made with a custom ID column require a new import. Elasticsearch retains its point-in-time snapshot for interrupted scans and closes it before returning a final page.
 

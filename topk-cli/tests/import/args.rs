@@ -41,6 +41,8 @@ use crate::import::common::refused;
 )]
 #[case::concurrency_cap("missing.parquet -c 1025", "1025 is not in 1..=1024")]
 #[case::zero_concurrency("x.parquet --to c -c 0", "0 is not in 1..=1024")]
+#[case::zero_connections("x.parquet --to c --connections 0", "0 is not in 1..=1024")]
+#[case::connections_cap("x.parquet --to c --connections 1025", "1025 is not in 1..=1024")]
 #[case::zero_readers("x.parquet --to c --readers 0", "0 is not in 1..=256")]
 #[case::zero_window_bytes("x.parquet --to c --write-buffer 0", "must be at least 1B")]
 #[case::zero_batch_bytes("x.parquet --to c -b 0", "must be at least 1B")]
@@ -133,6 +135,16 @@ fn write_options(
         (got.continue_on_error, got.concurrency, got.batch_bytes),
         expected
     );
+    Ok(())
+}
+
+#[rstest]
+#[case::default("x.parquet --to c", 4)]
+#[case::single("x.parquet --to c --connections 1", 1)]
+#[case::resume("--resume 12345678-1234-4234-8234-123456789abc --connections 8", 8)]
+fn connections(#[case] line: &str, #[case] expected: usize) -> anyhow::Result<()> {
+    let args = args!("{line}")?;
+    assert_eq!(args.connections, expected);
     Ok(())
 }
 
