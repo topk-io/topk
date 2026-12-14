@@ -7,7 +7,9 @@ use test_macros::rstest_ctx;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{sleep, timeout, Instant};
 use topk::import::source::{Cursor, PartId, Resume, Uri};
-use topk::import::{Error, Event, Outcome, Run, Sink};
+use topk::import::{
+    Error, Event, ExecuteOpts, ImportStream, Outcome, Run, RunId, RunOptions, Sink,
+};
 use topk_rs::error::{DocumentValidationError, ValidationErrorBag};
 use topk_rs::proto::v1::data::Document;
 
@@ -32,7 +34,22 @@ impl Sink for Collected {
     }
 }
 
-struct PendingWrites(mpsc::UnboundedSender<oneshot::Sender<Result<(), topk_rs::Error>>>);
+type Ack = oneshot::Sender<Result<(), topk_rs::Error>>;
+
+struct PendingWrites(mpsc::UnboundedSender<Ack>);
+
+impl PendingWrites {
+    async fn start(
+        ctx: &Ctx,
+        (options, execute): (RunOptions, ExecuteOpts),
+    ) -> anyhow::Result<(RunId, ImportStream, mpsc::UnboundedReceiver<Ack>)> {
+        let source = ctx.connect(ctx.src().docs(books())).await;
+        let plan = ctx.plan(&source, spec!(), None).await?;
+        let run = ctx.offline(plan, options).await?;
+        let (sent, writes) = mpsc::unbounded_channel();
+        Ok((run.id, run.execute(source, Self(sent), execute), writes))
+    }
+}
 
 impl Sink for PendingWrites {
     async fn write(&self, _partition: Option<&str>, _docs: Vec<Document>) -> Result<(), Error> {
@@ -44,12 +61,8 @@ impl Sink for PendingWrites {
 
 #[rstest_ctx(Ctx)]
 async fn progress_during_individual_writes(ctx: &Ctx) -> anyhow::Result<()> {
-    let mut run = ctx.local_run(spec!()).await?;
-    let (options, execute) = opts!(ctx, "--continue-on-error");
-    run.set_options(options);
-    let source = ctx.connect(run.source(None, None)?).await;
-    let (sent, mut writes) = mpsc::unbounded_channel();
-    let mut import = run.execute(source, PendingWrites(sent), execute);
+    let (_, mut import, mut writes) =
+        PendingWrites::start(ctx, opts!(ctx, "--continue-on-error")).await?;
     let started = import.try_next().await?;
     assert!(matches!(started, Some(Event::Started { .. })));
 
@@ -86,14 +99,11 @@ async fn run_owns_write_capacity(
     #[case] capacity: usize,
     #[case] response: Result<(), topk_rs::Error>,
 ) -> anyhow::Result<()> {
-    let mut run = ctx.local_run(spec!()).await?;
     let (options, mut execute) = opts!(ctx, "--batch-bytes 1B --window-start 8 {flags}");
-    run.set_options(options);
-    let source = ctx.connect(run.source(None, None)?).await;
-    let (sent, mut writes) = mpsc::unbounded_channel();
     execute.retry.initial_backoff = Duration::from_millis(1);
     execute.retry.max_backoff = Duration::from_millis(1);
-    let mut import = Box::pin(run.execute(source, PendingWrites(sent), execute).drain());
+    let (_, import, mut writes) = PendingWrites::start(ctx, (options, execute)).await?;
+    let mut import = std::pin::pin!(import.drain());
 
     let first = tokio::select! {
         first = writes.recv() => first.unwrap(),
@@ -123,29 +133,43 @@ async fn run_owns_write_capacity(
 }
 
 #[rstest_ctx(Ctx)]
-#[case::active_attempt(0, 1, Duration::from_secs(10))]
-#[case::retry_backoff(1, 1, Duration::from_secs(10))]
-#[case::retry_chain(2, 1, Duration::from_millis(600))]
-#[case::full_window(1, 2, Duration::from_millis(1))]
+async fn sdk_write_timeout_counts_started_attempts(ctx: &Ctx) -> anyhow::Result<()> {
+    let (options, mut execute) = opts!(ctx, "--concurrency 1");
+    execute.retry.timeout = Duration::from_secs(60);
+    let (_, import, mut writes) = PendingWrites::start(ctx, (options, execute)).await?;
+    let (result, ()) = futures::join!(import.drain(), async {
+        let ack = writes.recv().await.unwrap();
+        ack.send(Err(topk_rs::Error::RetryTimeout)).unwrap();
+        writes.close();
+    });
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "write timed out after 60s (attempts=1, retries=0)"
+    );
+    Ok(())
+}
+
+#[rstest_ctx(Ctx)]
+#[case::active_attempt(0, 1, Duration::from_secs(10), 1)]
+#[case::retry_backoff(1, 1, Duration::from_secs(10), 1)]
+#[case::retry_chain(2, 1, Duration::from_millis(600), 2)]
+#[case::active_retry(3, 1, Duration::from_millis(1), 4)]
+#[case::full_window(1, 2, Duration::from_millis(1), 1)]
 async fn write_deadline_keeps_checkpoint(
     ctx: &Ctx,
     #[case] failures: usize,
     #[case] capacity: usize,
     #[case] delay: Duration,
+    #[case] attempts: usize,
 ) -> anyhow::Result<()> {
-    let mut run = ctx.local_run(spec!()).await?;
-    let id = run.id;
     let (options, mut execute) = opts!(
         ctx,
         "--batch-bytes 1B --chunk-bytes 1B --readers 1 --concurrency {capacity} --window-start {capacity}"
     );
-    run.set_options(options);
-    let source = ctx.connect(run.source(None, None)?).await;
-    let (sent, mut writes) = mpsc::unbounded_channel();
     execute.retry.timeout = Duration::from_secs(1);
     execute.retry.initial_backoff = delay;
     execute.retry.max_backoff = delay;
-    let import = run.execute(source, PendingWrites(sent), execute);
+    let (id, import, mut writes) = PendingWrites::start(ctx, (options, execute)).await?;
 
     let before = Instant::now();
     let (result, (held, started)) = timeout(Duration::from_secs(5), async {
@@ -162,20 +186,17 @@ async fn write_deadline_keeps_checkpoint(
                 let started = Instant::now();
                 (writes.recv().await.unwrap(), None, started)
             };
-            for _ in 1..failures {
+            for attempt in 1..=failures {
+                let message = if attempt == failures { "held" } else { "first" };
                 second
-                    .send(Err(topk_rs::Error::SlowDown("first".into())))
+                    .send(Err(topk_rs::Error::SlowDown(message.into())))
                     .unwrap();
+                if attempt == attempts {
+                    return (held, started);
+                }
                 second = writes.recv().await.unwrap();
             }
-            if failures > 0 {
-                second
-                    .send(Err(topk_rs::Error::SlowDown("held".into())))
-                    .unwrap();
-                (held, started)
-            } else {
-                (Some(second), started)
-            }
+            (Some(second), started)
         })
     })
     .await?;
@@ -184,11 +205,14 @@ async fn write_deadline_keeps_checkpoint(
         started.elapsed() >= Duration::from_secs(1),
         "ended before the deadline"
     );
-    match (failures > 0, result) {
-        (true, Err(Error::Topk(topk_rs::Error::SlowDown(message)))) => assert_eq!(message, "held"),
-        (false, Err(Error::Topk(topk_rs::Error::RetryTimeout))) => {}
-        (_, result) => panic!("unexpected deadline result: {result:?}"),
-    }
+    let error = result.unwrap_err();
+    let retries = attempts - 1;
+    assert_eq!(
+        error.to_string(),
+        format!("write timed out after 1s (attempts={attempts}, retries={retries})")
+    );
+    let last = std::error::Error::source(&error).map(ToString::to_string);
+    assert_eq!(last.as_deref(), (failures > 0).then_some("slow down: held"));
     assert!(held.is_none_or(|ack| ack.is_closed()));
     assert!(writes.try_recv().is_err(), "dispatched after the deadline");
     assert_eq!(

@@ -222,6 +222,12 @@ impl ImportOutput {
             "{} {error:#}",
             style("error:").for_stderr().red().bold()
         ))?;
+        if let Error::WriteTimeout {
+            last: Some(last), ..
+        } = error
+        {
+            self.message(format_args!("last error: {last}"))?;
+        }
         if self.progress.failed != 0 {
             if let Some(path) = &self.rejected {
                 self.message(format_args!("Skipped rows: {}", path.display()))?;
