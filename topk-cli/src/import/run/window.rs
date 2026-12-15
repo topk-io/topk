@@ -23,7 +23,7 @@ pub struct Window {
     last_cut: u64,
     doubling: bool,
     settle: usize,
-    pub waiting: bool,
+    waiting: bool,
     first_ack: Option<Instant>,
     bytes: u64,
     acks: usize,
@@ -48,8 +48,15 @@ impl Window {
         }
     }
 
-    pub fn admits(&self, inflight: usize) -> bool {
+    pub fn has_capacity(&self, inflight: usize) -> bool {
         inflight < self.limit
+    }
+
+    /// Only ready work held back by the window counts toward growth.
+    pub fn try_admit(&mut self, inflight: usize) -> bool {
+        let admitted = self.has_capacity(inflight);
+        self.waiting |= !admitted;
+        admitted
     }
 
     fn reset(&mut self) {
@@ -143,7 +150,8 @@ mod tests {
 
     /// Responses of `bytes` each, 100 ms apart, until the window is judged.
     fn judged(window: &mut Window, now: &mut Instant, bytes: u64) {
-        window.waiting = window.limit < window.max;
+        assert!(!window.try_admit(window.limit));
+        assert!(window.try_admit(window.limit - 1));
         let generation = window.generation;
         for _ in 0..=window.limit * window.aimd.rounds {
             assert_eq!(window.generation, generation);
@@ -221,10 +229,12 @@ mod tests {
     fn source_limited_window_stays_put() {
         let mut window = Window::new(AIMD, 8);
         for _ in 0..10 {
+            assert!(window.try_admit(0));
+            assert!(!window.has_capacity(1));
             window.success(window.generation, 100, Instant::now());
         }
         assert_eq!(window.limit, 1);
         window.throttled(window.generation);
-        assert!(window.admits(0));
+        assert!(window.try_admit(0));
     }
 }
