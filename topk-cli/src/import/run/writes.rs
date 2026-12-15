@@ -211,14 +211,15 @@ impl Write {
         let retry = self.retry.as_ref();
         let deadline = retry.map_or_else(|| now + config.timeout, |r| r.deadline);
 
-        // timeout_at polls the request even if its deadline already passed.
-        let result = if now < deadline {
-            self.attempts += 1;
-            let docs = self.docs.as_slice().to_vec();
-            let send = sink.write(self.partition.as_deref(), docs);
-            timeout_at(deadline, send).await.ok()
-        } else {
-            None
+        let docs = (now < deadline).then(|| self.docs.as_slice().to_vec());
+        // Cloning can exhaust the deadline. timeout_at polls the request first.
+        let result = match docs {
+            Some(docs) if Deadline::now() < deadline => {
+                self.attempts += 1;
+                let send = sink.write(self.partition.as_deref(), docs);
+                timeout_at(deadline, send).await.ok()
+            }
+            _ => None,
         };
 
         let attempt = match result {

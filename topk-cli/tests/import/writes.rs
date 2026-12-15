@@ -196,6 +196,26 @@ async fn run_owns_write_capacity(
 }
 
 #[rstest_ctx(Ctx)]
+async fn expired_before_dispatch(ctx: &Ctx) -> anyhow::Result<()> {
+    let (options, mut execute) = opts!(ctx);
+    execute.retry.timeout = Duration::from_nanos(1);
+    let (_, import, writes) = PendingWrites::start(ctx, books(), (options, execute)).await?;
+
+    let error = import.drain().await.unwrap_err();
+
+    assert!(writes.is_empty(), "sent a request after its deadline");
+    assert!(matches!(
+        error,
+        Error::WriteTimeout {
+            attempts: 0,
+            last: None,
+            ..
+        }
+    ));
+    Ok(())
+}
+
+#[rstest_ctx(Ctx)]
 async fn sdk_write_timeout_counts_started_attempts(ctx: &Ctx) -> anyhow::Result<()> {
     let (options, mut execute) = opts!(ctx, "--concurrency 1");
     execute.retry.timeout = Duration::from_secs(60);
