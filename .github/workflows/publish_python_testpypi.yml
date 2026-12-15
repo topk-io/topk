@@ -119,7 +119,7 @@ jobs:
         run: |
           curl -LO https://github.com/protocolbuffers/protobuf/releases/download/v29.3/protoc-29.3-${{ matrix.platform.protoc_arch }}.zip
           mkdir protoc
-          unzip protoc-29.3-${{ matrix.platform.protoc_arch }}.zip -d protoc
+          Expand-Archive -Path protoc-29.3-${{ matrix.platform.protoc_arch }}.zip -DestinationPath protoc
           echo "Adding protoc to PATH"
           echo "${{ github.workspace }}\protoc\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8
       - name: Check protoc
