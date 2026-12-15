@@ -85,6 +85,47 @@ async fn progress_during_individual_writes(ctx: &Ctx) -> anyhow::Result<()> {
 }
 
 #[rstest_ctx(Ctx)]
+async fn individual_writes_reset_retries(ctx: &Ctx) -> anyhow::Result<()> {
+    let (options, mut execute) = opts!(ctx, "--continue-on-error");
+    execute.retry.initial_backoff = Duration::from_millis(1);
+    execute.retry.max_backoff = Duration::from_millis(1);
+    let (_, mut import, mut writes) = PendingWrites::start(ctx, (options, execute)).await?;
+    let started = import.try_next().await?;
+    assert!(matches!(started, Some(Event::Started { .. })));
+
+    let missing = DocumentValidationError::MissingId { doc_offset: 0 };
+    let rejected = topk_rs::Error::DocumentValidationError(ValidationErrorBag::from([missing]));
+    for result in [
+        Err(rejected),
+        Err(topk_rs::Error::SlowDown("first row".into())),
+        Ok(()),
+        Err(topk_rs::Error::RetryTimeout),
+    ] {
+        tokio::select! {
+            ack = writes.recv() => ack.unwrap().send(result).unwrap(),
+            _ = import.try_next() => panic!("batch resolved before all acknowledgements"),
+        }
+    }
+    writes.close();
+
+    assert!(matches!(
+        import.try_next().await?,
+        Some(Event::Progress { written: 1, .. })
+    ));
+    assert_eq!(import.write_progress().retries, 1);
+    assert!(matches!(
+        import.drain().await,
+        Err(Error::WriteTimeout {
+            attempts: 1,
+            last: None,
+            ..
+        })
+    ));
+    assert_eq!(ctx.saved_run().await?.resumed_after(), None);
+    Ok(())
+}
+
+#[rstest_ctx(Ctx)]
 #[case::byte_ceiling("--write-buffer 1B", 1, Ok(()))]
 #[case::request_ceiling("--concurrency 1", 1, Ok(()))]
 #[case::two_batches("--write-buffer 2B", 2, Ok(()))]

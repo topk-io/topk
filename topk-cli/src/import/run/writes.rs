@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::ops::ControlFlow::{self, Break, Continue};
 use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
@@ -31,7 +32,7 @@ pub struct Writes<'a> {
     retry: RetryConfig,
     continue_on_error: bool,
     window: Window,
-    inflight: FuturesUnordered<BoxFuture<'a, Attempt>>,
+    inflight: FuturesUnordered<BoxFuture<'a, (Write, u64, Attempt)>>,
     waiting: Vec<Write>,
 }
 
@@ -77,9 +78,49 @@ impl<'a> Writes<'a> {
         let mut status = progress.get();
         status.pending = true;
 
-        loop {
+        let batch = loop {
             progress.set(status);
+            let (mut write, generation, attempt) = self.wait_for_attempt(sink).await;
+            let next = match attempt {
+                Attempt::Written => {
+                    let now = Instant::now();
+                    status.written += write.docs.as_slice().len();
+                    status.bytes += write.bytes;
+                    status.last_write = Some(now);
 
+                    if matches!(write.docs, Documents::Batch(_)) {
+                        self.window.success(generation, write.bytes, now);
+                    }
+                    write.advance()
+                }
+                Attempt::Retry(retry) => {
+                    self.window.throttled(generation);
+                    status.retries += 1;
+                    info!(
+                        error = %retry.error,
+                        delay = ?retry.delay,
+                        retries = status.retries,
+                        "retrying write"
+                    );
+                    write.retry = Some(retry);
+                    Continue(write)
+                }
+                Attempt::Failed(error) => write.reject(error, self.continue_on_error),
+            };
+
+            match next {
+                Continue(write) => self.waiting.push(write),
+                Break(batch) => break batch,
+            }
+        };
+
+        status.pending = !self.is_empty();
+        progress.set(status);
+        batch
+    }
+
+    async fn wait_for_attempt(&mut self, sink: &'a impl Sink) -> (Write, u64, Attempt) {
+        loop {
             let now = Deadline::now();
             let mut ready = None;
             let mut expires = None;
@@ -100,7 +141,7 @@ impl<'a> Writes<'a> {
                 self.window.waiting |= !available;
                 available
             }) {
-                let attempt = write.attempt(sink, generation, self.retry.timeout);
+                let attempt = write.attempt(sink, generation, self.retry);
                 self.inflight.push(attempt.boxed());
             }
 
@@ -109,72 +150,11 @@ impl<'a> Writes<'a> {
                 .chain(ready.filter(|_| self.window.admits(self.inflight.len())))
                 .min();
 
-            let (mut write, generation, deadline, result) = tokio::select! {
+            tokio::select! {
                 biased;
-                Some(completed) = self.inflight.next(), if !self.inflight.is_empty() => completed,
+                Some(completed) = self.inflight.next(), if !self.inflight.is_empty() => return completed,
                 _ = sleep_until(wake.unwrap_or(now)), if wake.is_some() => continue,
-            };
-
-            match result {
-                Ok(()) => {
-                    let now = Instant::now();
-                    status.written += write.docs.as_slice().len();
-                    status.bytes += write.bytes;
-                    status.last_write = Some(now);
-
-                    if matches!(write.docs, Documents::Batch(_)) {
-                        self.window.success(generation, write.bytes, now);
-                    }
-                }
-                Err(error @ Error::Topk(topk_rs::Error::DocumentValidationError(_)))
-                    if self.continue_on_error =>
-                {
-                    match write.docs {
-                        Documents::Batch(docs) if docs.len() > 1 => {
-                            debug!(count = docs.len(), "retrying rejected batch individually");
-                            write.docs = Documents::Rows(docs.into_iter());
-                            write.restart();
-                            self.waiting.push(write);
-                            continue;
-                        }
-                        _ => write.outcome.skipped.push(error),
-                    }
-                }
-                Err(Error::Topk(error)) if error.is_retryable() && Deadline::now() < deadline => {
-                    self.window.throttled(generation);
-                    let base = self.retry.initial_backoff;
-                    let previous = write.retry.as_ref().map_or(base, |retry| retry.delay);
-                    let delay = rand::thread_rng()
-                        .gen_range(base..=3 * previous.max(base))
-                        .min(self.retry.max_backoff);
-                    status.retries += 1;
-                    info!(%error, ?delay, retries = status.retries, "retrying write");
-                    write.retry = Some(Retry {
-                        deadline,
-                        ready: Deadline::now() + delay,
-                        delay,
-                        error,
-                    });
-                    self.waiting.push(write);
-                    continue;
-                }
-                Err(error) => write.outcome.error = Some(error),
             }
-
-            if write.outcome.error.is_none() {
-                if let Documents::Rows(rows) = &mut write.docs {
-                    rows.next();
-                    if !rows.as_slice().is_empty() {
-                        write.restart();
-                        self.waiting.push(write);
-                        continue;
-                    }
-                }
-            }
-
-            status.pending = !self.is_empty();
-            progress.set(status);
-            return write.outcome;
         }
     }
 }
@@ -186,7 +166,11 @@ pub struct BatchOutcome {
     pub error: Option<Error>,
 }
 
-type Attempt = (Write, u64, Deadline, Result<(), Error>);
+enum Attempt {
+    Written,
+    Retry(Retry),
+    Failed(Error),
+}
 
 struct Write {
     partition: Option<String>,
@@ -198,27 +182,87 @@ struct Write {
 }
 
 impl Write {
-    async fn attempt(mut self, sink: &impl Sink, generation: u64, timeout: Duration) -> Attempt {
+    async fn attempt(
+        mut self,
+        sink: &impl Sink,
+        generation: u64,
+        config: RetryConfig,
+    ) -> (Self, u64, Attempt) {
         let now = Deadline::now();
         let retry = self.retry.as_ref();
-        let deadline = retry.map_or_else(|| now + timeout, |r| r.deadline);
+        let deadline = retry.map_or_else(|| now + config.timeout, |r| r.deadline);
 
         // timeout_at polls the request even if its deadline already passed.
-        if now < deadline {
+        let result = if now < deadline {
             self.attempts += 1;
             let docs = self.docs.as_slice().to_vec();
             let send = sink.write(self.partition.as_deref(), docs);
-            match timeout_at(deadline, send).await {
-                Err(_) | Ok(Err(Error::Topk(topk_rs::Error::RetryTimeout))) => {}
-                Ok(result) => return (self, generation, deadline, result),
+            timeout_at(deadline, send).await.ok()
+        } else {
+            None
+        };
+
+        let attempt = match result {
+            Some(Ok(())) => Attempt::Written,
+            Some(Err(Error::Topk(error))) if error.is_retryable() && Deadline::now() < deadline => {
+                let base = config.initial_backoff;
+                let previous = retry.map_or(base, |r| r.delay);
+                let delay = rand::thread_rng()
+                    .gen_range(base..=3 * previous.max(base))
+                    .min(config.max_backoff);
+                Attempt::Retry(Retry {
+                    deadline,
+                    ready: Deadline::now() + delay,
+                    delay,
+                    error,
+                })
+            }
+            None | Some(Err(Error::Topk(topk_rs::Error::RetryTimeout))) => {
+                Attempt::Failed(Error::WriteTimeout {
+                    timeout: config.timeout,
+                    attempts: self.attempts,
+                    last: self.retry.take().map(|r| r.error),
+                })
+            }
+            Some(Err(error)) => Attempt::Failed(error),
+        };
+        (self, generation, attempt)
+    }
+
+    fn advance(mut self) -> ControlFlow<BatchOutcome, Self> {
+        if let Documents::Rows(rows) = &mut self.docs {
+            rows.next();
+            if !rows.as_slice().is_empty() {
+                self.restart();
+                return Continue(self);
             }
         }
-        let error = Error::WriteTimeout {
-            timeout,
-            attempts: self.attempts,
-            last: self.retry.take().map(|r| r.error),
-        };
-        (self, generation, deadline, Err(error))
+        Break(self.outcome)
+    }
+
+    fn reject(mut self, error: Error, continue_on_error: bool) -> ControlFlow<BatchOutcome, Self> {
+        if !continue_on_error
+            || !matches!(
+                error,
+                Error::Topk(topk_rs::Error::DocumentValidationError(_))
+            )
+        {
+            self.outcome.error = Some(error);
+            return Break(self.outcome);
+        }
+
+        match self.docs {
+            Documents::Batch(docs) if docs.len() > 1 => {
+                debug!(count = docs.len(), "retrying rejected batch individually");
+                self.docs = Documents::Rows(docs.into_iter());
+                self.restart();
+                Continue(self)
+            }
+            _ => {
+                self.outcome.skipped.push(error);
+                self.advance()
+            }
+        }
     }
 
     fn restart(&mut self) {
