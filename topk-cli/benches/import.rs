@@ -231,21 +231,16 @@ fn import(c: &mut Criterion) {
             .unwrap();
         let path = uri.to_string();
         let fields = format!("--field={field},score=int,active=bool");
-        let mut imports = case
-            .readers
-            .iter()
-            .map(|readers| {
-                let readers = format!("--readers={readers}");
-                let matches = ImportArgs::augment_args(clap::Command::new("import-bench"))
-                    .try_get_matches_from(["import-bench", &path, "--to=bench", &fields, &readers])
-                    .unwrap();
-                ImportArgs::from_arg_matches(&matches).unwrap()
-            })
-            .peekable();
+        let matches = ImportArgs::augment_args(clap::Command::new("import-bench"))
+            .try_get_matches_from(["import-bench", &path, "--to=bench", &fields])
+            .unwrap();
+        let args = ImportArgs::from_arg_matches(&matches).unwrap();
+        let (options, execute) = args.opts(None).unwrap();
 
         let source = runtime.block_on(Source::connect(uri.clone())).unwrap();
-        let spec = &imports.peek().unwrap().plan;
-        let plan = runtime.block_on(Plan::build(&source, spec, None)).unwrap();
+        let plan = runtime
+            .block_on(Plan::build(&source, &args.plan, None))
+            .unwrap();
 
         let mut expected = HashMap::from([
             ("score".to_string(), FieldSpec::integer(false)),
@@ -279,8 +274,14 @@ fn import(c: &mut Criterion) {
         );
 
         let mut records = Vec::new();
-        let runs: Vec<_> = imports.map(|args| args.opts(None).unwrap()).collect();
-        for (_, execute) in &runs {
+        let runs = || {
+            case.readers.iter().map(|&count| {
+                let mut run = execute;
+                run.readers.count = count;
+                run
+            })
+        };
+        for execute in runs() {
             runtime.block_on(async {
                 let mut events = source
                     .scan(&plan.scan, plan.projection(), None, execute.readers)
@@ -333,7 +334,7 @@ fn import(c: &mut Criterion) {
             );
         });
         group.throughput(Throughput::Elements(case.rows as u64));
-        for (_, execute) in &runs {
+        for execute in runs() {
             group.bench_with_input(
                 BenchmarkId::new("source", execute.readers.count),
                 &execute.readers,
@@ -358,7 +359,7 @@ fn import(c: &mut Criterion) {
                 },
             );
         }
-        for (options, execute) in runs {
+        for execute in runs() {
             group.bench_with_input(
                 BenchmarkId::new("pipeline", execute.readers.count),
                 &execute,
