@@ -1,5 +1,6 @@
 mod common;
 
+use chrono::{Duration, Utc};
 use common::TestScope;
 use elasticsearch::{http::StatusCode, indices::IndicesGetMappingParts};
 use serde_json::{json, Value};
@@ -326,7 +327,21 @@ async fn test_date_histogram_keyed_extended_bounds_without_docs(scope: &TestScop
 #[test_context(TestScope)]
 #[tokio::test]
 async fn test_date_math_range_bound(scope: &TestScope) {
-    create_with_dates(scope).await;
+    let now = Utc::now();
+    create_with_docs(
+        scope,
+        vec![
+            (
+                "past",
+                json!({ "created": (now - Duration::days(1)).timestamp_millis() }),
+            ),
+            (
+                "future",
+                json!({ "created": (now + Duration::days(1)).timestamp_millis() }),
+            ),
+        ],
+    )
+    .await;
 
     let past = scope
         .search_ids(json!({ "range": { "created": { "lte": "now" } } }))
@@ -334,8 +349,8 @@ async fn test_date_math_range_bound(scope: &TestScope) {
     let future = scope
         .search_ids(json!({ "range": { "created": { "gt": "now" } } }))
         .await;
-    assert_eq!(past.len() + future.len(), 3);
-    assert!(!past.is_empty() && !future.is_empty());
+    assert_eq!(past, ["past"]);
+    assert_eq!(future, ["future"]);
 
     let ids = scope
         .search_ids(json!({ "range": { "created": { "lt": "now-100y" } } }))
