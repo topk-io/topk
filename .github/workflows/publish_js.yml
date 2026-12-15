@@ -41,7 +41,7 @@ jobs:
               mkdir /tmp/protoc
               cd /tmp/protoc
               curl -LO https://github.com/protocolbuffers/protobuf/releases/download/v29.3/protoc-29.3-win64.zip
-              unzip protoc-29.3-win64.zip -d /tmp/protoc
+              pwsh -Command "Expand-Archive -Path protoc-29.3-win64.zip -DestinationPath ."
             build: PROTOC=/tmp/protoc/bin/protoc.exe yarn build --target x86_64-pc-windows-msvc
             target: x86_64-pc-windows-msvc
           - host: windows-2022
@@ -49,7 +49,7 @@ jobs:
               mkdir /tmp/protoc
               cd /tmp/protoc
               curl -LO https://github.com/protocolbuffers/protobuf/releases/download/v29.3/protoc-29.3-win32.zip
-              unzip protoc-29.3-win32.zip -d /tmp/protoc
+              pwsh -Command "Expand-Archive -Path protoc-29.3-win32.zip -DestinationPath ."
             build: PROTOC=/tmp/protoc/bin/protoc.exe yarn build --target i686-pc-windows-msvc
             target: i686-pc-windows-msvc
           - host: ubuntu-latest
@@ -132,7 +132,7 @@ jobs:
               mkdir /tmp/protoc
               cd /tmp/protoc
               curl -LO https://github.com/protocolbuffers/protobuf/releases/download/v29.3/protoc-29.3-win64.zip
-              unzip protoc-29.3-win64.zip -d /tmp/protoc
+              pwsh -Command "Expand-Archive -Path protoc-29.3-win64.zip -DestinationPath ."
             build: PROTOC=/tmp/protoc/bin/protoc.exe yarn build --target aarch64-pc-windows-msvc
           - host: ubuntu-latest
             target: riscv64gc-unknown-linux-gnu
