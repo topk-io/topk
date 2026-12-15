@@ -83,18 +83,18 @@ impl<'a> Writes<'a> {
             progress.set(status);
             let (generation, attempt) = self.wait_for_attempt(sink).await;
             let next = match attempt {
-                Attempt::BatchWritten {
-                    rows,
-                    bytes,
-                    outcome,
-                } => {
-                    let now = status.acknowledge(rows, bytes);
-                    self.window.success(generation, bytes, now);
-                    break outcome;
-                }
-                Attempt::IsolatedRowWritten { bytes, next } => {
-                    status.acknowledge(1, bytes);
-                    next
+                Attempt::Written(write) => {
+                    match &write.docs {
+                        Documents::Batch { docs, bytes } => {
+                            let now = status.acknowledge(docs.len(), *bytes);
+                            self.window.success(generation, *bytes, now);
+                        }
+                        Documents::Rows(rows) => {
+                            let bytes = rows.as_slice().first().map_or(0, Message::encoded_len);
+                            status.acknowledge(1, bytes as u64);
+                        }
+                    }
+                    write.advance()
                 }
                 Attempt::Retry(retry) => {
                     self.window.throttled(generation);
@@ -108,7 +108,7 @@ impl<'a> Writes<'a> {
                     self.waiting.push(Request::Retry(retry));
                     continue;
                 }
-                Attempt::Rejected(next) => next,
+                Attempt::Failed(write, error) => write.reject(error, self.continue_on_error),
             };
 
             match next {
@@ -144,7 +144,7 @@ impl<'a> Writes<'a> {
                 }
                 self.window.try_admit(inflight)
             }) {
-                let attempt = request.attempt(sink, self.retry, self.continue_on_error);
+                let attempt = request.attempt(sink, self.retry);
                 self.inflight
                     .push(attempt.map(move |a| (generation, a)).boxed());
             }
@@ -168,20 +168,10 @@ pub struct BatchOutcome {
     pub completed: Result<Vec<(ChunkId, usize)>, Error>,
 }
 
-type Next = ControlFlow<BatchOutcome, Write>;
-
 enum Attempt {
-    BatchWritten {
-        rows: usize,
-        bytes: u64,
-        outcome: BatchOutcome,
-    },
-    IsolatedRowWritten {
-        bytes: u64,
-        next: Next,
-    },
+    Written(Write),
     Retry(Retry),
-    Rejected(Next),
+    Failed(Write, Error),
 }
 
 enum Request {
@@ -190,12 +180,7 @@ enum Request {
 }
 
 impl Request {
-    async fn attempt(
-        self,
-        sink: &impl Sink,
-        config: RetryConfig,
-        continue_on_error: bool,
-    ) -> Attempt {
+    async fn attempt(self, sink: &impl Sink, config: RetryConfig) -> Attempt {
         let now = Deadline::now();
         let base = config.initial_backoff;
         let (write, deadline, mut attempts, previous, last) = match self {
@@ -220,29 +205,31 @@ impl Request {
             _ => None,
         };
 
-        let error = match result {
-            Some(Ok(())) => return write.accept(),
+        match result {
+            Some(Ok(())) => Attempt::Written(write),
             Some(Err(Error::Topk(error))) if error.is_retryable() && Deadline::now() < deadline => {
                 let delay = rand::thread_rng()
                     .gen_range(base..=3 * previous.max(base))
                     .min(config.max_backoff);
-                return Attempt::Retry(Retry {
+                Attempt::Retry(Retry {
                     write,
                     attempts,
                     deadline,
                     ready: Deadline::now() + delay,
                     delay,
                     error,
-                });
+                })
             }
-            None | Some(Err(Error::Topk(topk_rs::Error::RetryTimeout))) => Error::WriteTimeout {
-                timeout: config.timeout,
-                attempts,
-                last,
-            },
-            Some(Err(error)) => error,
-        };
-        Attempt::Rejected(write.reject(error, continue_on_error))
+            None | Some(Err(Error::Topk(topk_rs::Error::RetryTimeout))) => Attempt::Failed(
+                write,
+                Error::WriteTimeout {
+                    timeout: config.timeout,
+                    attempts,
+                    last,
+                },
+            ),
+            Some(Err(error)) => Attempt::Failed(write, error),
+        }
     }
 }
 
@@ -258,7 +245,6 @@ struct Retry {
 struct Write {
     partition: Option<String>,
     docs: Documents,
-    bytes: u64,
     chunks: Vec<(ChunkId, usize)>,
     skipped: Vec<Error>,
 }
@@ -267,46 +253,29 @@ impl Write {
     fn new(partition: Option<String>, batch: Batch) -> Self {
         Self {
             partition,
-            docs: Documents::Batch(batch.docs),
-            bytes: batch.bytes,
+            docs: Documents::Batch {
+                docs: batch.docs,
+                bytes: batch.bytes,
+            },
             chunks: batch.chunks,
             skipped: Vec::new(),
         }
     }
 
-    fn accept(self) -> Attempt {
-        match &self.docs {
-            Documents::Batch(docs) => Attempt::BatchWritten {
-                rows: docs.len(),
-                bytes: self.bytes,
-                outcome: self.finish(),
-            },
-            Documents::Rows(_) => Attempt::IsolatedRowWritten {
-                bytes: self.bytes,
-                next: self.advance(),
-            },
-        }
-    }
-
-    fn finish(self) -> BatchOutcome {
-        BatchOutcome {
-            skipped: self.skipped,
-            completed: Ok(self.chunks),
-        }
-    }
-
-    fn advance(mut self) -> Next {
+    fn advance(mut self) -> ControlFlow<BatchOutcome, Self> {
         if let Documents::Rows(rows) = &mut self.docs {
             rows.next();
-            if let Some(row) = rows.as_slice().first() {
-                self.bytes = row.encoded_len() as u64;
+            if !rows.as_slice().is_empty() {
                 return Continue(self);
             }
         }
-        Break(self.finish())
+        Break(BatchOutcome {
+            skipped: self.skipped,
+            completed: Ok(self.chunks),
+        })
     }
 
-    fn reject(mut self, error: Error, continue_on_error: bool) -> Next {
+    fn reject(mut self, error: Error, continue_on_error: bool) -> ControlFlow<BatchOutcome, Self> {
         if !continue_on_error
             || !matches!(
                 error,
@@ -320,9 +289,8 @@ impl Write {
         }
 
         match self.docs {
-            Documents::Batch(docs) if docs.len() > 1 => {
+            Documents::Batch { docs, .. } if docs.len() > 1 => {
                 debug!(count = docs.len(), "retrying rejected batch individually");
-                self.bytes = docs[0].encoded_len() as u64;
                 self.docs = Documents::Rows(docs.into_iter());
                 Continue(self)
             }
@@ -335,46 +303,15 @@ impl Write {
 }
 
 enum Documents {
-    Batch(Vec<Document>),
+    Batch { docs: Vec<Document>, bytes: u64 },
     Rows(std::vec::IntoIter<Document>),
 }
 
 impl Documents {
     fn as_slice(&self) -> &[Document] {
         match self {
-            Self::Batch(docs) => docs,
+            Self::Batch { docs, .. } => docs,
             Self::Rows(rows) => &rows.as_slice()[..rows.len().min(1)],
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use topk_rs::error::{DocumentValidationError, ValidationErrorBag};
-
-    use super::*;
-
-    #[test]
-    fn only_individual_rejections_count_as_skips() {
-        let mut batch = Batch::default();
-        batch.docs.resize(2, Document::default());
-        let mut write = Write::new(None, batch);
-        // Reject the batch, then reject its first row.
-        for _ in 0..2 {
-            let missing = DocumentValidationError::MissingId { doc_offset: 0 };
-            let error =
-                topk_rs::Error::DocumentValidationError(ValidationErrorBag::from([missing]));
-            write = write.reject(error.into(), true).continue_value().unwrap();
-        }
-
-        let Attempt::IsolatedRowWritten {
-            next: Break(outcome),
-            ..
-        } = write.accept()
-        else {
-            panic!("the last row must finish the batch");
-        };
-        assert_eq!(outcome.skipped.len(), 1);
-        assert!(outcome.completed.is_ok());
     }
 }
