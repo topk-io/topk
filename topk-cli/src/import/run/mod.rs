@@ -183,19 +183,24 @@ impl Run {
             info!(run = %self.id, to = %self.state.to, consumed, ?options, concurrency, mappers = opts.readers.count, "import started");
             sink.prepare(&plan).await?;
             let mut input = Input::new(reader.events, Arc::clone(&plan), options.batch_bytes, concurrency, opts.readers.count, options.continue_on_error);
-            let mut writes = Writes::new(Window::new(opts.window, concurrency), options.continue_on_error, opts.retry);
+            let mut writes = Writes::new(
+                Window::new(opts.window, concurrency),
+                options.continue_on_error,
+                opts.retry,
+                status,
+            );
             let mut outcome = Outcome::default().resumed_after(consumed);
 
             while !input.is_done() || !writes.is_empty() {
                 let next = tokio::select! {
                     // Completions first: they free window slots and advance the checkpoint.
                     biased;
-                    batch = writes.wait_for_completion(&sink, &status), if !writes.is_empty() => Either::Left(batch),
+                    batch = writes.wait_for_completion(&sink), if !writes.is_empty() => Either::Left(batch),
                     next = input.next(&mut positions), if !input.is_done() && writes.can_accept() => Either::Right(next),
                 };
                 match next {
                     Either::Left(batch) => {
-                        let progress = status.get();
+                        let progress = writes.progress();
                         outcome.failed += batch.skipped.len();
                         for error in batch.skipped {
                             rejected.record(None, None, &error)?;
@@ -226,7 +231,7 @@ impl Run {
             self.mark(Progress::Done)?;
             let elapsed = started.elapsed();
             if let Err(error) = self.remove() { warn!(%error, "cannot remove run state"); }
-            let progress = status.get();
+            let progress = writes.progress();
             yield Event::Completed { outcome: outcome.success(progress.written), elapsed, bytes: progress.bytes, rejected_rows: rejected.rows() };
         });
         ImportStream { events, progress }

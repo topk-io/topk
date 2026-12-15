@@ -16,10 +16,10 @@ pub struct Aimd {
 }
 
 pub struct Window {
-    pub max: usize,
+    max: usize,
     limit: usize,
     aimd: Aimd,
-    pub generation: u64,
+    generation: u64,
     last_cut: u64,
     doubling: bool,
     settle: usize,
@@ -46,6 +46,14 @@ impl Window {
             acks: 0,
             previous: None,
         }
+    }
+
+    pub fn can_buffer(&self, total: usize) -> bool {
+        total < self.max
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     pub fn has_capacity(&self, inflight: usize) -> bool {
@@ -152,13 +160,13 @@ mod tests {
     fn judged(window: &mut Window, now: &mut Instant, bytes: u64) {
         assert!(!window.try_admit(window.limit));
         assert!(window.try_admit(window.limit - 1));
-        let generation = window.generation;
+        let generation = window.generation();
         for _ in 0..=window.limit * window.aimd.rounds {
-            assert_eq!(window.generation, generation);
+            assert_eq!(window.generation(), generation);
             *now += Duration::from_millis(100);
             window.success(generation, bytes, *now);
         }
-        assert_eq!(window.generation, generation + 1);
+        assert_eq!(window.generation(), generation + 1);
     }
 
     #[test]
@@ -231,10 +239,10 @@ mod tests {
         for _ in 0..10 {
             assert!(window.try_admit(0));
             assert!(!window.has_capacity(1));
-            window.success(window.generation, 100, Instant::now());
+            window.success(window.generation(), 100, Instant::now());
         }
         assert_eq!(window.limit, 1);
-        window.throttled(window.generation);
+        window.throttled(window.generation());
         assert!(window.try_admit(0));
     }
 }
