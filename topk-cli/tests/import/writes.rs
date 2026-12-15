@@ -73,7 +73,12 @@ async fn progress_during_individual_writes(ctx: &Ctx) -> anyhow::Result<()> {
 }
 
 #[rstest_ctx(Ctx)]
-async fn individual_writes_reset_retries(ctx: &Ctx) -> anyhow::Result<()> {
+#[case::retry_succeeds(Ok(()))]
+#[case::retry_rejected(Err(rejected()))]
+async fn individual_writes_reset_retries(
+    ctx: &Ctx,
+    #[case] retry: Result<(), topk_rs::Error>,
+) -> anyhow::Result<()> {
     let (options, mut execute) = opts!(ctx, "--continue-on-error");
     execute.retry.initial_backoff = Duration::from_millis(1);
     execute.retry.max_backoff = Duration::from_millis(1);
@@ -82,10 +87,12 @@ async fn individual_writes_reset_retries(ctx: &Ctx) -> anyhow::Result<()> {
     let started = import.try_next().await?;
     assert!(matches!(started, Some(Event::Started { .. })));
 
+    let skipped = retry.is_err();
     for result in [
         Err(rejected()),
-        Err(topk_rs::Error::SlowDown("first row".into())),
         Ok(()),
+        Err(topk_rs::Error::SlowDown("second row".into())),
+        retry,
         Err(topk_rs::Error::RetryTimeout),
     ] {
         tokio::select! {
@@ -95,9 +102,17 @@ async fn individual_writes_reset_retries(ctx: &Ctx) -> anyhow::Result<()> {
     }
     writes.close();
 
+    if skipped {
+        assert!(matches!(
+            import.try_next().await?,
+            Some(Event::Skipped { .. })
+        ));
+        assert_eq!(ctx.rejected().len(), 1);
+    }
+    let expected = if skipped { 1 } else { 2 };
     assert!(matches!(
         import.try_next().await?,
-        Some(Event::Progress { written: 1, .. })
+        Some(Event::Progress { written, .. }) if written == expected
     ));
     assert_eq!(import.write_progress().retries, 1);
     assert!(matches!(

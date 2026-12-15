@@ -141,7 +141,7 @@ impl Run {
         Uri::resume(&self.plan().source, self.plan().format, supplied, format)
     }
 
-    /// Performs the import when polled. A successful sink write advances the checkpoint.
+    /// Performs the import when polled. Checkpoints cover consecutive completed chunks per part.
     pub fn execute(mut self, source: Source, sink: impl Sink, opts: ExecuteOpts) -> ImportStream {
         let progress = Rc::new(Cell::new(WriteProgress::default()));
         let status = Rc::clone(&progress);
@@ -202,8 +202,7 @@ impl Run {
                             yield Event::Skipped { row: None, part: None, error };
                         }
                         yield Event::Progress { written: progress.written, bytes: progress.bytes };
-                        if let Some(error) = batch.error { Err(error)?; }
-                        for (id, count) in batch.chunks { positions.complete(&id, count)?; }
+                        for (id, count) in batch.completed? { positions.complete(&id, count)?; }
                     }
                     Either::Right(next) => {
                         match next? {
