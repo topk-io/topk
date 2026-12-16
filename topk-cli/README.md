@@ -479,7 +479,7 @@ After confirmation, `Starting import` shows elapsed time until the first write s
 
 Progress and the final text summary count retries scheduled for transient write errors. The summary shows the exact document count and total encoded bytes acknowledged by TopK. With `-o json`, the result goes to stdout. After retries, the CLI also prints the summary to stderr.
 
-If a write times out, the CLI reports the time limit and counts only attempts and retries that started for that write. If an earlier attempt failed, the CLI also shows the last error.
+If a write times out, the CLI reports the time limit. If an earlier attempt failed, the CLI also shows the last error.
 
 By default, a row decoding, conversion, or document-validation failure stops the import. `--continue-on-error` skips these rows. Reader parsing and type-conversion errors stop the import even with `--continue-on-error`. If the destination rejects a batch for document validation, the importer retries its documents individually and skips only those rejected. Connection, authentication, query, and stream failures still stop the import after normal retries.
 

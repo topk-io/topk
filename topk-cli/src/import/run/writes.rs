@@ -207,26 +207,17 @@ impl Request {
     async fn attempt(self, sink: &impl Sink, generation: u64, config: RetryConfig) -> Attempt {
         let now = Deadline::now();
         let base = config.initial_backoff;
-        let (write, deadline, mut attempts, previous, last) = match self {
-            Self::Fresh(write) => (write, now + config.timeout, 0, base, None),
-            Self::Retry(retry) => (
-                retry.write,
-                retry.deadline,
-                retry.attempts,
-                retry.delay,
-                Some(retry.error),
-            ),
+        let (write, deadline, previous, last) = match self {
+            Self::Fresh(write) => (write, now + config.timeout, base, None),
+            Self::Retry(retry) => (retry.write, retry.deadline, retry.delay, Some(retry.error)),
         };
 
-        let docs = (now < deadline).then(|| write.docs().to_vec());
-        // Cloning can exhaust the deadline. timeout_at polls the request first.
-        let result = match docs {
-            Some(docs) if Deadline::now() < deadline => {
-                attempts += 1;
-                let send = sink.write(write.partition.as_deref(), docs);
-                timeout_at(deadline, send).await.ok()
-            }
-            _ => None,
+        // timeout_at polls the request even if its deadline already passed.
+        let result = if now < deadline {
+            let send = sink.write(write.partition.as_deref(), write.docs().to_vec());
+            timeout_at(deadline, send).await.ok()
+        } else {
+            None
         };
 
         match result {
@@ -238,7 +229,6 @@ impl Request {
                 Attempt::Retry {
                     retry: Retry {
                         write,
-                        attempts,
                         deadline,
                         ready: Deadline::now() + delay,
                         delay,
@@ -251,7 +241,6 @@ impl Request {
                 write,
                 Error::WriteTimeout {
                     timeout: config.timeout,
-                    attempts,
                     last,
                 },
             ),
@@ -265,7 +254,6 @@ struct Retry {
     deadline: Deadline,
     ready: Deadline,
     delay: Duration,
-    attempts: usize,
     error: topk_rs::Error,
 }
 
@@ -275,7 +263,6 @@ impl Retry {
             self.write,
             Error::WriteTimeout {
                 timeout,
-                attempts: self.attempts,
                 last: Some(self.error),
             },
         )

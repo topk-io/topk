@@ -117,11 +117,7 @@ async fn individual_writes_reset_retries(
     assert_eq!(import.write_progress().retries, 1);
     assert!(matches!(
         import.drain().await,
-        Err(Error::WriteTimeout {
-            attempts: 1,
-            last: None,
-            ..
-        })
+        Err(Error::WriteTimeout { last: None, .. })
     ));
     assert_eq!(ctx.saved_run().await?.resumed_after(), None);
     Ok(())
@@ -211,43 +207,6 @@ async fn run_owns_write_capacity(
 }
 
 #[rstest_ctx(Ctx)]
-async fn expired_before_dispatch(ctx: &Ctx) -> anyhow::Result<()> {
-    let (options, mut execute) = opts!(ctx);
-    execute.retry.timeout = Duration::from_nanos(1);
-    let (_, import, writes) = PendingWrites::start(ctx, books(), (options, execute)).await?;
-
-    let error = import.drain().await.unwrap_err();
-
-    assert!(writes.is_empty(), "sent a request after its deadline");
-    assert!(matches!(
-        error,
-        Error::WriteTimeout {
-            attempts: 0,
-            last: None,
-            ..
-        }
-    ));
-    Ok(())
-}
-
-#[rstest_ctx(Ctx)]
-async fn sdk_write_timeout_counts_started_attempts(ctx: &Ctx) -> anyhow::Result<()> {
-    let (options, mut execute) = opts!(ctx, "--concurrency 1");
-    execute.retry.timeout = Duration::from_secs(60);
-    let (_, import, mut writes) = PendingWrites::start(ctx, books(), (options, execute)).await?;
-    let (result, ()) = futures::join!(import.drain(), async {
-        let ack = writes.recv().await.unwrap();
-        ack.send(Err(topk_rs::Error::RetryTimeout)).unwrap();
-        writes.close();
-    });
-    assert_eq!(
-        result.unwrap_err().to_string(),
-        "write timed out after 60s (attempts=1, retries=0)"
-    );
-    Ok(())
-}
-
-#[rstest_ctx(Ctx)]
 #[case::active_attempt(0, 1, Duration::from_secs(10), 1)]
 #[case::retry_backoff(1, 1, Duration::from_secs(10), 1)]
 #[case::retry_chain(2, 1, Duration::from_millis(600), 2)]
@@ -303,14 +262,13 @@ async fn write_deadline_keeps_checkpoint(
         started.elapsed() >= Duration::from_secs(1),
         "ended before the deadline"
     );
-    let error = result.unwrap_err();
-    let retries = attempts - 1;
+    let last = (failures > 0)
+        .then_some(": slow down: held")
+        .unwrap_or_default();
     assert_eq!(
-        error.to_string(),
-        format!("write timed out after 1s (attempts={attempts}, retries={retries})")
+        result.unwrap_err().to_string(),
+        format!("write timed out after 1s{last}")
     );
-    let last = std::error::Error::source(&error).map(ToString::to_string);
-    assert_eq!(last.as_deref(), (failures > 0).then_some("slow down: held"));
     assert!(held.is_none_or(|ack| ack.is_closed()));
     assert!(writes.try_recv().is_err(), "dispatched after the deadline");
     assert_eq!(

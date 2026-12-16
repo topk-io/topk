@@ -50,11 +50,9 @@ pub enum Error {
     #[error(transparent)]
     Topk(#[from] topk_rs::Error),
 
-    #[error("write timed out after {timeout:?} (attempts={attempts}, retries={})", attempts.saturating_sub(1))]
+    #[error("write timed out after {timeout:?}{}", .last.as_ref().map(|error| format!(": {error}")).unwrap_or_default())]
     WriteTimeout {
         timeout: Duration,
-        attempts: usize,
-        #[source]
         last: Option<topk_rs::Error>,
     },
 
