@@ -20,6 +20,8 @@ use super::source::Source;
 
 pub use parquet::Parquet;
 
+const WRITE_CONNECTIONS: usize = 4;
+
 /// A destination for partitioned document batches.
 pub trait Sink: Send + Sync + 'static {
     /// Checks the destination before reading the source or saving a checkpoint.
@@ -81,14 +83,6 @@ pub enum Destination {
 impl Destination {
     /// Opens `to` without creating it; an existing collection's schema is read.
     pub async fn open(config: &Config, to: &To) -> Result<Self, Error> {
-        Self::open_with_connections(config, to, 1).await
-    }
-
-    pub(crate) async fn open_with_connections(
-        config: &Config,
-        to: &To,
-        connections: usize,
-    ) -> Result<Self, Error> {
         Ok(match to {
             To::Collection { scope, name } | To::Web { scope, name } => {
                 let client = config.data_client(scope.project_id.clone(), &scope.region)?;
@@ -105,7 +99,7 @@ impl Destination {
                     };
                     let config = config.with_retry_config(retry);
                     // Cloning a client would share its HTTP/2 channel.
-                    (0..connections)
+                    (0..WRITE_CONNECTIONS)
                         .map(|_| Arc::new(Client::new(config.clone())))
                         .collect()
                 };

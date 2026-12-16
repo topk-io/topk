@@ -64,7 +64,6 @@ Field options:
 Tuning options:
       --write-buffer <SIZE>        Byte budget for queued and active writes [default: 8GiB]
   -c, --concurrency <CONCURRENCY>  Maximum concurrent upserts within --write-buffer
-      --connections <N>            Maximum TopK write connections sharing the concurrency limit [default: 4]
   -b, --batch-bytes <SIZE>         Target document bytes per partition batch [default: 8MiB]
 
 Connection options:
