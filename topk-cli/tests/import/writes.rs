@@ -58,7 +58,6 @@ async fn progress_during_individual_writes(ctx: &Ctx) -> anyhow::Result<()> {
         assert_eq!((progress.written, progress.bytes), (written, bytes));
         assert_eq!(progress.last_write.is_some(), written > 0);
         assert_eq!(progress.retries, 0);
-        assert!(progress.pending);
         if result.is_ok() {
             bytes += docs[written].encoded_len() as u64;
         }

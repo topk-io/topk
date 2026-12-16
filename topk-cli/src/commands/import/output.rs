@@ -287,21 +287,12 @@ impl ImportOutput {
                 bytes,
                 rejected_rows,
             } => {
-                let imported = if self.status.is_disabled() {
-                    "Imported"
-                } else {
-                    "✓ Imported"
-                };
                 self.status = Span::none();
-                if self.format == Output::Json {
-                    json_line(&mut io::stdout().lock(), &outcome)?;
-                }
-
-                if self.format == Output::Text || retry_count != 0 {
-                    let summary = self.message(format_args!(
-                        "{} {} · {}{} · {}{}",
-                        style(imported).for_stderr().green().bold(),
-                        docs(outcome.rows, true),
+                if self.format == Output::Text {
+                    self.message(format_args!(
+                        "{} {} docs · {}{} · {}{}",
+                        style("Imported").for_stderr().green().bold(),
+                        HumanCount(outcome.rows as u64),
                         ByteSize(bytes),
                         match outcome.failed {
                             0 => String::new(),
@@ -312,10 +303,10 @@ impl ImportOutput {
                         },
                         time(elapsed),
                         retries(retry_count),
-                    ));
-                    if self.format == Output::Text {
-                        summary?;
-                    }
+                    ))?;
+                }
+                if self.format == Output::Json {
+                    json_line(&mut io::stdout().lock(), &outcome)?;
                 }
                 if let Some(path) = &self.rejected {
                     if rejected_rows != 0 {
@@ -363,9 +354,15 @@ impl ProgressDisplay {
         let mut message = match writes.last_write {
             None => format!("Starting import · {elapsed}"),
             Some(last) => {
-                let docs = docs(writes.written, false);
+                let rows = writes.written;
+                let docs = match rows {
+                    1 => "1 doc".into(),
+                    1_000..1_000_000 => format!("{}k docs", (rows as f64 / 10.0).round() / 100.0),
+                    1_000_000.. => format!("{}M docs", (rows as f64 / 10_000.0).round() / 100.0),
+                    _ => format!("{rows} docs"),
+                };
                 let age = now.duration_since(last);
-                if writes.pending && age >= RATE_WINDOW {
+                if age >= RATE_WINDOW {
                     format!("{docs} · last write {} ago", time(age))
                 } else {
                     let rate = ByteSize(((writes.bytes - old_bytes) as f64 / seconds) as u64);
@@ -384,19 +381,6 @@ fn time(duration: Duration) -> impl Display {
     humantime::format_duration(Duration::from_secs(duration.as_secs()))
 }
 
-fn docs(rows: usize, exact: bool) -> String {
-    match rows {
-        1 => "1 doc".into(),
-        1_000..1_000_000 if !exact || rows.is_multiple_of(10) => {
-            format!("{}k docs", (rows as f64 / 10.0).round() / 100.0)
-        }
-        1_000_000.. if !exact || rows.is_multiple_of(10_000) => {
-            format!("{}M docs", (rows as f64 / 10_000.0).round() / 100.0)
-        }
-        _ => format!("{} docs", HumanCount(rows as u64)),
-    }
-}
-
 fn retries(count: usize) -> String {
     match count {
         0 => String::new(),
@@ -407,21 +391,10 @@ fn retries(count: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::process::Command;
-
     use super::*;
     use crate::import::Outcome;
     use rstest::rstest;
     use tracing_subscriber::prelude::*;
-
-    fn completed(outcome: Outcome) -> Event {
-        Event::Completed {
-            outcome,
-            elapsed: Duration::from_secs(2),
-            bytes: 1_048_576,
-            rejected_rows: 0,
-        }
-    }
 
     #[test]
     fn progress_output() -> Result<()> {
@@ -450,31 +423,16 @@ mod tests {
         };
         output.progress = ProgressDisplay::new(Instant::now() - Duration::from_secs(2));
         output.tick(writes);
-        output.event(completed(Outcome::default().success(100)), 0)?;
+        output.event(
+            Event::Completed {
+                outcome: Outcome::default().success(100),
+                elapsed: Duration::from_secs(2),
+                bytes: 1_048_576,
+                rejected_rows: 0,
+            },
+            0,
+        )?;
         assert!(output.status.is_disabled());
-        Ok(())
-    }
-
-    #[test]
-    fn json_after_retry_with_closed_stderr() -> Result<()> {
-        let outcome = Outcome::default().success(7);
-        if std::env::var_os("TOPK_TEST_CLOSED_STDERR").is_some() {
-            return ImportOutput::new(Output::Json).event(completed(outcome), 1);
-        }
-
-        let (_, stderr) = io::pipe()?;
-        let output = Command::new(std::env::current_exe()?)
-            .arg("--exact")
-            .arg("commands::import::output::tests::json_after_retry_with_closed_stderr")
-            .env("TOPK_TEST_CLOSED_STDERR", "1")
-            .stderr(stderr)
-            .output()?;
-        let stdout = String::from_utf8(output.stdout)?;
-        assert!(output.status.success(), "{stdout}");
-        assert!(
-            stdout.contains(&serde_json::to_string(&outcome)?),
-            "{stdout}"
-        );
         Ok(())
     }
 
@@ -484,10 +442,7 @@ mod tests {
         let mut progress = ProgressDisplay::new(start);
         let at = |s| start + Duration::from_secs(s);
         let mut line = |s, writes| progress.line(at(s), writes);
-        let mut writes = WriteProgress {
-            pending: true,
-            ..Default::default()
-        };
+        let mut writes = WriteProgress::default();
         assert_eq!(line(9, writes), None);
         assert_eq!(line(10, writes).unwrap(), "Starting import · 10s");
         writes.retries = 1;
@@ -501,11 +456,6 @@ mod tests {
         assert_eq!(
             line(30, writes).unwrap(),
             "142k docs · last write 9s ago · 4 retries"
-        );
-        writes.pending = false;
-        assert_eq!(
-            line(40, writes).unwrap(),
-            "142k docs · 0 B/s · 40s · 4 retries"
         );
     }
 
@@ -528,7 +478,6 @@ mod tests {
             written: written.0,
             bytes: written.1,
             last_write: Some(at(2)),
-            pending: true,
             retries: 0,
         };
         assert_eq!(progress.render(at(2), writes), initial);
@@ -543,7 +492,7 @@ mod tests {
         let message = progress.render(at(11), writes);
         assert!(!message.contains(" · 0 B/s"), "{message}");
         assert!(message.contains("/s · 11s"), "{message}");
-        writes.pending = false;
+        writes.last_write = Some(at(656));
         let message = progress.render(at(656), writes);
         assert!(message.contains(" · 10m 56s"), "{message}");
     }

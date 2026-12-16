@@ -24,7 +24,6 @@ use super::window::Window;
 pub struct WriteProgress {
     pub written: usize,
     pub bytes: u64,
-    pub pending: bool,
     pub last_write: Option<Instant>,
     pub retries: usize,
 }
@@ -81,12 +80,11 @@ impl<'a> Writes<'a> {
     pub fn push(&mut self, partition: Option<String>, batch: Batch) {
         self.waiting
             .push(Request::Fresh(Write::new(partition, batch)));
-        self.update_progress(|status| status.pending = true);
     }
 
     /// Waits for one batch to resolve. Cancelling this wait retains requests and retries.
     pub async fn wait_for_completion(&mut self, sink: &'a impl Sink) -> BatchOutcome {
-        let batch = loop {
+        loop {
             let next = match self.wait_for_attempt(sink).await {
                 Attempt::Written { write, generation } => match write.written() {
                     Written::Batch {
@@ -123,12 +121,9 @@ impl<'a> Writes<'a> {
 
             match next {
                 Continue(write) => self.waiting.push(Request::Fresh(write)),
-                Break(batch) => break batch,
+                Break(batch) => return batch,
             }
-        };
-
-        self.update_progress(|status| status.pending = !self.is_empty());
-        batch
+        }
     }
 
     async fn wait_for_attempt(&mut self, sink: &'a impl Sink) -> Attempt {

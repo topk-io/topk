@@ -475,9 +475,9 @@ Select an already typed image with `-f page=semantic`. For a data URI or image b
 
 Pending document buffers are bounded by `--batch-bytes × --concurrency`, independently of in-flight writes and source read-ahead. Under pressure, the importer sends individual partial batches to free space.
 
-After confirmation, `Starting import` shows elapsed time until the first write succeeds. The terminal then shows the acknowledged document count, a rolling five-second byte rate, and elapsed time. If writes are pending and five seconds pass without an acknowledgment, the display shows the time since the last successful write.
+After confirmation, `Starting import` shows elapsed time until the first write succeeds. The terminal then shows the acknowledged document count, a rolling five-second byte rate, and elapsed time. If five seconds pass without an acknowledgment, the display shows the time since the last successful write.
 
-Progress and the final text summary count retries scheduled for transient write errors. The summary shows the exact document count and total encoded bytes acknowledged by TopK. With `-o json`, the result goes to stdout. After retries, the CLI also prints the summary to stderr.
+Progress and the final text summary count retries scheduled for transient write errors. The summary shows the exact document count and total encoded bytes acknowledged by TopK. With `-o json`, the result goes to stdout.
 
 If a write times out, the CLI reports the time limit. If an earlier attempt failed, the CLI also shows the last error.
 
