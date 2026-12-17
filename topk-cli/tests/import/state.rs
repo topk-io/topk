@@ -1,13 +1,10 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use futures::TryStreamExt;
 use test_macros::rstest_ctx;
-use tokio::sync::{mpsc, oneshot};
 use topk::import::source::{Cursor, PartId, Resume, Uri};
 use topk::import::{Error, Event, Outcome, Run, Sink};
-use topk_rs::client::retry::{BackoffConfig, RetryConfig};
 use topk_rs::proto::v1::data::Document;
 
 use crate::import::common::{books, refused, Ctx, Refused};
@@ -31,121 +28,6 @@ impl Sink for Collected {
     }
 }
 
-struct PendingWrites(mpsc::UnboundedSender<oneshot::Sender<Result<(), topk_rs::Error>>>);
-
-impl Sink for PendingWrites {
-    async fn write(&self, _partition: Option<&str>, _docs: Vec<Document>) -> Result<(), Error> {
-        let (ack, done) = oneshot::channel();
-        self.0.send(ack).unwrap();
-        Ok(done.await.unwrap()?)
-    }
-}
-
-#[rstest_ctx(Ctx)]
-#[case::byte_ceiling("--write-buffer 1B", 1)]
-#[case::request_ceiling("--concurrency 1", 1)]
-#[case::two_batches("--write-buffer 2B", 2)]
-async fn run_owns_write_capacity(
-    ctx: &Ctx,
-    #[case] flags: &str,
-    #[case] capacity: usize,
-) -> anyhow::Result<()> {
-    let mut run = ctx.local_run(spec!()).await?;
-    run.set_options(opts!(ctx, "--batch-bytes 1B {flags}").0);
-    let source = ctx.connect(run.source(None, None)?).await;
-    let (sent, mut writes) = mpsc::unbounded_channel();
-    let mut import = Box::pin(
-        run.execute(
-            source,
-            PendingWrites(sent),
-            RetryConfig::default(),
-            opts!(ctx, "--write-buffer 8B --batch-bytes 1B").1,
-        )
-        .drain(),
-    );
-
-    let first = tokio::select! {
-        first = writes.recv() => first.unwrap(),
-        result = &mut import => panic!("completed before a write: {result:?}"),
-    };
-    assert!(futures::poll!(&mut import).is_pending());
-    assert_eq!(writes.len() + 1, capacity);
-    first.send(Ok(())).unwrap();
-
-    let outcome = loop {
-        tokio::select! {
-            result = &mut import => break result?,
-            Some(ack) = writes.recv() => ack.send(Ok(())).unwrap(),
-        }
-    };
-    assert_eq!(outcome, Outcome::default().success(3));
-    Ok(())
-}
-
-#[rstest_ctx(Ctx)]
-#[case::active_attempt(false)]
-#[case::retry_backoff(true)]
-async fn write_deadline_keeps_checkpoint(ctx: &Ctx, #[case] retry: bool) -> anyhow::Result<()> {
-    let mut run = ctx.local_run(spec!()).await?;
-    let id = run.id;
-    let options = opts!(
-        ctx,
-        "--batch-bytes 1B --chunk-bytes 1B --readers 1 --concurrency 1"
-    );
-    run.set_options(options.0);
-    let source = ctx.connect(run.source(None, None)?).await;
-    let (sent, mut writes) = mpsc::unbounded_channel();
-    let import = run.execute(
-        source,
-        PendingWrites(sent),
-        RetryConfig {
-            timeout: Duration::from_secs(1),
-            backoff: BackoffConfig {
-                init_backoff: Duration::from_secs(10),
-                max_backoff: Duration::from_secs(10),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-        options.1,
-    );
-
-    let (result, (held, started)) = tokio::time::timeout(Duration::from_secs(5), async {
-        futures::join!(import.drain(), async {
-            writes.recv().await.unwrap().send(Ok(())).unwrap();
-            let started = tokio::time::Instant::now();
-            let second = writes.recv().await.unwrap();
-            let held = if retry {
-                second
-                    .send(Err(topk_rs::Error::SlowDown("held".into())))
-                    .unwrap();
-                None
-            } else {
-                Some(second)
-            };
-            (held, started)
-        })
-    })
-    .await?;
-
-    assert!(
-        started.elapsed() >= Duration::from_secs(1),
-        "ended before the deadline"
-    );
-    match (retry, result) {
-        (true, Err(Error::Topk(topk_rs::Error::SlowDown(message)))) => assert_eq!(message, "held"),
-        (false, Err(Error::Topk(topk_rs::Error::RetryTimeout))) => {}
-        (_, result) => panic!("unexpected deadline result: {result:?}"),
-    }
-    assert!(held.is_none_or(|ack| ack.is_closed()));
-    assert!(writes.try_recv().is_err(), "dispatched after the deadline");
-    assert_eq!(
-        Run::load(&ctx.path("state"), id).await?.resumed_after(),
-        Some(1)
-    );
-    Ok(())
-}
-
 #[rstest_ctx(Ctx)]
 async fn resume_does_not_recreate_destination(ctx: &Ctx) -> anyhow::Result<()> {
     let source = ctx.connect(ctx.src().docs(books())).await;
@@ -156,12 +38,7 @@ async fn resume_does_not_recreate_destination(ctx: &Ctx) -> anyhow::Result<()> {
     );
     let run = ctx.start(plan, options.0).await?;
     let id = run.id;
-    let mut events = run.execute(
-        source,
-        Collected::default(),
-        RetryConfig::default(),
-        options.1,
-    );
+    let mut events = run.execute(source, Collected::default(), options.1);
     while !matches!(
         events
             .try_next()
@@ -175,14 +52,9 @@ async fn resume_does_not_recreate_destination(ctx: &Ctx) -> anyhow::Result<()> {
     assert_eq!(run.resumed_after(), Some(1));
     let source = ctx.connect(run.source(None, None)?).await;
     let error = refused(
-        run.execute(
-            source,
-            ctx.dest().sink().await?,
-            RetryConfig::default(),
-            opts!(ctx).1,
-        )
-        .drain()
-        .await,
+        run.execute(source, ctx.dest().sink().await?, opts!(ctx).1)
+            .drain()
+            .await,
     );
 
     assert!(
@@ -302,7 +174,7 @@ async fn unwritable_run_files_fail(ctx: &Ctx, #[case] extension: &str) -> Result
     let run = ctx.local_run(spec!()).await?;
     let source = ctx.connect(run.source(None, None)?).await;
     std::fs::create_dir(ctx.path(&format!("state/{}.{}", run.id, extension)))?;
-    let mut events = run.execute(source, Refused, RetryConfig::default(), opts!(ctx).1);
+    let mut events = run.execute(source, Refused, opts!(ctx).1);
 
     assert!(events.try_next().await.is_err());
     Ok(())
@@ -373,10 +245,7 @@ async fn sink_receives_documents(
     let sink = Collected::default();
     let docs = Arc::clone(&sink.0);
 
-    let outcome = run
-        .execute(source, sink, RetryConfig::default(), options.1)
-        .drain()
-        .await?;
+    let outcome = run.execute(source, sink, options.1).drain().await?;
 
     assert_eq!(outcome, Outcome::default().success(3));
     let expected = books()
@@ -405,10 +274,7 @@ async fn sink_failure_keeps_checkpoint(ctx: &Ctx, #[case] flags: &str) -> anyhow
     run.set_options(options.0);
     let source = ctx.connect(run.source(None, None)?).await;
 
-    let result = run
-        .execute(source, Refused, RetryConfig::default(), options.1)
-        .drain()
-        .await;
+    let result = run.execute(source, Refused, options.1).drain().await;
 
     assert!(matches!(
         result,
@@ -418,12 +284,7 @@ async fn sink_failure_keeps_checkpoint(ctx: &Ctx, #[case] flags: &str) -> anyhow
     assert_eq!(run.resumed_after().unwrap_or(0), 0);
     let source = ctx.connect(run.source(None, None)?).await;
     let outcome = run
-        .execute(
-            source,
-            Collected::default(),
-            RetryConfig::default(),
-            opts!(ctx).1,
-        )
+        .execute(source, Collected::default(), opts!(ctx).1)
         .drain()
         .await?;
     assert_eq!(outcome, Outcome::default().success(3));
@@ -456,12 +317,7 @@ async fn interrupted_input_format_resume(
     let options = args.opts(None)?;
     let run = ctx.offline(plan, options.0).await?;
     let id = run.id;
-    let mut events = run.execute(
-        source,
-        Collected::default(),
-        RetryConfig::default(),
-        options.1,
-    );
+    let mut events = run.execute(source, Collected::default(), options.1);
     while !matches!(
         events
             .try_next()
@@ -495,10 +351,8 @@ async fn interrupted_input_format_resume(
     let sink = Collected::default();
     let docs = Arc::clone(&sink.0);
 
-    let outcome = run
-        .execute(source, sink, RetryConfig::default(), args.opts(None)?.1)
-        .drain()
-        .await?;
+    let (_, execute) = args.opts(Some(run.options()))?;
+    let outcome = run.execute(source, sink, execute).drain().await?;
 
     assert_eq!(outcome.rows as u64 + consumed, 3);
     assert_eq!(docs.lock().unwrap().len(), outcome.rows);

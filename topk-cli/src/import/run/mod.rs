@@ -3,12 +3,14 @@ mod positions;
 mod window;
 mod writes;
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, LineWriter, Write};
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
@@ -18,9 +20,9 @@ use futures::stream::LocalBoxStream;
 use futures::{Stream, StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
 use serde_with::{serde_as, FromInto};
-use topk_rs::client::retry::RetryConfig;
 use tracing::{info, warn};
 
+use crate::client::RetryConfig;
 use crate::import::error::Error;
 use crate::import::plan::Plan;
 use crate::import::sink::Sink;
@@ -33,6 +35,7 @@ use positions::Positions;
 pub use uuid::Uuid as RunId;
 pub use window::Aimd;
 use window::Window;
+pub use writes::WriteProgress;
 use writes::Writes;
 
 const DEFAULT_CONCURRENCY: usize = 1024;
@@ -138,26 +141,17 @@ impl Run {
         Uri::resume(&self.plan().source, self.plan().format, supplied, format)
     }
 
-    /// Performs the import when polled. A successful sink write advances the checkpoint.
-    pub fn execute(
-        mut self,
-        source: Source,
-        sink: impl Sink,
-        retry: RetryConfig,
-        opts: ExecuteOpts,
-    ) -> ImportStream {
-        ImportStream(Box::pin(async_stream::try_stream! {
+    /// Performs the import when polled. Checkpoints cover consecutive completed chunks per part.
+    pub fn execute(mut self, source: Source, sink: impl Sink, opts: ExecuteOpts) -> ImportStream {
+        let progress = Rc::new(Cell::new(WriteProgress::default()));
+        let status = Rc::clone(&progress);
+        let events = Box::pin(async_stream::try_stream! {
             let consumed = self.resumed_after().unwrap_or(0);
             if self.remove_if_done()? {
                 yield Event::Completed { outcome: Outcome::default().resumed_after(consumed), elapsed: Duration::ZERO, bytes: 0, rejected_rows: 0 };
                 return;
             }
 
-            let concurrency = {
-                let options = self.options();
-                (options.write_buffer / options.batch_bytes)
-                    .min(options.concurrency.unwrap_or(DEFAULT_CONCURRENCY) as u64) as usize
-            };
             let plan = Arc::clone(&self.state.plan);
             sink.validate(&plan, consumed)?;
             if source.locator() != plan.source || plan.format.is_some_and(|format| source.format() != Some(format)) {
@@ -182,34 +176,38 @@ impl Run {
 
             let started = Instant::now();
             let options = self.options();
+            let concurrency = (options.write_buffer / options.batch_bytes)
+                .min(options.concurrency.unwrap_or(DEFAULT_CONCURRENCY) as u64) as usize;
             let consumed = resumed_after.unwrap_or(0);
             let mut positions = Positions::after(self.state.resumed());
             info!(run = %self.id, to = %self.state.to, consumed, ?options, concurrency, mappers = opts.readers.count, "import started");
             sink.prepare(&plan).await?;
             let mut input = Input::new(reader.events, Arc::clone(&plan), options.batch_bytes, concurrency, opts.readers.count, options.continue_on_error);
-            let mut writes = Writes::new(sink, retry, Window::new(opts.window, concurrency), options.continue_on_error);
+            let mut writes = Writes::new(
+                Window::new(opts.window, concurrency),
+                options.continue_on_error,
+                opts.retry,
+                status,
+            );
             let mut outcome = Outcome::default().resumed_after(consumed);
-            let mut bytes = 0;
 
             while !input.is_done() || !writes.is_empty() {
                 let next = tokio::select! {
                     // Completions first: they free window slots and advance the checkpoint.
                     biased;
-                    batch = writes.wait_for_completion(), if !writes.is_empty() => Either::Left(batch),
+                    batch = writes.wait_for_completion(&sink), if !writes.is_empty() => Either::Left(batch),
                     next = input.next(&mut positions), if !input.is_done() && writes.can_accept() => Either::Right(next),
                 };
                 match next {
                     Either::Left(batch) => {
-                        outcome.rows += batch.written;
-                        bytes += batch.bytes;
+                        let progress = writes.progress();
                         outcome.failed += batch.skipped.len();
                         for error in batch.skipped {
                             rejected.record(None, None, &error)?;
                             yield Event::Skipped { row: None, part: None, error };
                         }
-                        yield Event::Progress { written: outcome.rows, bytes };
-                        if let Some(error) = batch.error { Err(error)?; }
-                        for (id, count) in batch.chunks { positions.complete(&id, count)?; }
+                        yield Event::Progress { written: progress.written, bytes: progress.bytes };
+                        for (id, count) in batch.completed? { positions.complete(&id, count)?; }
                     }
                     Either::Right(next) => {
                         match next? {
@@ -233,8 +231,10 @@ impl Run {
             self.mark(Progress::Done)?;
             let elapsed = started.elapsed();
             if let Err(error) = self.remove() { warn!(%error, "cannot remove run state"); }
-            yield Event::Completed { outcome, elapsed, bytes, rejected_rows: rejected.rows() };
-        }))
+            let progress = writes.progress();
+            yield Event::Completed { outcome: outcome.success(progress.written), elapsed, bytes: progress.bytes, rejected_rows: rejected.rows() };
+        });
+        ImportStream { events, progress }
     }
 
     fn save(&self) -> Result<(), Error> {
@@ -290,15 +290,25 @@ pub struct RunOptions {
     pub continue_on_error: bool,
 }
 
+#[derive(Clone, Copy)]
 pub struct ExecuteOpts {
+    pub retry: RetryConfig,
     pub window: Aimd,
     pub readers: Readers,
 }
 
 /// The events of an import. Polling it performs the import.
-pub struct ImportStream(LocalBoxStream<'static, Result<Event, Error>>);
+pub struct ImportStream {
+    events: LocalBoxStream<'static, Result<Event, Error>>,
+    progress: Rc<Cell<WriteProgress>>,
+}
 
 impl ImportStream {
+    /// Includes retries while the next batch is still pending.
+    pub fn write_progress(&self) -> WriteProgress {
+        self.progress.get()
+    }
+
     /// Runs the import to its end and returns its outcome.
     pub async fn drain(mut self) -> Result<Outcome, Error> {
         while let Some(event) = self.try_next().await? {
@@ -314,7 +324,7 @@ impl Stream for ImportStream {
     type Item = Result<Event, Error>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.0.poll_next_unpin(cx)
+        self.events.poll_next_unpin(cx)
     }
 }
 

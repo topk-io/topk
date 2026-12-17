@@ -4,7 +4,6 @@ use futures::TryStreamExt;
 use test_macros::rstest_ctx;
 use topk::import::source::Source;
 use topk::import::{Error, Event, Outcome, Parquet, Plan, Run, Sink, To};
-use topk_rs::client::retry::RetryConfig;
 use topk_rs::doc;
 use topk_rs::proto::v1::data::{Document, Value};
 
@@ -148,7 +147,6 @@ async fn refuses_resume(ctx: &Ctx, #[case] written: bool) -> anyhow::Result<()> 
         Parquet {
             dir: ctx.path("out"),
         },
-        RetryConfig::default(),
         execute,
     );
     while let Some(event) = events.try_next().await? {

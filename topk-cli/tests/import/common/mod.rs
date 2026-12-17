@@ -22,7 +22,6 @@ use topk::import::{
     Sink, Spec, To,
 };
 use topk::Scope;
-use topk_rs::client::retry::RetryConfig;
 use topk_rs::proto::v1::data::Document;
 use topk_rs::{doc, Client};
 
@@ -207,7 +206,7 @@ impl Ctx {
     pub async fn save(&self, run: Run) -> anyhow::Result<RunId> {
         let id = run.id;
         let source = self.connect(run.source(None, None)?).await;
-        let mut events = run.execute(source, Refused, RetryConfig::default(), self.opts("").1);
+        let mut events = run.execute(source, Refused, self.opts("").1);
         assert!(matches!(
             events.try_next().await?,
             Some(Event::Started { .. })
@@ -268,8 +267,7 @@ impl Ctx {
         let sink = self.dest().sink().await?;
         let plan = sink.plan(&source, &spec).await?;
         let run = self.start(plan, opts.0).await?;
-        let retry = self.remote().await.client.config().retry_config().clone();
-        Ok(run.execute(source, sink, retry, opts.1))
+        Ok(run.execute(source, sink, opts.1))
     }
 
     pub async fn execute(
@@ -282,7 +280,7 @@ impl Ctx {
         let to = self.to().await;
         let sink = Destination::open(&remote.config, &to).await?;
         let run = Run::start(&self.path("state"), to, plan, options).await?;
-        Ok(run.execute(source, sink, remote.config.retry_config(), execute))
+        Ok(run.execute(source, sink, execute))
     }
 
     pub async fn start(&self, plan: Plan, options: RunOptions) -> Result<Run, Error> {
@@ -321,7 +319,7 @@ impl Ctx {
         run.set_options(options);
         let remote = self.remote().await;
         let sink = Destination::open(&remote.config, run.to()).await?;
-        Ok(run.execute(source, sink, remote.config.retry_config(), execute))
+        Ok(run.execute(source, sink, execute))
     }
 
     /// A completed checkpoint fixture. Its locator can require credentials without

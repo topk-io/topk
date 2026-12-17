@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use thiserror::Error as ThisError;
 
 pub const MAX_DOC_BYTES: usize = 2_000_000;
@@ -47,6 +49,12 @@ pub enum Error {
 
     #[error(transparent)]
     Topk(#[from] topk_rs::Error),
+
+    #[error("write timed out after {timeout:?}{}", .last.as_ref().map(|error| format!(": {error}")).unwrap_or_default())]
+    WriteTimeout {
+        timeout: Duration,
+        last: Option<topk_rs::Error>,
+    },
 
     #[error("{0}")]
     InvalidArgument(String),

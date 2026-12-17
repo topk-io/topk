@@ -349,7 +349,7 @@ topk import --to <COLLECTION> <SOURCE> [OPTIONS]
 | `--continue-on-error` | Skip rows that fail instead of stopping, listing each in a report file |
 | `--write-buffer <SIZE>` | Nominal document bytes retained for queued and active writes (default `8GiB`) |
 | `--shard <SHARE/SHARES>` | Read one share of the files matched by a glob, such as `1/3`. The file path determines its share. |
-| `-c`, `--concurrency <N>` | Cap on concurrent upserts within `--write-buffer`. The window starts at 8 or at the cap if it is lower. Throttling reduces the window. |
+| `-c`, `--concurrency <N>` | Cap on concurrent upserts within `--write-buffer`. The window starts at 1. Throttling or other retryable write errors can shrink it. A cooldown limits how often it shrinks. Upserts share up to four connections. |
 | `-b`, `--batch-bytes <SIZE>` | Target document bytes per partition batch (default `8MiB`) |
 | `--project-id <PROJECT_ID>` | Project to import into with your login (env `TOPK_PROJECT_ID`); defaults to the project selected with `topk project select` |
 
@@ -423,7 +423,7 @@ topk import books.parquet --to books --rename raw_body=body -f body=semantic --e
 | choice | values |
 | --- | --- |
 | type | `text` `int` `float` `bool` `bytes` `image` `timestamp` `text_list` `int_list` `float_list` |
-| index | `keyword` `semantic` `ngram`, alone or after a type: `text_list:keyword`, `image:semantic` |
+| index | `keyword` `semantic` `ngram`, alone or after a type: `text_list:keyword`, `image:semantic`. `semantic[:keyword\|ngram\|none]` picks the inverted index on text (default `keyword`) |
 | vector | `vector[:<dim>][:cosine\|euclidean\|dot_product\|hamming]`, `matrix[:<cols>][:maxsim]`, `sparse[:dot_product]` |
 
 Every column is imported. `-f` sets a field's type or index, and `--exclude` leaves fields out. Both use names after `--rename`; `--exclude` also accepts the source column name. A column with no TopK type, such as a list of booleans, structs or timestamps, fails the plan until it is excluded, or given a type with `-f` where one applies. The document ID is always read separately. A field name cannot start with `_`, so a source field such as `_lang` imports as `lang` and the plan shows `lang ← _lang`; `--rename` gives it another name. For MongoDB, Elasticsearch and TopK sources, a field outside the plan, such as one the discovery sample or the index mapping missed, is written as read; `--exclude`, `-f` and `--rename` accept such fields, and an existing collection's declared fields are read from each row, so a row without a required one fails. Files and databases list every column, so a name that is not a column is an error.
@@ -475,7 +475,11 @@ Select an already typed image with `-f page=semantic`. For a data URI or image b
 
 Pending document buffers are bounded by `--batch-bytes × --concurrency`, independently of in-flight writes and source read-ahead. Under pressure, the importer sends individual partial batches to free space.
 
-Progress shows acknowledged documents, imported bytes, byte throughput, and elapsed time. The terminal rate uses a rolling five-second average. Byte counts use encoded document data acknowledged by TopK.
+After confirmation, `Starting import` shows elapsed time until the first write succeeds. The terminal then shows the acknowledged document count, a rolling five-second byte rate, and elapsed time. If five seconds pass without an acknowledgment, the display shows the time since the last successful write.
+
+Progress and the final text summary count retries scheduled for transient write errors. The summary shows the exact document count and total encoded bytes acknowledged by TopK. With `-o json`, the result goes to stdout.
+
+If a write times out, the CLI reports the time limit. If an earlier attempt failed, the CLI also shows the last error.
 
 By default, a row decoding, conversion, or document-validation failure stops the import. `--continue-on-error` skips these rows. Reader parsing and type-conversion errors stop the import even with `--continue-on-error`. If the destination rejects a batch for document validation, the importer retries its documents individually and skips only those rejected. Connection, authentication, query, and stream failures still stop the import after normal retries.
 

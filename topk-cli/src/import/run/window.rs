@@ -3,9 +3,9 @@ use std::time::Instant;
 use tracing::debug;
 
 /// The window opens at `start`, bounded by the run's capacity.
-/// Until the first throttle it doubles after each window of responses. After it, a probe
-/// adds a fraction `grow`, is judged over `rounds` windows and stays when throughput rose by
-/// the fraction `gain`. A throttle retains `cut` of the window.
+/// A probe grows the window, is judged over `rounds` windows and stays when throughput rose by
+/// the fraction `gain`. Probes double the window until one does not stay, then add a fraction
+/// `grow`. A throttle retains `cut` of the window and ends doubling.
 #[derive(Clone, Copy, Debug)]
 pub struct Aimd {
     pub start: usize,
@@ -16,13 +16,14 @@ pub struct Aimd {
 }
 
 pub struct Window {
-    pub max: usize,
+    max: usize,
     limit: usize,
     aimd: Aimd,
-    cuts: u64,
+    generation: u64,
+    last_cut: u64,
+    doubling: bool,
     settle: usize,
     waiting: bool,
-    generation: u64,
     first_ack: Option<Instant>,
     bytes: u64,
     acks: usize,
@@ -35,10 +36,11 @@ impl Window {
             max,
             limit: aimd.start.min(max),
             aimd,
-            cuts: 0,
+            generation: 0,
+            last_cut: 0,
+            doubling: true,
             settle: 0,
             waiting: false,
-            generation: 0,
             first_ack: None,
             bytes: 0,
             acks: 0,
@@ -46,22 +48,26 @@ impl Window {
         }
     }
 
-    pub fn admits(&self, inflight: usize) -> bool {
+    pub fn can_buffer(&self, total: usize) -> bool {
+        total < self.max
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn has_capacity(&self, inflight: usize) -> bool {
         inflight < self.limit
     }
 
-    pub fn backlogged(&mut self) {
-        self.waiting = true;
+    /// Only ready work held back by the window counts toward growth.
+    pub fn try_admit(&mut self, inflight: usize) -> bool {
+        let admitted = self.has_capacity(inflight);
+        self.waiting |= !admitted;
+        admitted
     }
 
-    pub fn slot(&self) -> Slot {
-        Slot {
-            generation: self.generation,
-            cut: self.cuts,
-        }
-    }
-
-    pub fn reset(&mut self) {
+    fn reset(&mut self) {
         self.generation += 1;
         self.first_ack = None;
         self.bytes = 0;
@@ -69,14 +75,12 @@ impl Window {
         self.waiting = false;
     }
 
-    pub fn success(&mut self, slot: Slot, bytes: u64, now: Instant) {
-        if slot.cut == self.cuts {
+    pub fn success(&mut self, generation: u64, bytes: u64, now: Instant) {
+        if generation >= self.last_cut {
             self.settle = self.settle.saturating_sub(1);
         }
 
-        // A stale slot, or a full window with no probe to judge, has nothing to measure.
-        if slot.generation != self.generation || (self.limit == self.max && self.previous.is_none())
-        {
+        if generation != self.generation || (self.limit == self.max && self.previous.is_none()) {
             return;
         }
 
@@ -90,26 +94,22 @@ impl Window {
 
         self.bytes += bytes;
         self.acks += 1;
-        let startup = self.cuts == 0;
-        let rounds = match startup {
-            true => 1,
-            false => self.aimd.rounds,
-        };
-        if self.acks < self.limit.saturating_mul(rounds) || now == start {
+        if self.acks < self.limit.saturating_mul(self.aimd.rounds) || now == start {
             return;
         }
 
         let rate = self.bytes as f64 / now.duration_since(start).as_secs_f64();
         let measured = self.limit;
         if let Some((limit, baseline)) = self.previous.take() {
-            if !self.waiting || rate < baseline * (1.0 + self.aimd.gain) {
+            if rate < baseline * (1.0 + self.aimd.gain) {
                 self.limit = limit;
+                self.doubling = false;
             }
         }
         if self.limit == measured && self.waiting && self.limit < self.max {
-            self.previous = (!startup).then_some((self.limit, rate));
-            let step = match startup {
-                true => self.limit.max(self.max.isqrt().saturating_sub(1)),
+            self.previous = Some((self.limit, rate));
+            let step = match self.doubling {
+                true => self.limit,
                 false => (self.limit as f64 * self.aimd.grow).ceil() as usize,
             };
             self.limit = self.limit.saturating_add(step).min(self.max);
@@ -124,26 +124,20 @@ impl Window {
         self.reset();
     }
 
-    pub fn throttled(&mut self, slot: Slot) {
-        if slot.cut == self.cuts {
+    pub fn throttled(&mut self, generation: u64) {
+        if generation >= self.last_cut {
             self.settle = self.settle.saturating_sub(1);
             if self.settle == 0 {
                 self.limit = ((self.limit as f64 * self.aimd.cut) as usize).max(1);
                 self.previous = None;
+                self.doubling = false;
                 self.reset();
-                self.cuts += 1;
+                self.last_cut = self.generation;
                 self.settle = self.limit;
-                debug!(limit = self.limit, cuts = self.cuts, "upsert window cut");
+                debug!(limit = self.limit, "upsert window cut");
             }
         }
     }
-}
-
-/// An attempt's place in the window, taken when it is sent.
-#[derive(Clone, Copy)]
-pub struct Slot {
-    generation: u64,
-    cut: u64,
 }
 
 #[cfg(test)]
@@ -164,34 +158,15 @@ mod tests {
 
     /// Responses of `bytes` each, 100 ms apart, until the window is judged.
     fn judged(window: &mut Window, now: &mut Instant, bytes: u64) {
-        window.backlogged();
-        let generation = window.generation;
+        assert!(!window.try_admit(window.limit));
+        assert!(window.try_admit(window.limit - 1));
+        let generation = window.generation();
         for _ in 0..=window.limit * window.aimd.rounds {
+            assert_eq!(window.generation(), generation);
             *now += Duration::from_millis(100);
-            window.success(window.slot(), bytes, *now);
-            if window.generation != generation {
-                return;
-            }
+            window.success(generation, bytes, *now);
         }
-        panic!("window did not complete a judgement");
-    }
-
-    #[rstest]
-    #[case::one_window_in_startup(0, 5)]
-    #[case::rounds_after_a_cut(1, 13)]
-    fn responses_before_a_judgement(#[case] cuts: u64, #[case] responses: usize) {
-        let mut window = Window::new(AIMD, 64);
-        (window.limit, window.cuts) = (4, cuts);
-        window.backlogged();
-        let mut now = Instant::now();
-        for _ in 1..responses {
-            now += Duration::from_millis(100);
-            window.success(window.slot(), 100, now);
-            assert_eq!(window.generation, 0);
-        }
-        now += Duration::from_millis(100);
-        window.success(window.slot(), 100, now);
-        assert_eq!(window.generation, 1);
+        assert_eq!(window.generation(), generation + 1);
     }
 
     #[test]
@@ -207,7 +182,7 @@ mod tests {
     #[case::throughput_fell(90, 2)]
     fn throughput_probe(#[case] bytes: u64, #[case] expected: usize) {
         let mut window = Window::new(AIMD, 8);
-        (window.limit, window.cuts) = (2, 1);
+        (window.limit, window.doubling) = (2, false);
         let mut now = Instant::now();
         for size in [100, bytes] {
             judged(&mut window, &mut now, size);
@@ -215,18 +190,18 @@ mod tests {
         assert_eq!(window.limit, expected);
     }
 
-    #[test]
-    fn startup_doubles_until_throttled() {
-        let mut window = Window::new(AIMD, 128);
+    #[rstest]
+    #[case::faster_at_cap(2, &[(Some(100), 2), (Some(200), 2)])]
+    #[case::doubles_until_flat(128, &[(Some(100), 2), (Some(200), 4), (Some(400), 8), (Some(410), 4), (Some(410), 5), (Some(500), 6)])]
+    #[case::throttle_ends_doubling(128, &[(Some(100), 2), (Some(200), 4), (Some(400), 8), (None, 7), (Some(100), 8), (Some(103), 7)])]
+    fn growth(#[case] max: usize, #[case] steps: &[(Option<u64>, usize)]) {
+        let mut window = Window::new(AIMD, max);
         let mut now = Instant::now();
-        for (expected, bytes) in [(11, 100), (22, 90), (44, 90)] {
-            judged(&mut window, &mut now, bytes);
-            assert_eq!(window.limit, expected);
-        }
-        window.throttled(window.slot());
-        assert_eq!(window.limit, 39);
-        for (expected, bytes) in [(43, 100), (39, 103)] {
-            judged(&mut window, &mut now, bytes);
+        for &(bytes, expected) in steps {
+            match bytes {
+                Some(bytes) => judged(&mut window, &mut now, bytes),
+                None => window.throttled(window.generation),
+            }
             assert_eq!(window.limit, expected);
         }
     }
@@ -234,17 +209,26 @@ mod tests {
     #[test]
     fn throttle_invalidates_probe() {
         let mut window = Window::new(AIMD, 64);
-        window.limit = 20;
-        let stale = window.slot();
-        window.previous = Some((10, 1.0));
+        window.limit = 10;
+        let stale = window.generation;
+        let mut now = Instant::now();
+        judged(&mut window, &mut now, 100);
+        window.success(stale, 100, now);
+        assert!(window.first_ack.is_none());
+        assert_eq!(window.limit, 20);
         window.throttled(stale);
         window.throttled(stale);
         assert_eq!(window.limit, 18);
         assert!(window.previous.is_none());
-        for _ in 0..18 {
-            window.success(window.slot(), 100, Instant::now());
+        window.success(stale, 100, now);
+        for _ in 0..16 {
+            window.success(window.generation, 100, Instant::now());
         }
-        window.throttled(window.slot());
+        window.throttled(window.generation);
+        assert_eq!(window.limit, 18);
+        window.throttled(stale);
+        assert_eq!(window.limit, 18);
+        window.throttled(window.generation);
         assert_eq!(window.limit, 16);
         assert_eq!(window.acks, 0);
     }
@@ -253,10 +237,12 @@ mod tests {
     fn source_limited_window_stays_put() {
         let mut window = Window::new(AIMD, 8);
         for _ in 0..10 {
-            window.success(window.slot(), 100, Instant::now());
+            assert!(window.try_admit(0));
+            assert!(!window.has_capacity(1));
+            window.success(window.generation(), 100, Instant::now());
         }
         assert_eq!(window.limit, 1);
-        window.throttled(window.slot());
-        assert!(window.admits(0));
+        window.throttled(window.generation());
+        assert!(window.try_admit(0));
     }
 }

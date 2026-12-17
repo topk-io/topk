@@ -1,24 +1,13 @@
 use std::fmt;
 
 use anyhow::Context;
-use clap::builder::{StringValueParser, Styles, TypedValueParser};
+use clap::builder::{ArgPredicate, StringValueParser, Styles, TypedValueParser};
 use clap::{Args, ValueEnum};
 
-use crate::import::source::{Format, Readers, Uri};
-
 use crate::config::Config;
+use crate::import::source::{Format, Readers, Uri};
 use crate::import::{collection_name, Aimd, ExecuteOpts, RunId, RunOptions, Spec, To};
 use crate::scope::ScopeArgs;
-
-const DEFAULT_READERS: usize = 4;
-const DEFAULT_CHUNK_BYTES: u64 = 32 << 20;
-const DEFAULT_WRITE_BUFFER: u64 = 8 << 30;
-const DEFAULT_BATCH_BYTES: u64 = 8 << 20;
-const DEFAULT_WINDOW_START: usize = 8;
-const DEFAULT_WINDOW_CUT: f64 = 0.9;
-const DEFAULT_WINDOW_GROW: f64 = 0.1;
-const DEFAULT_WINDOW_GAIN: f64 = 0.05;
-const DEFAULT_WINDOW_ROUNDS: usize = 3;
 
 #[derive(Args, Debug)]
 #[command(
@@ -90,11 +79,19 @@ pub struct ImportArgs {
 
     #[command(flatten)]
     pub plan: Spec,
-    #[arg(long, hide = true, value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..=256))]
-    pub readers: Option<usize>,
-    #[arg(long, hide = true, value_name = "SIZE", value_parser = batch_bytes)]
-    pub chunk_bytes: Option<bytesize::ByteSize>,
-    #[arg(long, value_name = "SIZE", value_parser = batch_bytes, help_heading = "Tuning options", help = "Byte budget for queued and active writes")]
+    #[arg(long, hide = true, default_value_t = 4, value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..=256))]
+    pub readers: usize,
+    #[arg(long, hide = true, default_value = "32MiB", value_name = "SIZE", value_parser = batch_bytes)]
+    pub chunk_bytes: bytesize::ByteSize,
+    #[arg(
+        long,
+        value_name = "SIZE",
+        value_parser = batch_bytes,
+        default_value = "8GiB",
+        default_value_if("resume", ArgPredicate::IsPresent, None),
+        help_heading = "Tuning options",
+        help = "Byte budget for queued and active writes"
+    )]
     pub write_buffer: Option<bytesize::ByteSize>,
     #[arg(
         long,
@@ -114,20 +111,22 @@ pub struct ImportArgs {
         long,
         value_name = "SIZE",
         value_parser = batch_bytes,
+        default_value = "8MiB",
+        default_value_if("resume", ArgPredicate::IsPresent, None),
         help_heading = "Tuning options",
         help = "Target document bytes per partition batch"
     )]
     pub batch_bytes: Option<bytesize::ByteSize>,
-    #[arg(long, hide = true, value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..=1024))]
-    pub window_start: Option<usize>,
-    #[arg(long, hide = true, value_parser = window_cut)]
-    pub window_cut: Option<f64>,
-    #[arg(long, hide = true, value_parser = window_grow)]
-    pub window_grow: Option<f64>,
-    #[arg(long, hide = true, value_parser = window_grow)]
-    pub window_gain: Option<f64>,
-    #[arg(long, hide = true, value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..=64))]
-    pub window_rounds: Option<usize>,
+    #[arg(long, hide = true, default_value_t = 1, value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..=1024))]
+    pub window_start: usize,
+    #[arg(long, hide = true, default_value_t = 0.9, value_parser = window_cut)]
+    pub window_cut: f64,
+    #[arg(long, hide = true, default_value_t = 0.1, value_parser = window_grow)]
+    pub window_grow: f64,
+    #[arg(long, hide = true, default_value_t = 0.05, value_parser = window_grow)]
+    pub window_gain: f64,
+    #[arg(long, hide = true, default_value_t = 3, value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..=64))]
+    pub window_rounds: usize,
 
     #[command(flatten)]
     pub scope: ScopeArgs,
@@ -141,7 +140,7 @@ impl ImportArgs {
                 .write_buffer
                 .map(|size| size.as_u64())
                 .or(saved.map(|saved| saved.write_buffer))
-                .unwrap_or(DEFAULT_WRITE_BUFFER),
+                .context("missing saved write buffer")?,
             concurrency: self
                 .concurrency
                 .or(saved.and_then(|saved| saved.concurrency)),
@@ -149,10 +148,11 @@ impl ImportArgs {
                 .batch_bytes
                 .map(|size| size.as_u64())
                 .or(saved.map(|saved| saved.batch_bytes))
-                .unwrap_or(DEFAULT_BATCH_BYTES),
+                .context("missing saved batch size")?,
             continue_on_error: self.continue_on_error
                 || saved.is_some_and(|saved| saved.continue_on_error),
         };
+
         anyhow::ensure!(
             options.write_buffer >= options.batch_bytes,
             "--write-buffer must be at least --batch-bytes"
@@ -161,19 +161,17 @@ impl ImportArgs {
         Ok((
             options,
             ExecuteOpts {
+                retry: Default::default(),
                 window: Aimd {
-                    start: self.window_start.unwrap_or(DEFAULT_WINDOW_START),
-                    cut: self.window_cut.unwrap_or(DEFAULT_WINDOW_CUT),
-                    grow: self.window_grow.unwrap_or(DEFAULT_WINDOW_GROW),
-                    gain: self.window_gain.unwrap_or(DEFAULT_WINDOW_GAIN),
-                    rounds: self.window_rounds.unwrap_or(DEFAULT_WINDOW_ROUNDS),
+                    start: self.window_start,
+                    cut: self.window_cut,
+                    grow: self.window_grow,
+                    gain: self.window_gain,
+                    rounds: self.window_rounds,
                 },
                 readers: Readers {
-                    count: self.readers.unwrap_or(DEFAULT_READERS),
-                    chunk_bytes: self
-                        .chunk_bytes
-                        .map(|size| size.as_u64())
-                        .unwrap_or(DEFAULT_CHUNK_BYTES),
+                    count: self.readers,
+                    chunk_bytes: self.chunk_bytes.as_u64(),
                 },
             },
         ))

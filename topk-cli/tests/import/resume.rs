@@ -5,7 +5,6 @@ use test_macros::rstest_ctx;
 use tokio::time::timeout;
 use topk::import::source::{Cursor, PartId, Resume};
 use topk::import::{Error, Event, Outcome};
-use topk_rs::client::retry::RetryConfig;
 use topk_rs::proto::v1::control::{FieldIndex, FieldSpec, VectorDistanceMetric};
 use topk_rs::{doc, schema};
 
@@ -21,8 +20,7 @@ async fn finished_run_resumes_without_importing(ctx: &Ctx) -> anyhow::Result<()>
 
     let outcome = timeout(
         Duration::from_secs(5),
-        run.execute(source, Refused, RetryConfig::default(), opts!(ctx).1)
-            .drain(),
+        run.execute(source, Refused, opts!(ctx).1).drain(),
     )
     .await;
 
