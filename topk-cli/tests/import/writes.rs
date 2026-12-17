@@ -158,6 +158,54 @@ async fn only_batches_grow_the_window(
 }
 
 #[rstest_ctx(Ctx)]
+#[case::ready(Duration::ZERO, [1, 3])]
+#[case::backoff(Duration::from_secs(10), [2, 4])]
+#[case::ready_while_busy(Duration::from_millis(100), [2, 3])]
+async fn ready_retry_precedes_buffered_batch(
+    ctx: &Ctx,
+    #[case] delay: Duration,
+    #[case] expected: [usize; 2],
+) -> anyhow::Result<()> {
+    // The retry has one row. Each fresh batch has two.
+    let docs = ["first", "b", "c", "d", "e"].map(|id| doc!("_id" => id, "tag" => "x"));
+    let bytes = docs[0].encoded_len();
+    let (options, mut execute) = opts!(
+        ctx,
+        "--batch-bytes {bytes}B --concurrency 3 --window-start 1"
+    );
+    execute.retry.initial_backoff = delay;
+    execute.retry.max_backoff = delay;
+    let (_, mut import, mut writes) =
+        PendingWrites::start(ctx, docs.into(), (options, execute)).await?;
+    assert!(matches!(
+        import.try_next().await?,
+        Some(Event::Started { .. })
+    ));
+
+    let first = tokio::select! {
+        ack = writes.recv() => ack.unwrap(),
+        _ = import.try_next() => panic!("batch resolved before acknowledgement"),
+    };
+    first
+        .send(Err(topk_rs::Error::SlowDown("busy".into())))
+        .unwrap();
+    for (i, written) in expected.into_iter().enumerate() {
+        let (progress, ()) = futures::join!(import.try_next(), async {
+            let ack = writes.recv().await.unwrap();
+            if i == 0 {
+                // Hold the only slot until the short backoff expires.
+                sleep(Duration::from_millis(100)).await;
+                assert!(writes.is_empty());
+            }
+            ack.send(Ok(())).unwrap();
+        });
+        assert!(matches!(progress?, Some(Event::Progress { .. })));
+        assert_eq!(import.write_progress().written, written);
+    }
+    Ok(())
+}
+
+#[rstest_ctx(Ctx)]
 #[case::byte_ceiling("--write-buffer 1B", 1, Ok(()))]
 #[case::request_ceiling("--concurrency 1", 1, Ok(()))]
 #[case::two_batches("--write-buffer 2B", 2, Ok(()))]
@@ -202,6 +250,19 @@ async fn run_owns_write_capacity(
         }
     };
     assert_eq!(outcome, Outcome::default().success(3));
+    Ok(())
+}
+
+#[rstest_ctx(Ctx)]
+async fn expired_before_dispatch(ctx: &Ctx) -> anyhow::Result<()> {
+    let (options, mut execute) = opts!(ctx);
+    execute.retry.timeout = Duration::from_nanos(1);
+    let (_, import, writes) = PendingWrites::start(ctx, books(), (options, execute)).await?;
+
+    let error = import.drain().await.unwrap_err();
+
+    assert!(writes.is_empty(), "sent a request after its deadline");
+    assert!(matches!(error, Error::WriteTimeout { last: None, .. }));
     Ok(())
 }
 

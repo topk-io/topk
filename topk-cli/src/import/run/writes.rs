@@ -113,7 +113,12 @@ impl<'a> Writes<'a> {
                         retries,
                         "retrying write"
                     );
-                    self.waiting.push(Request::Retry(retry));
+
+                    // Only retries have a running deadline. Keep them ahead of fresh writes.
+                    let index = self
+                        .waiting
+                        .partition_point(|request| matches!(request, Request::Retry(_)));
+                    self.waiting.insert(index, Request::Retry(retry));
                     continue;
                 }
                 Attempt::Failed(write, error) => write.reject(error, self.continue_on_error),
@@ -134,7 +139,7 @@ impl<'a> Writes<'a> {
             if let Some(index) = self.waiting.iter().position(
                 |request| matches!(request, Request::Retry(retry) if retry.deadline <= now),
             ) {
-                if let Request::Retry(retry) = self.waiting.swap_remove(index) {
+                if let Request::Retry(retry) = self.waiting.remove(index) {
                     return retry.expire(self.retry.timeout);
                 }
             }
@@ -207,12 +212,14 @@ impl Request {
             Self::Retry(retry) => (retry.write, retry.deadline, retry.delay, Some(retry.error)),
         };
 
-        // timeout_at polls the request even if its deadline already passed.
-        let result = if now < deadline {
-            let send = sink.write(write.partition.as_deref(), write.docs().to_vec());
-            timeout_at(deadline, send).await.ok()
-        } else {
-            None
+        let docs = (now < deadline).then(|| write.docs().to_vec());
+        // Cloning can exhaust the deadline. timeout_at polls the request first.
+        let result = match docs {
+            Some(docs) if Deadline::now() < deadline => {
+                let send = sink.write(write.partition.as_deref(), docs);
+                timeout_at(deadline, send).await.ok()
+            }
+            _ => None,
         };
 
         match result {
