@@ -584,6 +584,18 @@ async fn count_retries_only_until_the_response(
     assert_eq!(requests, attempts);
 }
 
+#[test]
+fn h2_overload_is_not_a_quota_error() {
+    let status = Status::from(h2::Error::from(h2::Reason::ENHANCE_YOUR_CALM));
+    let error = Error::from(status);
+    assert!(matches!(error, Error::SlowDown(_)));
+    assert!(error.is_retryable());
+
+    let error = Error::from(Status::resource_exhausted("quota"));
+    assert!(matches!(error, Error::QuotaExceeded(_)));
+    assert!(!error.is_retryable());
+}
+
 #[tokio::test]
 async fn connection_resets_are_retried() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
