@@ -144,6 +144,7 @@ async fn prepared_binary_insert(
 }
 
 #[tokio::test]
+#[ignore = "requires a server whose topk-sql accepts an image in document_similarity"]
 async fn prepared_document_similarity_image() {
     let cat = include_bytes!("../../assets/test/img/cat.jpg");
     let form = include_bytes!("../../assets/test/img/form.png");
