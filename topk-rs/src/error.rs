@@ -180,6 +180,12 @@ impl From<Status> for Error {
             },
             Err(e) => match e.code() {
                 tonic::Code::NotFound => Error::NotFound,
+                tonic::Code::ResourceExhausted
+                    if h2_source(&e).and_then(h2::Error::reason)
+                        == Some(h2::Reason::ENHANCE_YOUR_CALM) =>
+                {
+                    Error::SlowDown(e.message().into())
+                }
                 tonic::Code::ResourceExhausted => Error::QuotaExceeded(e.message().into()),
                 tonic::Code::InvalidArgument => match ValidationErrorBag::try_from(e.clone()) {
                     Ok(errors) => Error::DocumentValidationError(errors),
@@ -193,10 +199,8 @@ impl From<Status> for Error {
                 },
                 tonic::Code::OutOfRange => Error::RequestTooLarge(e.message().into()),
                 tonic::Code::PermissionDenied => Error::PermissionDenied,
-                tonic::Code::Internal => match has_h2_source(&e) {
-                    true => Error::Unavailable(e),
-                    false => Error::Internal(e),
-                },
+                tonic::Code::Internal if h2_source(&e).is_some() => Error::Unavailable(e),
+                tonic::Code::Internal => Error::Internal(e),
                 tonic::Code::Unavailable | tonic::Code::Cancelled | tonic::Code::Aborted => {
                     Error::Unavailable(e)
                 }
@@ -541,17 +545,7 @@ fn with_request_id(status: &Status) -> String {
     }
 }
 
-/// Walk the error source chain looking for an `h2::Error`.
-///
-/// An h2 error under a tonic `Internal` status means the connection
-/// was torn down (GOAWAY, connection resets, etc.). Retryable.
-fn has_h2_source(err: &(dyn std::error::Error + 'static)) -> bool {
-    let mut source = err.source();
-    while let Some(e) = source {
-        if e.is::<h2::Error>() {
-            return true;
-        }
-        source = e.source();
-    }
-    false
+fn h2_source(status: &Status) -> Option<&h2::Error> {
+    std::iter::successors(status.source(), |e| (*e).source())
+        .find_map(|e| e.downcast_ref::<h2::Error>())
 }
