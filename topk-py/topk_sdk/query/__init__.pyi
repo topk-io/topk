@@ -1,6 +1,7 @@
 import builtins
 import typing
 import numpy
+import PIL.Image
 
 from enum import Enum
 
@@ -820,14 +821,14 @@ class fn:
     @staticmethod
     def document_similarity(
         field: builtins.str,
-        doc: builtins.str,
+        doc: typing.Union[builtins.str, topk_sdk.data.Image, PIL.Image.Image],
     ) -> FunctionExpr:
         """
         Calculate the semantic similarity between a field and a document.
 
         Unlike [`fn.semantic_similarity()`](#semantic-similarity), which embeds its input as a search query,
         `document_similarity()` embeds its input as a document. Use it to find documents similar to
-        a given piece of text, such as an existing article or passage.
+        an existing article, passage or image.
 
         ```python
         # Example:
@@ -843,6 +844,25 @@ class fn:
             )
           )
           .sort(field("summary_similarity"), asc=False).limit(10)
+        )
+        ```
+
+        To search with an image, pass an [Image](https://docs.topk.io/sdk/topk-py/data#Image)
+        or a [PIL image](https://pillow.readthedocs.io/en/stable/reference/Image.html). The field can store images or text.
+
+        ```python
+        from topk_sdk.data import image
+        from topk_sdk.query import field, fn, select
+
+        client.collection("books").query(
+          select(
+            "title",
+            cover_similarity=fn.document_similarity(
+              "cover",
+              image(open("cover.jpg", "rb").read())
+            )
+          )
+          .sort(field("cover_similarity"), asc=False).limit(10)
         )
         ```
         """

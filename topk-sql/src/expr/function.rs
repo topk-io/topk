@@ -211,7 +211,14 @@ impl TryFrom<SqlFunction> for Expr {
             }
             "document_similarity" => {
                 let [field, doc]: [SqlExpr; 2] = exact(args, &name)?;
-                let doc = doc.string_literal(&format!("{name}: doc"))?;
+                let doc = Value::from_sql(doc)?;
+                sql_invalid!(
+                    !matches!(
+                        doc.value,
+                        Some(value::Value::String(_) | value::Value::Image(_))
+                    ),
+                    "{name}: doc must be a string literal or an image"
+                );
                 let field = field.as_ident().ok_or_else(|| {
                     Error::Invalid(format!("{name}: field must be an identifier"))
                 })?;

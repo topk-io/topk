@@ -4,8 +4,9 @@ use rstest::rstest;
 
 use topk_rs::{
     doc,
-    proto::v1::data::{stage, Document, Value},
+    proto::v1::data::{stage, Document, FunctionExpr, Stage, Value},
 };
+use topk_sql::{convert_sql, parse_sql, Statement};
 
 mod common;
 use common::{assert_rows_eq_unordered, ids, BooksContext, Scope};
@@ -1428,5 +1429,42 @@ fn select_rejects_duplicate_output_names(#[case] sql: &str, #[case] name: &str) 
     assert_eq!(
         err.to_string(),
         format!("Unsupported: field `{name}` selected more than once: use an alias")
+    );
+}
+
+#[rstest]
+#[case::text("'A hobbit sets out.'", Value::string("A hobbit sets out."))]
+#[case::png("image_png('89504e47')", Value::png(vec![0x89, 0x50, 0x4e, 0x47]))]
+#[case::jpeg("image_jpeg('ffd8ffe0')", Value::jpeg(vec![0xff, 0xd8, 0xff, 0xe0]))]
+#[case::data_uri(
+    "image('data:image/png;base64,iVBORw==')",
+    Value::png(vec![0x89, 0x50, 0x4e, 0x47])
+)]
+fn document_similarity_doc(#[case] doc: &str, #[case] expected: Value) {
+    let sql =
+        format!("SELECT document_similarity(cover, {doc}) AS sim FROM t ORDER BY sim DESC LIMIT 3");
+    let Statement::Select { query, .. } =
+        convert_sql(parse_sql(&sql).unwrap()).unwrap().remove(0).0
+    else {
+        panic!("expected a SELECT statement");
+    };
+    assert_eq!(
+        query.stages[0],
+        Stage::select([("sim", FunctionExpr::document_similarity("cover", expected))])
+    );
+}
+
+#[rstest]
+#[case::number("42")]
+#[case::bytes("bytes('deadbeef')")]
+#[case::vector("f32_vector(ARRAY[1, 0])")]
+#[case::null("NULL")]
+fn document_similarity_rejects_invalid_doc(#[case] doc: &str) {
+    let sql =
+        format!("SELECT document_similarity(cover, {doc}) AS sim FROM t ORDER BY sim DESC LIMIT 3");
+    let err = parse_sql(&sql).and_then(convert_sql).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "Invalid: document_similarity: doc must be a string literal or an image"
     );
 }

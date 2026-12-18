@@ -151,7 +151,7 @@ Function expressions are used to define computed fields that will be included in
 - `vector_distance(field, vector)`: Computes distance between vectors for vector search. This function is available for all dense and sparse vector types.
 - `bm25_score()`: Calculates relevance scores using the BM25 algorithm for keyword search
 - `semantic_similarity(field, query)`: Measures semantic similarity between the provided text query and the field's embedding
-- `document_similarity(field, doc)`: Measures semantic similarity between the provided document and the field's embedding
+- `document_similarity(field, doc)`: Measures semantic similarity between the provided document, a piece of text or an image, and the field's embedding
 - `multi_vector_distance(field, matrix)`: Computes MaxSim distance for multi-vector (matrix) fields. Requires a [`multi_vector_index()`](/sdk/topk-py/schema#multi_vector_index) on the field. See [multi-vector search](/guides/multi-vector-search).
 
 
@@ -409,7 +409,9 @@ LIMIT 10;
 
 #### Document similarity
 
-The `document_similarity()` function computes the similarity between a **document** and a **text field** in a collection. Use it to find documents similar to a piece of text you already have, such as an article, a passage or the text of another document.
+The `document_similarity()` function computes the similarity between a **document** and a **text or image field** in a collection. Use it to find documents similar to a piece of text you already have, such as an article, a passage or the text of another document.
+
+You can also pass an image instead of text, see [search with an image](/guides/semantic-search#search-with-an-image).
 
 [`semantic_similarity()`](#semantic-similarity) embeds its input as a short search query. `document_similarity()` embeds its input as a document, the same way TopK embeds the field's values, so it scores document-to-document similarity.
 

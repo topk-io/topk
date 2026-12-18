@@ -76,7 +76,7 @@ pub fn semantic_similarity(field: String, query: String) -> FunctionExpression {
 ///
 /// Unlike [`semanticSimilarity()`](#semanticsimilarity), which embeds its input as a search query,
 /// `documentSimilarity()` embeds its input as a document. Use it to find documents similar to
-/// a given piece of text, such as an existing article or passage.
+/// an existing article, passage or image.
 ///
 /// ```javascript
 /// import { field, fn, select } from "topk-js/query";
@@ -92,9 +92,36 @@ pub fn semantic_similarity(field: String, query: String) -> FunctionExpression {
 ///   .sort(field("summary_similarity"), false).limit(10)
 /// )
 /// ```
+///
+/// To search with an image, pass an [`Image`](https://docs.topk.io/sdk/topk-js/data#Image).
+/// The field can store images or text.
+///
+/// ```javascript
+/// import { readFileSync } from "node:fs";
+/// import { image } from "topk-js/data";
+/// import { field, fn, select } from "topk-js/query";
+///
+/// client.collection("books").query(
+///   select({
+///     title: field("title"),
+///     cover_similarity: fn.documentSimilarity("cover", image(readFileSync("cover.jpg")))
+///   })
+///   .sort(field("cover_similarity"), false).limit(10)
+/// )
+/// ```
 #[napi(namespace = "query_fn", ts_return_type = "query.FunctionExpression")]
-pub fn document_similarity(field: String, doc: String) -> FunctionExpression {
-    FunctionExpression(FunctionExpressionUnion::DocumentSimilarity { field, doc })
+pub fn document_similarity(
+    field: String,
+    #[napi(ts_arg_type = "string | data.Image")] doc: Value,
+) -> napi::Result<FunctionExpression> {
+    match doc {
+        Value::String(_) | Value::Image(_) => Ok(FunctionExpression(
+            FunctionExpressionUnion::DocumentSimilarity { field, doc },
+        )),
+        _ => Err(napi::Error::from_reason(
+            "Document must be a string or an image",
+        )),
+    }
 }
 
 /// Calculate the multi-vector distance between a field and a query matrix.

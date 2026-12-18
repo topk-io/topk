@@ -271,8 +271,13 @@ pub fn semantic_similarity(field: String, query: String) -> FunctionExpr {
 }
 
 #[pyfunction]
-pub fn document_similarity(field: String, doc: String) -> FunctionExpr {
-    FunctionExpr::DocumentSimilarity { field, doc }
+pub fn document_similarity(field: String, doc: Value) -> PyResult<FunctionExpr> {
+    match doc {
+        Value::String(_) | Value::Image(_) => Ok(FunctionExpr::DocumentSimilarity { field, doc }),
+        _ => Err(PyValueError::new_err(
+            "Document must be a string or an image",
+        )),
+    }
 }
 
 #[pyfunction]
