@@ -19,7 +19,7 @@ pub enum FunctionExpr {
     },
     DocumentSimilarity {
         field: String,
-        doc: String,
+        doc: Value,
     },
     MultiVectorDistance {
         field: String,

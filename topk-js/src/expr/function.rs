@@ -33,7 +33,7 @@ pub enum FunctionExpressionUnion {
     },
     DocumentSimilarity {
         field: String,
-        doc: String,
+        doc: Value,
     },
 }
 

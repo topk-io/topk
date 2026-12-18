@@ -1265,14 +1265,14 @@ client.collection("books").query(
 #### document\_similarity()
 
 ```python
-document_similarity(field: str, doc: str) -> FunctionExpr
+document_similarity(field: str, doc: str | topk_sdk.data.Image | PIL.Image.Image) -> FunctionExpr
 ```
 
 Calculate the semantic similarity between a field and a document.
 
 Unlike [`fn.semantic_similarity()`](#semantic-similarity), which embeds its input as a search query,
 `document_similarity()` embeds its input as a document. Use it to find documents similar to
-a given piece of text, such as an existing article or passage.
+an existing article, passage or image.
 
 ```python
 # Example:
@@ -1291,12 +1291,31 @@ client.collection("books").query(
 )
 ```
 
+To search with an image, pass an [Image](/sdk/topk-py/data#Image)
+or a [PIL image](https://pillow.readthedocs.io/en/stable/reference/Image.html). The field can store images or text.
+
+```python
+from topk_sdk.data import image
+from topk_sdk.query import field, fn, select
+
+client.collection("books").query(
+  select(
+    "title",
+    cover_similarity=fn.document_similarity(
+      "cover",
+      image(open("cover.jpg", "rb").read())
+    )
+  )
+  .sort(field("cover_similarity"), asc=False).limit(10)
+)
+```
+
 **Parameters**
 
 | Parameter | Type |
 | --------- | ---- |
 | `field` | str |
-| `doc` | str |
+| `doc` | str &#124; [`topk_sdk.data.Image`](/sdk/topk-py/data#image) &#124; PIL.Image.Image |
 
 **Returns**
 

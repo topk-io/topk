@@ -142,3 +142,27 @@ async fn prepared_binary_insert(
     .unwrap();
     assert_eq!(rows, expected);
 }
+
+#[tokio::test]
+async fn prepared_document_similarity_image() {
+    let cat = include_bytes!("../../assets/test/img/cat.jpg");
+    let form = include_bytes!("../../assets/test/img/form.png");
+
+    let rows = TableScope::with_scope(async |ctx| {
+        ctx.sql("CREATE TABLE {{table}} (cover IMAGE INDEX semantic_index())")
+            .await?;
+        ctx.prepared(
+            "INSERT INTO {{table}} (_id, cover) VALUES ('cat', image_jpeg($1)), ('form', image_png($2))",
+            vec![Value::bytes(cat.to_vec()), Value::bytes(form.to_vec())],
+        )
+        .await?;
+        ctx.prepared(
+            "SELECT _id FROM {{table}} ORDER BY document_similarity(cover, image_jpeg($1)) DESC LIMIT 1",
+            vec![Value::bytes(cat.to_vec())],
+        )
+        .await
+    })
+    .await
+    .unwrap();
+    assert_eq!(rows, vec![doc!("_id" => "cat")]);
+}

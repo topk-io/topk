@@ -940,7 +940,7 @@ export declare namespace query_fn {
    *
    * Unlike [`semanticSimilarity()`](#semanticsimilarity), which embeds its input as a search query,
    * `documentSimilarity()` embeds its input as a document. Use it to find documents similar to
-   * a given piece of text, such as an existing article or passage.
+   * an existing article, passage or image.
    *
    * ```javascript
    * import { field, fn, select } from "topk-js/query";
@@ -956,8 +956,25 @@ export declare namespace query_fn {
    *   .sort(field("summary_similarity"), false).limit(10)
    * )
    * ```
+   *
+   * To search with an image, pass an [`Image`](https://docs.topk.io/sdk/topk-js/data#Image).
+   * The field can store images or text.
+   *
+   * ```javascript
+   * import { readFileSync } from "node:fs";
+   * import { image } from "topk-js/data";
+   * import { field, fn, select } from "topk-js/query";
+   *
+   * client.collection("books").query(
+   *   select({
+   *     title: field("title"),
+   *     cover_similarity: fn.documentSimilarity("cover", image(readFileSync("cover.jpg")))
+   *   })
+   *   .sort(field("cover_similarity"), false).limit(10)
+   * )
+   * ```
    */
-  export function documentSimilarity(field: string, doc: string): query.FunctionExpression
+  export function documentSimilarity(field: string, doc: string | data.Image): query.FunctionExpression
   /**
    * Calculate the multi-vector distance between a field and a query matrix.
    *

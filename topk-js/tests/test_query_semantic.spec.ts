@@ -363,6 +363,39 @@ describe("Semantic Index", () => {
     expect(result.length).toBe(2);
   });
 
+  test("semantic index query with image document similarity", async () => {
+    const ctx = getContext();
+    const collection = await ctx.createCollection("semantic", {
+      image: image().index(semanticIndex()),
+    });
+
+    const img = (name: string) => dataImage(readFileSync(join(IMAGES, name)));
+
+    await ctx.client.collection(collection.name).upsert([
+      { _id: "cat", image: img("cat.jpg") },
+      { _id: "form", image: img("form.png") },
+      { _id: "skier", image: img("skier.jpg") },
+      { _id: "none" },
+    ]);
+
+    const result = await ctx.client.collection(collection.name).query(
+      select({ sim: fn.documentSimilarity("image", img("cat.jpg")) })
+        .sort(field("sim"), false)
+        .limit(1)
+    );
+
+    expect(result.map((doc) => doc._id)).toEqual(["cat"]);
+  });
+
+  test.each([1, true, null, [1, 2], { a: "b" }, readFileSync(join(IMAGES, "cat.jpg"))])(
+    "document similarity rejects invalid doc %#",
+    (doc) => {
+      expect(() => fn.documentSimilarity("summary", doc as any)).toThrow(
+        /^Document must be a string or an image$/
+      );
+    }
+  );
+
   test.each(["ngram", "none"] as const)(
     "semantic index with %s inverted index rejects text query",
     async (invertedIndex) => {

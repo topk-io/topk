@@ -1,12 +1,14 @@
-from typing import Literal
+from typing import Any, Callable, Literal
 
 import pytest
-from topk_sdk import error
+from PIL import Image
+from topk_sdk import data, error
 from topk_sdk.query import field, filter, fn, match, select
 from topk_sdk.schema import semantic_index, text
 
 from . import ProjectContext
 from .utils import dataset
+from .utils.dataset import IMAGES
 
 
 def test_semantic_index_schema(ctx: ProjectContext):
@@ -43,6 +45,34 @@ def test_semantic_index_query_document_similarity(ctx: ProjectContext):
     )
 
     assert len(result) == 3
+
+
+@pytest.mark.parametrize(
+    "doc",
+    [
+        pytest.param(lambda: data.image((IMAGES / "cat.jpg").read_bytes()), id="image"),
+        pytest.param(lambda: Image.open(IMAGES / "cat.jpg"), id="pil"),
+    ],
+)
+def test_semantic_index_query_document_similarity_with_image(
+    ctx: ProjectContext, doc: Callable[[], Any]
+):
+    collection = dataset.semantic.setup(ctx)
+
+    result = ctx.client.collection(collection.name).query(
+        select(sim=fn.document_similarity("image", doc()))
+        .sort(field("sim"), False)
+        .limit(1)
+    )
+
+    # `mockingbird` stores the same image
+    assert [doc["_id"] for doc in result] == ["mockingbird"]
+
+
+@pytest.mark.parametrize("doc", [1, 1.5, None, b"bytes", [1.0, 2.0], {"a": "b"}])
+def test_document_similarity_rejects_invalid_doc(doc: Any):
+    with pytest.raises(ValueError, match="Document must be a string or an image"):
+        fn.document_similarity("summary", doc)
 
 
 def test_semantic_index_query_document_similarity_with_missing_index(

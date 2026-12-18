@@ -1386,7 +1386,7 @@ Function expressions are used to define computed fields that will be included in
 - `vector_distance(field, vector)`: Computes distance between vectors for vector search. This function is available for all dense and sparse vector types.
 - `bm25_score()`: Calculates relevance scores using the BM25 algorithm for keyword search
 - `semantic_similarity(field, query)`: Measures semantic similarity between the provided text query and the field's embedding
-- `document_similarity(field, doc)`: Measures semantic similarity between the provided document and the field's embedding
+- `document_similarity(field, doc)`: Measures semantic similarity between the provided document, a piece of text or an image, and the field's embedding
 - `multi_vector_distance(field, matrix)`: Computes MaxSim distance for multi-vector (matrix) fields. Requires a [`multi_vector_index()`](/sdk/topk-py/schema#multi_vector_index) on the field. See [multi-vector search](/guides/multi-vector-search).
 
 
@@ -1644,7 +1644,9 @@ LIMIT 10;
 
 ###### Document similarity
 
-The `document_similarity()` function computes the similarity between a **document** and a **text field** in a collection. Use it to find documents similar to a piece of text you already have, such as an article, a passage or the text of another document.
+The `document_similarity()` function computes the similarity between a **document** and a **text or image field** in a collection. Use it to find documents similar to a piece of text you already have, such as an article, a passage or the text of another document.
+
+You can also pass an image instead of text, see [search with an image](/guides/semantic-search#search-with-an-image).
 
 [`semantic_similarity()`](#semantic-similarity) embeds its input as a short search query. `document_similarity()` embeds its input as a document, the same way TopK embeds the field's values, so it scores document-to-document similarity.
 
@@ -4429,6 +4431,61 @@ LIMIT 10;
 ```
 
 </CodeGroup>
+
+##### Search with an image
+
+You can also search with an image instead of text. Pass the image to [`fn.document_similarity()`](/sdk/topk-py/query#document_similarity) to search:
+
+- **Image fields**, to find similar images
+- **Text fields**, to find text that matches the image
+
+<CodeGroup>
+
+```python Python
+from PIL import Image
+from topk_sdk.query import select, field, fn
+
+docs = client.collection("books").query(
+    select(
+        "title",
+        # A PIL image, or image() with encoded JPEG or PNG bytes
+        cover_similarity=fn.document_similarity("cover", Image.open("gatsby.jpg")),
+    )
+    .sort(field("cover_similarity"), asc=False)
+    .limit(10)
+)
+```
+
+```typescript Javascript
+import { readFileSync } from "fs";
+import { image } from "topk-js/data";
+import { select, field, fn } from "topk-js/query";
+
+const docs = await client.collection("books").query(
+  select({
+    title: field("title"),
+    cover_similarity: fn.documentSimilarity("cover", image(readFileSync("gatsby.jpg"))),
+  })
+    .sort(field("cover_similarity"), false)
+    .limit(10)
+);
+```
+
+```sql SQL
+SELECT
+  title,
+  -- PNG or JPEG data URI; image_png() and image_jpeg() take hex-encoded bytes
+  document_similarity(cover, image('data:image/jpeg;base64,/9j/4AAQSkZJRg…')) AS cover_similarity
+FROM books
+ORDER BY cover_similarity DESC
+LIMIT 10;
+```
+
+</CodeGroup>
+
+<Note>
+  Only `document_similarity()` accepts an image as the query. `semantic_similarity()` accepts text only.
+</Note>
 
 <Note>
   Stored raw images can't be selected in queries. To fetch the raw document, use the [Get API](/collections/get) with the `_id`s returned by the query:
@@ -9391,14 +9448,14 @@ client.collection("books").query(
 ###### document\_similarity()
 
 ```python
-document_similarity(field: str, doc: str) -> FunctionExpr
+document_similarity(field: str, doc: str | topk_sdk.data.Image | PIL.Image.Image) -> FunctionExpr
 ```
 
 Calculate the semantic similarity between a field and a document.
 
 Unlike [`fn.semantic_similarity()`](#semantic-similarity), which embeds its input as a search query,
 `document_similarity()` embeds its input as a document. Use it to find documents similar to
-a given piece of text, such as an existing article or passage.
+an existing article, passage or image.
 
 ```python
 ### Example:
@@ -9417,12 +9474,31 @@ client.collection("books").query(
 )
 ```
 
+To search with an image, pass an [Image](/sdk/topk-py/data#Image)
+or a [PIL image](https://pillow.readthedocs.io/en/stable/reference/Image.html). The field can store images or text.
+
+```python
+from topk_sdk.data import image
+from topk_sdk.query import field, fn, select
+
+client.collection("books").query(
+  select(
+    "title",
+    cover_similarity=fn.document_similarity(
+      "cover",
+      image(open("cover.jpg", "rb").read())
+    )
+  )
+  .sort(field("cover_similarity"), asc=False).limit(10)
+)
+```
+
 **Parameters**
 
 | Parameter | Type |
 | --------- | ---- |
 | `field` | str |
-| `doc` | str |
+| `doc` | str &#124; [`topk_sdk.data.Image`](/sdk/topk-py/data#image) &#124; PIL.Image.Image |
 
 **Returns**
 
@@ -12250,14 +12326,14 @@ Computes the BM25 score for a keyword search.
 ##### documentSimilarity()
 
 ```ts
-function documentSimilarity(field: string, doc: string): FunctionExpression;
+function documentSimilarity(field: string, doc: string | Image): FunctionExpression;
 ```
 
 Computes the semantic similarity between a field and a document.
 
 Unlike [`semanticSimilarity()`](#semanticsimilarity), which embeds its input as a search query,
 `documentSimilarity()` embeds its input as a document. Use it to find documents similar to
-a given piece of text, such as an existing article or passage.
+an existing article, passage or image.
 
 ```javascript
 import { field, fn, select } from "topk-js/query";
@@ -12274,12 +12350,29 @@ client.collection("books").query(
 )
 ```
 
+To search with an image, pass an [`Image`](https://docs.topk.io/sdk/topk-js/data#Image).
+The field can store images or text.
+
+```javascript
+import { readFileSync } from "node:fs";
+import { image } from "topk-js/data";
+import { field, fn, select } from "topk-js/query";
+
+client.collection("books").query(
+  select({
+    title: field("title"),
+    cover_similarity: fn.documentSimilarity("cover", image(readFileSync("cover.jpg")))
+  })
+  .sort(field("cover_similarity"), false).limit(10)
+)
+```
+
 **Parameters**
 
 | Parameter | Type |
 | ------ | ------ |
 | `field` | `string` |
-| `doc` | `string` |
+| `doc` | `string` \| [`Image`](/sdk/topk-js/Namespace.data#image) |
 
 **Returns**
 
@@ -15505,7 +15598,7 @@ LIMIT 10;
 | `vector_distance(field, query [, skip_refine])` | Dense or sparse ANN distance |
 | `multi_vector_distance(field, query [, candidates])` | Multi-vector MaxSim distance |
 | `semantic_similarity(field, query)` | Semantic embedding similarity |
-| `document_similarity(field, doc)` | Semantic similarity to a document; `doc` is embedded as a document, not a search query |
+| `document_similarity(field, doc)` | Semantic similarity to a document; `doc` is a string or an image (`image()`, `image_png()`, `image_jpeg()`) and is embedded as a document, not a search query |
 | `bm25_score([b, k1])` | Keyword relevance score; requires `match(...)` or `match_tokens(...)` in `WHERE` |
 | `boost(score, condition, factor)` | Multiply score when condition is true |
 

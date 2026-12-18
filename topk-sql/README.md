@@ -305,7 +305,7 @@ LIMIT 10;
 | `vector_distance(field, query [, skip_refine])` | Dense or sparse ANN distance |
 | `multi_vector_distance(field, query [, candidates])` | Multi-vector MaxSim distance |
 | `semantic_similarity(field, query)` | Semantic embedding similarity |
-| `document_similarity(field, doc)` | Semantic similarity to a document; `doc` is embedded as a document, not a search query |
+| `document_similarity(field, doc)` | Semantic similarity to a document; `doc` is a string or an image (`image()`, `image_png()`, `image_jpeg()`) and is embedded as a document, not a search query |
 | `bm25_score([b, k1])` | Keyword relevance score; requires `match(...)` or `match_tokens(...)` in `WHERE` |
 | `boost(score, condition, factor)` | Multiply score when condition is true |
 

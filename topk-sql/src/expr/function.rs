@@ -211,7 +211,14 @@ impl TryFrom<SqlFunction> for Expr {
             }
             "document_similarity" => {
                 let [field, doc]: [SqlExpr; 2] = exact(args, &name)?;
-                let doc = doc.string_literal(&format!("{name}: doc"))?;
+                let doc = Value::from_sql(doc)?;
+                sql_invalid!(
+                    !matches!(
+                        doc.value,
+                        Some(value::Value::String(_) | value::Value::Image(_))
+                    ),
+                    "{name}: doc must be a string literal or an image"
+                );
                 let field = field.as_ident().ok_or_else(|| {
                     Error::Invalid(format!("{name}: field must be an identifier"))
                 })?;
@@ -546,4 +553,52 @@ fn require_non_empty(elements: &[SqlExpr], sig: &str) -> Result<(), Error> {
 fn exact<const N: usize>(args: Vec<SqlExpr>, sig: &str) -> Result<[SqlExpr; N], Error> {
     args.try_into()
         .map_err(|v: Vec<_>| Error::Invalid(format!("{sig}: expected {N} args, got {}", v.len())))
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use topk_rs::proto::v1::data::{FunctionExpr, Stage, Value};
+
+    use crate::{convert_sql, parse_sql, Statement};
+
+    #[rstest]
+    #[case::text("'A hobbit sets out.'", Value::string("A hobbit sets out."))]
+    #[case::png("image_png('89504e47')", Value::png(vec![0x89, 0x50, 0x4e, 0x47]))]
+    #[case::jpeg("image_jpeg('ffd8ffe0')", Value::jpeg(vec![0xff, 0xd8, 0xff, 0xe0]))]
+    #[case::data_uri(
+        "image('data:image/png;base64,iVBORw==')",
+        Value::png(vec![0x89, 0x50, 0x4e, 0x47])
+    )]
+    fn document_similarity(#[case] doc: &str, #[case] expected: Value) {
+        let sql = format!(
+            "SELECT document_similarity(cover, {doc}) AS sim FROM t ORDER BY sim DESC LIMIT 3"
+        );
+        let Statement::Select { query, .. } =
+            convert_sql(parse_sql(&sql).unwrap()).unwrap().remove(0).0
+        else {
+            panic!("expected a SELECT statement");
+        };
+        assert_eq!(
+            query.stages[0],
+            Stage::select([("sim", FunctionExpr::document_similarity("cover", expected))])
+        );
+    }
+
+    #[rstest]
+    #[case::number("42")]
+    #[case::bytes("bytes('deadbeef')")]
+    #[case::vector("f32_vector(ARRAY[1, 0])")]
+    #[case::null("NULL")]
+    fn document_similarity_invalid_doc(#[case] doc: &str) {
+        let sql = format!(
+            "SELECT document_similarity(cover, {doc}) AS sim FROM t ORDER BY sim DESC LIMIT 3"
+        );
+        let error = parse_sql(&sql).and_then(convert_sql).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Invalid: document_similarity: doc must be a string literal or an image"
+        );
+    }
 }

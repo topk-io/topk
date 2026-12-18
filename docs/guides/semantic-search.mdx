@@ -486,6 +486,61 @@ LIMIT 10;
 
 </CodeGroup>
 
+### Search with an image
+
+You can also search with an image instead of text. Pass the image to [`fn.document_similarity()`](/sdk/topk-py/query#document_similarity) to search:
+
+- **Image fields**, to find similar images
+- **Text fields**, to find text that matches the image
+
+<CodeGroup>
+
+```python Python
+from PIL import Image
+from topk_sdk.query import select, field, fn
+
+docs = client.collection("books").query(
+    select(
+        "title",
+        # A PIL image, or image() with encoded JPEG or PNG bytes
+        cover_similarity=fn.document_similarity("cover", Image.open("gatsby.jpg")),
+    )
+    .sort(field("cover_similarity"), asc=False)
+    .limit(10)
+)
+```
+
+```typescript Javascript
+import { readFileSync } from "fs";
+import { image } from "topk-js/data";
+import { select, field, fn } from "topk-js/query";
+
+const docs = await client.collection("books").query(
+  select({
+    title: field("title"),
+    cover_similarity: fn.documentSimilarity("cover", image(readFileSync("gatsby.jpg"))),
+  })
+    .sort(field("cover_similarity"), false)
+    .limit(10)
+);
+```
+
+```sql SQL
+SELECT
+  title,
+  -- PNG or JPEG data URI; image_png() and image_jpeg() take hex-encoded bytes
+  document_similarity(cover, image('data:image/jpeg;base64,/9j/4AAQSkZJRg…')) AS cover_similarity
+FROM books
+ORDER BY cover_similarity DESC
+LIMIT 10;
+```
+
+</CodeGroup>
+
+<Note>
+  Only `document_similarity()` accepts an image as the query. `semantic_similarity()` accepts text only.
+</Note>
+
 <Note>
   Stored raw images can't be selected in queries. To fetch the raw document, use the [Get API](/collections/get) with the `_id`s returned by the query:
 
