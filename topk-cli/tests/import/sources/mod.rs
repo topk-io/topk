@@ -156,7 +156,7 @@ async fn resume_cursor_must_fit(
         .chunks(
             &source,
             &plan,
-            opts!(ctx).1.readers,
+            opts!(ctx).readers,
             Some(after(cursor, consumed)),
         )
         .await;

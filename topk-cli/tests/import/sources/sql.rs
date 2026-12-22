@@ -125,12 +125,7 @@ async fn resume_uses_source_key(ctx: &Ctx) -> Result<(), Error> {
 
     let chunks = ctx
         .src()
-        .chunks(
-            &source,
-            &plan,
-            opts!(ctx).1.readers,
-            Some(after(seq("1"), 1)),
-        )
+        .chunks(&source, &plan, opts!(ctx).readers, Some(after(seq("1"), 1)))
         .await?;
 
     assert_eq!(
@@ -185,7 +180,7 @@ async fn resume_key_is_not_document_id(
     let plan = ctx.plan(&source, spec!("--id id"), None).await?;
     let chunks = ctx
         .src()
-        .chunks(&source, &plan, opts!(ctx).1.readers, None)
+        .chunks(&source, &plan, opts!(ctx).readers, None)
         .await?;
     let cursor = chunks.last().map(|chunk| chunk.after.clone());
 
@@ -194,7 +189,7 @@ async fn resume_key_is_not_document_id(
         .chunks(
             &source,
             &plan,
-            opts!(ctx).1.readers,
+            opts!(ctx).readers,
             Some(after(cursor.clone().expect("a resume cursor"), 1)),
         )
         .await?;
@@ -225,7 +220,7 @@ async fn binary_resume_key_is_refused(ctx: &Ctx) -> Result<(), Error> {
 
     let chunks = ctx
         .src()
-        .chunks(&source, &plan, opts!(ctx).1.readers, None)
+        .chunks(&source, &plan, opts!(ctx).readers, None)
         .await;
 
     let error = refused(chunks);

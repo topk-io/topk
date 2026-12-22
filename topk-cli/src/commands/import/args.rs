@@ -1,12 +1,12 @@
 use std::fmt;
 
 use anyhow::Context;
-use clap::builder::{ArgPredicate, StringValueParser, Styles, TypedValueParser};
+use clap::builder::{StringValueParser, Styles, TypedValueParser};
 use clap::{Args, ValueEnum};
 
 use crate::config::Config;
 use crate::import::source::{Format, Readers, Uri};
-use crate::import::{collection_name, Aimd, ExecuteOpts, RunId, RunOptions, Spec, To};
+use crate::import::{collection_name, Aimd, ExecuteOpts, RunId, Spec, To};
 use crate::scope::ScopeArgs;
 
 #[derive(Args, Debug)]
@@ -100,43 +100,30 @@ pub struct ImportArgs {
         value_name = "SIZE",
         value_parser = batch_bytes,
         default_value = "1MiB",
-        default_value_if("resume", ArgPredicate::IsPresent, None),
         help_heading = "Tuning options",
         help = "Target document bytes per partition batch"
     )]
-    pub batch_bytes: Option<bytesize::ByteSize>,
+    pub batch_bytes: bytesize::ByteSize,
 
     #[command(flatten)]
     pub scope: ScopeArgs,
 }
 
 impl ImportArgs {
-    /// The run's options from these flags; with `--resume`, `saved` gives every flag left out.
-    pub fn opts(&self, saved: Option<RunOptions>) -> anyhow::Result<(RunOptions, ExecuteOpts)> {
-        let options = RunOptions {
-            concurrency: self
-                .concurrency
-                .or(saved.and_then(|saved| saved.concurrency)),
-            batch_bytes: self
-                .batch_bytes
-                .map(|size| size.as_u64())
-                .or(saved.map(|saved| saved.batch_bytes))
-                .context("missing saved batch size")?,
-            continue_on_error: self.continue_on_error
-                || saved.is_some_and(|saved| saved.continue_on_error),
-        };
-
-        Ok((
-            options,
-            ExecuteOpts {
-                retry: Default::default(),
-                window: Aimd::default(),
-                readers: Readers {
-                    count: self.readers,
-                    chunk_bytes: 32 << 20,
-                },
+    /// This invocation's options. A resumed run keeps skipping when it was saved with
+    /// `--continue-on-error`; every other flag applies only to this invocation.
+    pub fn opts(&self) -> ExecuteOpts {
+        ExecuteOpts {
+            continue_on_error: self.continue_on_error,
+            batch_bytes: self.batch_bytes.as_u64(),
+            concurrency: self.concurrency,
+            retry: Default::default(),
+            window: Aimd::default(),
+            readers: Readers {
+                count: self.readers,
+                chunk_bytes: 32 << 20,
             },
-        ))
+        }
     }
 
     /// Where a new run writes: `--to` read as `--sink` names it. A collection is in the project

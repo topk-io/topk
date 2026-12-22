@@ -628,14 +628,10 @@ async fn many_files_import_every_row(ctx: &Ctx) -> Result<(), Error> {
     ids.sort();
     let src = ctx.src().glob("*.parquet");
     let source = ctx.connect(src).await;
-    let (options, mut execute) = opts!(ctx, "--readers 3 --batch-bytes 16KiB");
+    let mut execute = opts!(ctx, "--readers 3 --batch-bytes 16KiB");
     execute.readers.chunk_bytes = 8 << 10;
 
-    let outcome = ctx
-        .import(source, spec!(), (options, execute))
-        .await?
-        .drain()
-        .await?;
+    let outcome = ctx.import(source, spec!(), execute).await?.drain().await?;
 
     assert_eq!(outcome, Outcome::default().success(1800));
     assert_eq!(ctx.dest().ids().await, ids);

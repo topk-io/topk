@@ -65,7 +65,7 @@ async fn resume_uses_native_id(ctx: &Ctx) -> Result<(), Error> {
         .await?;
     let first = ctx
         .src()
-        .chunks(&source, &plan, opts!(ctx).1.readers, None)
+        .chunks(&source, &plan, opts!(ctx).readers, None)
         .await?
         .remove(0);
     let cursor = first.after;
@@ -75,7 +75,7 @@ async fn resume_uses_native_id(ctx: &Ctx) -> Result<(), Error> {
         .chunks(
             &source,
             &plan,
-            opts!(ctx).1.readers,
+            opts!(ctx).readers,
             Some(after(cursor.clone(), 1000)),
         )
         .await?;
@@ -304,7 +304,7 @@ async fn large_limit_reads_all(ctx: &Ctx, #[case] flags: &str) -> Result<(), Err
     let plan = ctx.plan(&source, spec!("{flags}"), None).await?;
     let chunks = ctx
         .src()
-        .chunks(&source, &plan, opts!(ctx).1.readers, None)
+        .chunks(&source, &plan, opts!(ctx).readers, None)
         .await?;
     assert_eq!(
         chunks

@@ -6557,7 +6557,7 @@ Stop a run — `^C`, a lost connection — and pick it up where it left off:
 topk import postgres://host/db#orders --resume 12345678-1234-4234-8234-123456789abc               # run id from the resume command
 ```
 
-Resume continues from the last source checkpoint, after all preceding partition writes succeeded. Limits include rows consumed before the checkpoint, including skipped rows. A resumed run keeps its `--concurrency`, `--batch-bytes` and `--continue-on-error`; pass one again to change it. Without `--resume`, a re-run re-imports everything — upserts are idempotent.
+Resume continues from the last source checkpoint, after all preceding partition writes succeeded. Limits include rows consumed before the checkpoint, including skipped rows. A resumed run keeps `--continue-on-error`. `--concurrency` and `--batch-bytes` apply only to the invocation that passes them. Without `--resume`, a re-run re-imports everything — upserts are idempotent.
 
 MongoDB checkpoints use the source `_id`, independently of the destination ID mapping. Legacy checkpoints made with a custom ID column require a new import. Elasticsearch retains its point-in-time snapshot for interrupted scans and closes it before returning a final page.
 

@@ -333,7 +333,7 @@ async fn batches_travel_in_chunks(
         consumed: start,
     });
 
-    let mut readers = opts!(ctx).1.readers;
+    let mut readers = opts!(ctx).readers;
     readers.chunk_bytes = chunk_bytes.unwrap_or(readers.chunk_bytes);
 
     let mut events = source
@@ -433,7 +433,7 @@ async fn files_read_side_by_side(
             &plan.scan,
             plan.projection(),
             saved.as_ref(),
-            opts!(ctx, "--readers {count}").1.readers,
+            opts!(ctx, "--readers {count}").readers,
         )
         .await?;
     assert_eq!(reader.start, saved);
@@ -507,7 +507,7 @@ async fn shards_read_whole_files(ctx: &Ctx, #[case] roots: &[(&str, &str)]) -> R
             .await?;
         let chunks = ctx
             .src()
-            .chunks(&source, &plan, opts!(ctx).1.readers, None)
+            .chunks(&source, &plan, opts!(ctx).readers, None)
             .await?;
         let read: Vec<u32> = chunks
             .into_iter()
@@ -568,7 +568,7 @@ async fn parallel_reader_errors(ctx: &Ctx) -> Result<(), Error> {
     let chunks = tokio::time::timeout(
         Duration::from_secs(10),
         ctx.src()
-            .chunks(&source, &plan, opts!(ctx, "--readers 3").1.readers, None),
+            .chunks(&source, &plan, opts!(ctx, "--readers 3").readers, None),
     )
     .await
     .expect("the read stops within 10s");
@@ -715,7 +715,7 @@ async fn reader_errors_stop_stream(
             &plan.scan,
             plan.projection(),
             resume.as_ref(),
-            opts!(ctx).1.readers,
+            opts!(ctx).readers,
         )
         .await?
         .events;
@@ -784,7 +784,7 @@ async fn filters_allow_absent_columns(
         .chunks(
             &source,
             &plan,
-            opts!(ctx, "--readers {readers}").1.readers,
+            opts!(ctx, "--readers {readers}").readers,
             None,
         )
         .await?;

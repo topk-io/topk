@@ -133,14 +133,8 @@ async fn refuses_values(ctx: &Ctx, #[case] docs: Vec<Document>, #[case] message:
 async fn refuses_resume(ctx: &Ctx, #[case] written: bool) -> anyhow::Result<()> {
     let source = ctx.connect(ctx.src().docs(books())).await;
     let plan = ctx.plan(&source, spec!(), None).await?;
-    let (options, execute) = opts!(ctx, "--batch-bytes 1B --concurrency 1 --readers 1");
-    let run = Run::start(
-        &ctx.path("state"),
-        To::Parquet(ctx.path("out")),
-        plan,
-        options,
-    )
-    .await?;
+    let execute = opts!(ctx, "--batch-bytes 1B --concurrency 1 --readers 1");
+    let run = Run::start(&ctx.path("state"), To::Parquet(ctx.path("out")), plan).await?;
     let id = run.id;
     let mut events = run.execute(
         source,

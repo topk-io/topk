@@ -20,7 +20,7 @@ async fn finished_run_resumes_without_importing(ctx: &Ctx) -> anyhow::Result<()>
 
     let outcome = timeout(
         Duration::from_secs(5),
-        run.execute(source, Refused, opts!(ctx).1).drain(),
+        run.execute(source, Refused, opts!(ctx)).drain(),
     )
     .await;
 
@@ -132,7 +132,7 @@ async fn planned_source_schema_filters_resume(ctx: &Ctx) -> Result<(), Error> {
         .chunks(
             &source,
             &plan,
-            opts!(ctx, "--readers 1").1.readers,
+            opts!(ctx, "--readers 1").readers,
             Some(resume),
         )
         .await?;
@@ -200,14 +200,9 @@ async fn stopped_files_resume_every_row(ctx: &Ctx) -> Result<(), Error> {
     let src = ctx.src().glob("*.parquet");
     let sizes = "--readers 3 --batch-bytes 16KiB -c 1";
     let source = ctx.connect(src.clone()).await;
-    let (options, mut execute) = opts!(ctx, "{sizes}");
+    let mut execute = opts!(ctx, "{sizes}");
     execute.readers.chunk_bytes = 8 << 10;
-    let error = refused(
-        ctx.import(source, spec!(), (options, execute))
-            .await?
-            .drain()
-            .await,
-    );
+    let error = refused(ctx.import(source, spec!(), execute).await?.drain().await);
     let run = ctx.saved_run().await?;
     let source = ctx.connect(run.source(Some(&src.to_string()), None)?).await;
 

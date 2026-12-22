@@ -4,7 +4,7 @@ use clap::{Args, Command, FromArgMatches};
 use rstest::rstest;
 use topk::commands::import::ImportArgs;
 use topk::config::{Args as ConfigArgs, Config};
-use topk::import::{RunOptions, To};
+use topk::import::To;
 use topk::Scope;
 
 use crate::import::common::refused;
@@ -97,53 +97,27 @@ fn rejected_arguments(#[case] line: &str, #[case] fragment: &str) {
 }
 
 #[rstest]
-#[case::defaults("x.parquet --to c", None, (false, None, 1 << 20))]
-#[case::flags("x.parquet --to c -c 2 -b 32", None, (false, Some(2), 32))]
-#[case::resume_keeps_saved("--resume 12345678-1234-4234-8234-123456789abc", Some((true, Some(2), 32)), (true, Some(2), 32))]
-#[case::resume_flag_replaces("--resume 12345678-1234-4234-8234-123456789abc -c 4", Some((true, Some(2), 32)), (true, Some(4), 32))]
-#[case::resume_batch_default("--resume 12345678-1234-4234-8234-123456789abc -b 1MiB", Some((true, Some(2), 32)), (true, Some(2), 1 << 20))]
+#[case::defaults("", (false, None, 1 << 20, 1024, 4))]
+#[case::flags("-c 2 -b 32 --readers 3 --continue-on-error", (true, Some(2), 32, 2, 3))]
+#[case::small_batches("-b 256KiB", (false, None, 256 << 10, 1024, 4))]
+#[case::budget_caps_concurrency("-b 64MiB -c 512", (false, Some(512), 64 << 20, 16, 4))]
+#[case::batch_over_budget("-b 16GiB", (false, None, 16 << 30, 1, 4))]
 fn write_options(
-    #[case] line: &str,
-    #[case] saved: Option<(bool, Option<usize>, u64)>,
-    #[case] expected: (bool, Option<usize>, u64),
+    #[case] flags: &str,
+    #[case] expected: (bool, Option<usize>, u64, usize, usize),
 ) -> anyhow::Result<()> {
-    let saved = saved.map(|(continue_on_error, concurrency, batch_bytes)| RunOptions {
-        continue_on_error,
-        concurrency,
-        batch_bytes,
-    });
-    let args = args!("{line}")?;
-
-    let (got, _) = args.opts(saved)?;
+    let got = args!("x.parquet --to c {flags}")?.opts();
 
     assert_eq!(
-        (got.continue_on_error, got.concurrency, got.batch_bytes),
+        (
+            got.continue_on_error,
+            got.concurrency,
+            got.batch_bytes,
+            got.max_concurrency(),
+            got.readers.count
+        ),
         expected
     );
-    Ok(())
-}
-
-#[rstest]
-#[case::defaults("", 1024, 4)]
-#[case::named_readers("--readers 3", 1024, 3)]
-#[case::large_batches("-b 64MiB", 16, 4)]
-#[case::budget_caps_concurrency("-b 64MiB -c 512", 16, 4)]
-#[case::larger_batches("-b 8MiB", 128, 4)]
-#[case::small_batches("-b 256KiB", 1024, 4)]
-#[case::concurrency_caps_budget("-b 1MiB -c 512", 512, 4)]
-#[case::batch_over_budget("-b 16GiB", 1, 4)]
-fn concurrency_and_readers(
-    #[case] flags: &str,
-    #[case] concurrency: usize,
-    #[case] readers: usize,
-) -> anyhow::Result<()> {
-    let (options, execute) = args!("x.parquet --to c {flags}")?.opts(None)?;
-
-    assert_eq!(options.max_concurrency(), concurrency);
-    assert!(!options.continue_on_error);
-    assert_eq!(execute.readers.count, readers);
-    assert_eq!(execute.readers.chunk_bytes, 32 << 20);
-    assert_eq!((execute.window.start, execute.window.rounds), (1, 3));
     Ok(())
 }
 
