@@ -49,11 +49,7 @@ async fn resume_does_not_recreate_destination(ctx: &Ctx) -> anyhow::Result<()> {
     let run = Run::load(&ctx.path("state"), id).await?;
     assert_eq!(run.resumed_after(), Some(1));
     let source = ctx.connect(run.source(None, None)?).await;
-    let error = refused(
-        run.execute(source, ctx.dest().sink().await?, opts!(ctx).1)
-            .drain()
-            .await,
-    );
+    let error = refused(ctx.resume(run, source, "").await?.drain().await);
 
     assert!(
         error.contains("does not exist, but the saved run is 1 rows in"),

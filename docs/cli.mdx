@@ -375,7 +375,7 @@ topk import --to <COLLECTION> <SOURCE> [OPTIONS]
 | `--partition <COLUMN>` | Column whose value names each row's partition; see [Split rows across partitions](#split-rows-across-partitions) |
 | `--continue-on-error` | Skip rows that fail instead of stopping, listing each in a report file |
 | `--shard <SHARE/SHARES>` | Read one share of the files matched by a glob, such as `1/3`. The file path determines its share. |
-| `-c`, `--concurrency <N>` | Cap on concurrent upserts. Without it, as many batches as fit in 8 GiB, at most 1,024. The window starts at 1. Throttling or other retryable write errors can shrink it. A cooldown limits how often it shrinks. Upserts share up to four connections. |
+| `-c`, `--concurrency <N>` | Cap on concurrent upserts. Without it, as many batches as fit in 8 GiB, at most 1,024. The window starts at 1. Throttling or other retryable write errors can shrink it. A cooldown limits how often it shrinks. Upserts share up to 11 connections, 100 requests each. |
 | `-b`, `--batch-bytes <SIZE>` | Target document bytes per partition batch (default `8MiB`) |
 | `--project-id <PROJECT_ID>` | Project to import into with your login (env `TOPK_PROJECT_ID`); defaults to the project selected with `topk project select` |
 
