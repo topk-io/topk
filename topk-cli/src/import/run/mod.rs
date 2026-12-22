@@ -31,8 +31,7 @@ use crate::storage;
 use input::{Input, Item};
 use positions::Positions;
 pub use uuid::Uuid as RunId;
-pub use window::Aimd;
-use window::Window;
+use window::{Aimd, Window};
 pub use writes::WriteProgress;
 use writes::Writes;
 
@@ -171,7 +170,8 @@ impl Run {
             sink.prepare(&plan).await?;
             let mut input = Input::new(reader.events, Arc::clone(&plan), opts.batch_bytes, concurrency, opts.readers.count, opts.continue_on_error);
             let mut writes = Writes::new(
-                Window::new(opts.window, concurrency),
+                // A fixed concurrency starts the window at its cap; throttling still cuts it.
+                Window::new(opts.concurrency.map_or(Aimd::default(), |start| Aimd { start, ..Aimd::default() }), concurrency),
                 opts.continue_on_error,
                 opts.retry,
                 status,
@@ -268,10 +268,9 @@ pub struct ExecuteOpts {
     pub continue_on_error: bool,
     /// Target document bytes per partition batch.
     pub batch_bytes: u64,
-    /// Most upserts in flight; see [`ExecuteOpts::max_concurrency`] when unset.
+    /// Upserts in flight; the window adapts when unset. See [`ExecuteOpts::max_concurrency`].
     pub concurrency: Option<usize>,
     pub retry: RetryConfig,
-    pub window: Aimd,
     pub readers: Readers,
 }
 
