@@ -62,7 +62,7 @@ async fn catalog_metadata(
         .connect(pg::source(&selector.replace("{base}", &base))?)
         .await;
 
-    let table = source.discover(usize::MAX).await?;
+    let table = source.discover().await?;
 
     assert_eq!(table.key.as_deref(), key);
     assert_eq!(
@@ -165,7 +165,7 @@ async fn payload_error_keeps_resume_key(
     pool.close().await;
 
     let source = ctx.connect(pg::source(&name)?).await;
-    let table = source.discover(usize::MAX).await?;
+    let table = source.discover().await?;
     let mut scan = Scan {
         from: table.from.clone(),
         filter: None,

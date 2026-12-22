@@ -70,7 +70,7 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
 
             let requested = uri.clone();
             let source = connect_source(&config, uri).await?;
-            source.discover(args.plan.sample_files).await?;
+            source.discover().await?;
             let to = match to {
                 Some(to) => to,
                 None => args.destination(&config).await?,

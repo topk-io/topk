@@ -37,7 +37,7 @@ async fn catalog_types(
     let src = ctx.src().seed(backend, books()).await;
     let source = ctx.connect(src.clone()).await;
 
-    let table = source.discover(usize::MAX).await?;
+    let table = source.discover().await?;
 
     assert_eq!(table.from.value(), object(&src));
     assert_eq!(
