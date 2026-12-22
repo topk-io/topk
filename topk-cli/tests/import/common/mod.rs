@@ -264,7 +264,7 @@ impl Ctx {
         spec: Spec,
         opts: (RunOptions, ExecuteOpts),
     ) -> Result<ImportStream, Error> {
-        let sink = self.dest().sink().await?;
+        let sink = self.dest().sink(opts.0.max_concurrency()).await?;
         let plan = sink.plan(&source, &spec).await?;
         let run = self.start(plan, opts.0).await?;
         Ok(run.execute(source, sink, opts.1))
@@ -276,10 +276,8 @@ impl Ctx {
         source: Source,
         (options, execute): (RunOptions, ExecuteOpts),
     ) -> Result<ImportStream, Error> {
-        let remote = self.remote().await;
-        let to = self.to().await;
-        let sink = Destination::open(&remote.config, &to).await?;
-        let run = Run::start(&self.path("state"), to, plan, options).await?;
+        let sink = self.dest().sink(options.max_concurrency()).await?;
+        let run = self.start(plan, options).await?;
         Ok(run.execute(source, sink, execute))
     }
 
@@ -318,7 +316,7 @@ impl Ctx {
         let (options, execute) = args.opts(Some(run.options()))?;
         run.set_options(options);
         let remote = self.remote().await;
-        let sink = Destination::open(&remote.config, run.to()).await?;
+        let sink = Destination::open(&remote.config, run.to(), options.max_concurrency()).await?;
         Ok(run.execute(source, sink, execute))
     }
 

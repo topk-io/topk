@@ -43,7 +43,7 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
             if !ui.confirm(run.to(), run.plan(), true)? {
                 return Ok(ExitCode::SUCCESS);
             }
-            let sink = Destination::open(&config, run.to()).await?;
+            let sink = Destination::open(&config, run.to(), options.max_concurrency()).await?;
             (run, source, sink, execute)
         }
         None => {
@@ -88,7 +88,7 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
                 );
             }
 
-            let sink = Destination::open(&config, &to).await?;
+            let sink = Destination::open(&config, &to, options.max_concurrency()).await?;
             let plan = sink.plan(&source, &args.plan).await?;
             if args.dry_run {
                 ui.plan(&to, &plan)?;

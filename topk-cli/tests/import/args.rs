@@ -128,6 +128,7 @@ fn write_options(
 #[case::named_readers("--readers 3", 1024, 3)]
 #[case::large_batches("-b 64MiB", 128, 4)]
 #[case::budget_caps_concurrency("-b 64MiB -c 512", 128, 4)]
+#[case::small_batches("-b 1MiB", 1024, 4)]
 #[case::concurrency_caps_budget("-b 1MiB -c 512", 512, 4)]
 #[case::batch_over_budget("-b 16GiB", 1, 4)]
 fn concurrency_and_readers(
