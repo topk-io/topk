@@ -63,7 +63,7 @@ Field options:
 
 Tuning options:
   -c, --concurrency <CONCURRENCY>  Maximum concurrent upserts
-  -b, --batch-bytes <SIZE>         Target document bytes per partition batch [default: 8MiB]
+  -b, --batch-bytes <SIZE>         Target document bytes per partition batch [default: 1MiB]
 
 Connection options:
       --project-id <PROJECT_ID>  Project to access; defaults to the currently selected project [env: TOPK_PROJECT_ID=<value>]

@@ -97,11 +97,11 @@ fn rejected_arguments(#[case] line: &str, #[case] fragment: &str) {
 }
 
 #[rstest]
-#[case::defaults("x.parquet --to c", None, (false, None, 8_388_608))]
+#[case::defaults("x.parquet --to c", None, (false, None, 1 << 20))]
 #[case::flags("x.parquet --to c -c 2 -b 32", None, (false, Some(2), 32))]
 #[case::resume_keeps_saved("--resume 12345678-1234-4234-8234-123456789abc", Some((true, Some(2), 32)), (true, Some(2), 32))]
 #[case::resume_flag_replaces("--resume 12345678-1234-4234-8234-123456789abc -c 4", Some((true, Some(2), 32)), (true, Some(4), 32))]
-#[case::resume_batch_default("--resume 12345678-1234-4234-8234-123456789abc -b 8MiB", Some((true, Some(2), 32)), (true, Some(2), 8 << 20))]
+#[case::resume_batch_default("--resume 12345678-1234-4234-8234-123456789abc -b 1MiB", Some((true, Some(2), 32)), (true, Some(2), 1 << 20))]
 fn write_options(
     #[case] line: &str,
     #[case] saved: Option<(bool, Option<usize>, u64)>,
@@ -126,9 +126,10 @@ fn write_options(
 #[rstest]
 #[case::defaults("", 1024, 4)]
 #[case::named_readers("--readers 3", 1024, 3)]
-#[case::large_batches("-b 64MiB", 128, 4)]
-#[case::budget_caps_concurrency("-b 64MiB -c 512", 128, 4)]
-#[case::small_batches("-b 1MiB", 1024, 4)]
+#[case::large_batches("-b 64MiB", 16, 4)]
+#[case::budget_caps_concurrency("-b 64MiB -c 512", 16, 4)]
+#[case::larger_batches("-b 8MiB", 128, 4)]
+#[case::small_batches("-b 256KiB", 1024, 4)]
 #[case::concurrency_caps_budget("-b 1MiB -c 512", 512, 4)]
 #[case::batch_over_budget("-b 16GiB", 1, 4)]
 fn concurrency_and_readers(

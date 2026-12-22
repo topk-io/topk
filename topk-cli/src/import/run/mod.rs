@@ -40,7 +40,7 @@ use writes::Writes;
 
 const DEFAULT_CONCURRENCY: usize = 1024;
 /// Nominal document bytes that the default concurrency keeps queued or in flight.
-const WRITE_BUFFER: u64 = 8 << 30;
+const WRITE_BUFFER: u64 = 1 << 30;
 
 pub struct Run {
     pub id: RunId,
