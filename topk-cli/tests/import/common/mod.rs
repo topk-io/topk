@@ -18,8 +18,7 @@ use topk::commands::import::ImportArgs;
 use topk::config::{Args as ConfigArgs, Config};
 use topk::import::source::{Cursor, PartId, Resume, Source, Uri};
 use topk::import::{
-    Destination, Error, Event, ExecuteOpts, ImportStream, Plan, Run, RunId, RunOptions, Schema,
-    Sink, Spec, To,
+    Destination, Error, Event, ExecuteOpts, ImportStream, Plan, Run, RunId, Schema, Sink, Spec, To,
 };
 use topk::Scope;
 use topk_rs::proto::v1::data::Document;
@@ -184,10 +183,10 @@ impl Ctx {
     pub async fn local_run(&self, spec: Spec) -> Result<Run, Error> {
         let source = self.connect(self.src().docs(books())).await;
         let plan = self.plan(&source, spec, None).await?;
-        self.offline(plan, self.opts("").0).await
+        self.offline(plan).await
     }
 
-    pub async fn offline(&self, plan: Plan, options: RunOptions) -> Result<Run, Error> {
+    pub async fn offline(&self, plan: Plan) -> Result<Run, Error> {
         Run::start(
             &self.path("state"),
             To::Collection {
@@ -198,7 +197,6 @@ impl Ctx {
                 name: self.collection.clone(),
             },
             plan,
-            options,
         )
         .await
     }
@@ -206,7 +204,7 @@ impl Ctx {
     pub async fn save(&self, run: Run) -> anyhow::Result<RunId> {
         let id = run.id;
         let source = self.connect(run.source(None, None)?).await;
-        let mut events = run.execute(source, Refused, self.opts("").1);
+        let mut events = run.execute(source, Refused, self.opts(""));
         assert!(matches!(
             events.try_next().await?,
             Some(Event::Started { .. })
@@ -262,27 +260,27 @@ impl Ctx {
         &self,
         source: Source,
         spec: Spec,
-        opts: (RunOptions, ExecuteOpts),
+        opts: ExecuteOpts,
     ) -> Result<ImportStream, Error> {
-        let sink = self.dest().sink(opts.0.max_concurrency()).await?;
+        let sink = self.dest().sink(opts.max_concurrency()).await?;
         let plan = sink.plan(&source, &spec).await?;
-        let run = self.start(plan, opts.0).await?;
-        Ok(run.execute(source, sink, opts.1))
+        let run = self.start(plan).await?;
+        Ok(run.execute(source, sink, opts))
     }
 
     pub async fn execute(
         &self,
         plan: Plan,
         source: Source,
-        (options, execute): (RunOptions, ExecuteOpts),
+        opts: ExecuteOpts,
     ) -> Result<ImportStream, Error> {
-        let sink = self.dest().sink(options.max_concurrency()).await?;
-        let run = self.start(plan, options).await?;
-        Ok(run.execute(source, sink, execute))
+        let sink = self.dest().sink(opts.max_concurrency()).await?;
+        let run = self.start(plan).await?;
+        Ok(run.execute(source, sink, opts))
     }
 
-    pub async fn start(&self, plan: Plan, options: RunOptions) -> Result<Run, Error> {
-        Run::start(&self.path("state"), self.to().await, plan, options).await
+    pub async fn start(&self, plan: Plan) -> Result<Run, Error> {
+        Run::start(&self.path("state"), self.to().await, plan).await
     }
 
     /// This test's collection in the remote project and region.
@@ -308,15 +306,14 @@ impl Ctx {
 
     pub async fn resume(
         &self,
-        mut run: Run,
+        run: Run,
         source: Source,
         flags: &str,
     ) -> Result<ImportStream, Error> {
         let args = args(&format!("--resume {} {flags}", run.id)).map_err(anyhow::Error::from)?;
-        let (options, execute) = args.opts(Some(run.options()))?;
-        run.set_options(options);
+        let execute = args.opts();
         let remote = self.remote().await;
-        let sink = Destination::open(&remote.config, run.to(), options.max_concurrency()).await?;
+        let sink = Destination::open(&remote.config, run.to(), execute.max_concurrency()).await?;
         Ok(run.execute(source, sink, execute))
     }
 
@@ -333,7 +330,6 @@ impl Ctx {
             project_id: "p1".parse()?,
             region: "unused".into(),
         };
-        let (options, _) = self.opts("");
         let state = toml::Table::from_iter([
             (
                 "to".into(),
@@ -343,7 +339,7 @@ impl Ctx {
                 })?,
             ),
             ("plan".into(), toml::Value::try_from(plan)?),
-            ("options".into(), toml::Value::try_from(options)?),
+            ("continue_on_error".into(), toml::Value::Boolean(false)),
             ("progress".into(), toml::Value::String("Done".into())),
         ]);
         let directory = self.path("state");
@@ -357,11 +353,10 @@ impl Ctx {
     }
 
     /// The run options these flags give, as the command builds them.
-    pub fn opts(&self, flags: &str) -> (RunOptions, ExecuteOpts) {
+    pub fn opts(&self, flags: &str) -> ExecuteOpts {
         args(&format!("unused.parquet --to unused {flags}"))
             .unwrap_or_else(|error| panic!("{error}"))
-            .opts(None)
-            .unwrap()
+            .opts()
     }
 
     /// The runs this test left saved, to resume.
