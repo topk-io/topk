@@ -6,7 +6,7 @@ use clap::{Args, ValueEnum};
 
 use crate::config::Config;
 use crate::import::source::{Format, Readers, Uri};
-use crate::import::{collection_name, Aimd, ExecuteOpts, RunId, Spec, To};
+use crate::import::{collection_name, ExecuteOpts, RunId, Spec, To};
 use crate::scope::ScopeArgs;
 
 #[derive(Args, Debug)]
@@ -91,7 +91,7 @@ pub struct ImportArgs {
         long,
         value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..=1024),
         help_heading = "Tuning options",
-        help = "Maximum concurrent upserts"
+        help = "Concurrent upserts; adaptive when unset"
     )]
     pub concurrency: Option<usize>,
     #[arg(
@@ -118,7 +118,6 @@ impl ImportArgs {
             batch_bytes: self.batch_bytes.as_u64(),
             concurrency: self.concurrency,
             retry: Default::default(),
-            window: Aimd::default(),
             readers: Readers {
                 count: self.readers,
                 chunk_bytes: 32 << 20,
