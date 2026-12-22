@@ -32,13 +32,11 @@ impl Sink for Collected {
 async fn resume_does_not_recreate_destination(ctx: &Ctx) -> anyhow::Result<()> {
     let source = ctx.connect(ctx.src().docs(books())).await;
     let plan = ctx.plan(&source, spec!(), None).await?;
-    let options = opts!(
-        ctx,
-        "--batch-bytes 1B --chunk-bytes 1B --readers 1 --concurrency 1"
-    );
-    let run = ctx.start(plan, options.0).await?;
+    let (options, mut execute) = opts!(ctx, "--batch-bytes 1B --readers 1 --concurrency 1");
+    execute.readers.chunk_bytes = 1;
+    let run = ctx.start(plan, options).await?;
     let id = run.id;
-    let mut events = run.execute(source, Collected::default(), options.1);
+    let mut events = run.execute(source, Collected::default(), execute);
     while !matches!(
         events
             .try_next()

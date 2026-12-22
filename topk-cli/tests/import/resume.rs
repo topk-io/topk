@@ -198,10 +198,12 @@ async fn stopped_files_resume_every_row(ctx: &Ctx) -> Result<(), Error> {
         .collect();
     ids.sort();
     let src = ctx.src().glob("*.parquet");
-    let sizes = "--readers 3 --chunk-bytes 8KiB --batch-bytes 16KiB -c 1";
+    let sizes = "--readers 3 --batch-bytes 16KiB -c 1";
     let source = ctx.connect(src.clone()).await;
+    let (options, mut execute) = opts!(ctx, "{sizes}");
+    execute.readers.chunk_bytes = 8 << 10;
     let error = refused(
-        ctx.import(source, spec!(), opts!(ctx, "{sizes}"))
+        ctx.import(source, spec!(), (options, execute))
             .await?
             .drain()
             .await,

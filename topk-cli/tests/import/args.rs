@@ -90,16 +90,6 @@ use crate::import::common::refused;
 )]
 #[case::bare_field("x.parquet --to c -f title", "-f takes <field>=<type or index>")]
 #[case::bucket_prefix("s3://bucket/events/ --to c", "use 's3://bucket/events/*.parquet'")]
-#[case::cut_one(
-    "x.parquet --to c --window-cut 1",
-    "must be between 0 and 1, exclusive"
-)]
-#[case::cut_nan(
-    "x.parquet --to c --window-cut NaN",
-    "must be between 0 and 1, exclusive"
-)]
-#[case::grow_zero("x.parquet --to c --window-grow 0", "must be positive")]
-#[case::grow_infinite("x.parquet --to c --window-grow inf", "must be positive")]
 fn rejected_arguments(#[case] line: &str, #[case] fragment: &str) {
     let error = refused(args!("{line}"));
 
