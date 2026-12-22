@@ -39,6 +39,8 @@ pub use writes::WriteProgress;
 use writes::Writes;
 
 const DEFAULT_CONCURRENCY: usize = 1024;
+/// Nominal document bytes that the default concurrency keeps queued or in flight.
+const WRITE_BUFFER: u64 = 8 << 30;
 
 pub struct Run {
     pub id: RunId,
@@ -176,8 +178,7 @@ impl Run {
 
             let started = Instant::now();
             let options = self.options();
-            let concurrency = (options.write_buffer / options.batch_bytes)
-                .min(options.concurrency.unwrap_or(DEFAULT_CONCURRENCY) as u64) as usize;
+            let concurrency = options.max_concurrency();
             let consumed = resumed_after.unwrap_or(0);
             let mut positions = Positions::after(self.state.resumed());
             info!(run = %self.id, to = %self.state.to, consumed, ?options, concurrency, mappers = opts.readers.count, "import started");
@@ -279,15 +280,21 @@ impl Drop for Run {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunOptions {
-    /// Nominal document bytes retained for queued and active writes.
-    #[serde_as(deserialize_as = "FromInto<NonZeroU64>")]
-    pub write_buffer: u64,
-    /// Most upserts in flight, within the byte window.
+    /// Most upserts in flight; see [`RunOptions::max_concurrency`] when unset.
     #[serde_as(deserialize_as = "Option<FromInto<NonZeroUsize>>")]
     pub concurrency: Option<usize>,
     #[serde_as(deserialize_as = "FromInto<NonZeroU64>")]
     pub batch_bytes: u64,
     pub continue_on_error: bool,
+}
+
+impl RunOptions {
+    /// Most batches queued or in flight: as many as [`WRITE_BUFFER`] holds, at least one, and
+    /// at most `concurrency` or [`DEFAULT_CONCURRENCY`].
+    pub fn max_concurrency(&self) -> usize {
+        let budget = (WRITE_BUFFER / self.batch_bytes).max(1);
+        budget.min(self.concurrency.unwrap_or(DEFAULT_CONCURRENCY) as u64) as usize
+    }
 }
 
 #[derive(Clone, Copy)]

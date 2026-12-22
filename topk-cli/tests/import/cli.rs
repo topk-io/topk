@@ -14,19 +14,17 @@ use crate::import::common::seed::{object, Backend};
 use crate::import::common::{Ctx, Output};
 
 #[rstest_ctx(Ctx)]
-#[case::plain_query("postgres://localhost:1/db?password=hunter2#orders", "write-buffer")]
-#[case::encoded_query("postgres://localhost:1/db?%70assword=hunter2#orders", "write-buffer")]
+#[case::plain_query("postgres://localhost:1/db?password=hunter2#orders", "file source")]
+#[case::encoded_query("postgres://localhost:1/db?%70assword=hunter2#orders", "file source")]
 #[case::encoded_ssl_query(
     "postgres://localhost:1/db?ssl%70assword=hunter2#orders",
-    "write-buffer"
+    "file source"
 )]
 #[case::malformed_query("postgres://[oops/db?%70assword=hunter2#orders", "bad source uri")]
 #[case::malformed_userinfo("postgres://user:hunter2@[oops/db#orders", "bad source uri")]
 #[case::malformed_mongo("mongodb://user:hunter2@[oops/db#orders", "source")]
 fn source_errors_hide_credentials(ctx: &Ctx, #[case] source: &str, #[case] reason: &str) {
-    let run = ctx.anon(format!(
-        "-v import {source:?} --to books --write-buffer 1B --batch-bytes 8MiB"
-    ));
+    let run = ctx.anon(format!("-v import {source:?} --to books --shard 1/2"));
 
     assert_ne!(run.code, 0, "{run:?}");
     assert!(run.stderr.contains(reason), "{run:?}");

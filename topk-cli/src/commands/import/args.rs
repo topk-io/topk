@@ -85,16 +85,6 @@ pub struct ImportArgs {
     pub chunk_bytes: bytesize::ByteSize,
     #[arg(
         long,
-        value_name = "SIZE",
-        value_parser = batch_bytes,
-        default_value = "8GiB",
-        default_value_if("resume", ArgPredicate::IsPresent, None),
-        help_heading = "Tuning options",
-        help = "Byte budget for queued and active writes"
-    )]
-    pub write_buffer: Option<bytesize::ByteSize>,
-    #[arg(
-        long,
         help = "Skip invalid rows and save a rejection report. Operational errors still stop the import"
     )]
     pub continue_on_error: bool,
@@ -103,7 +93,7 @@ pub struct ImportArgs {
         long,
         value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..=1024),
         help_heading = "Tuning options",
-        help = "Maximum concurrent upserts within --write-buffer"
+        help = "Maximum concurrent upserts"
     )]
     pub concurrency: Option<usize>,
     #[arg(
@@ -136,11 +126,6 @@ impl ImportArgs {
     /// The run's options from these flags; with `--resume`, `saved` gives every flag left out.
     pub fn opts(&self, saved: Option<RunOptions>) -> anyhow::Result<(RunOptions, ExecuteOpts)> {
         let options = RunOptions {
-            write_buffer: self
-                .write_buffer
-                .map(|size| size.as_u64())
-                .or(saved.map(|saved| saved.write_buffer))
-                .context("missing saved write buffer")?,
             concurrency: self
                 .concurrency
                 .or(saved.and_then(|saved| saved.concurrency)),
@@ -152,11 +137,6 @@ impl ImportArgs {
             continue_on_error: self.continue_on_error
                 || saved.is_some_and(|saved| saved.continue_on_error),
         };
-
-        anyhow::ensure!(
-            options.write_buffer >= options.batch_bytes,
-            "--write-buffer must be at least --batch-bytes"
-        );
 
         Ok((
             options,
