@@ -99,7 +99,7 @@ pub struct ImportArgs {
         long,
         value_name = "SIZE",
         value_parser = batch_bytes,
-        default_value = "8MiB",
+        default_value = "1MiB",
         default_value_if("resume", ArgPredicate::IsPresent, None),
         help_heading = "Tuning options",
         help = "Target document bytes per partition batch"
