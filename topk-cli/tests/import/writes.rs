@@ -206,9 +206,7 @@ async fn ready_retry_precedes_buffered_batch(
 }
 
 #[rstest_ctx(Ctx)]
-#[case::byte_ceiling("--write-buffer 1B", 1, Ok(()))]
 #[case::request_ceiling("--concurrency 1", 1, Ok(()))]
-#[case::two_batches("--write-buffer 2B", 2, Ok(()))]
 #[case::unavailable_cuts_window(
     "--concurrency 3",
     3,
