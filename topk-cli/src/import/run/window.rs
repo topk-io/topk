@@ -15,6 +15,18 @@ pub struct Aimd {
     pub rounds: usize,
 }
 
+impl Default for Aimd {
+    fn default() -> Self {
+        Aimd {
+            start: 1,
+            cut: 0.9,
+            grow: 0.1,
+            gain: 0.05,
+            rounds: 3,
+        }
+    }
+}
+
 pub struct Window {
     max: usize,
     limit: usize,

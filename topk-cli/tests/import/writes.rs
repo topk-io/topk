@@ -132,11 +132,13 @@ async fn only_batches_grow_the_window(
 ) -> anyhow::Result<()> {
     let docs = ["a", "b", "c", "d"].map(|id| doc!("_id" => id, "tag" => "x"));
     let bytes = docs[0].encoded_len() * batch_rows;
-    let options = opts!(
+    let (options, mut execute) = opts!(
         ctx,
-        "--batch-bytes {bytes}B --concurrency 2 --window-rounds 1 --continue-on-error"
+        "--batch-bytes {bytes}B --concurrency 2 --continue-on-error"
     );
-    let (_, import, mut writes) = PendingWrites::start(ctx, docs.into(), options).await?;
+    execute.window.rounds = 1;
+    let (_, import, mut writes) =
+        PendingWrites::start(ctx, docs.into(), (options, execute)).await?;
 
     let (result, ()) = futures::join!(import.drain(), async {
         if batch_rows == 2 {
@@ -169,10 +171,7 @@ async fn ready_retry_precedes_buffered_batch(
     // The retry has one row. Each fresh batch has two.
     let docs = ["first", "b", "c", "d", "e"].map(|id| doc!("_id" => id, "tag" => "x"));
     let bytes = docs[0].encoded_len();
-    let (options, mut execute) = opts!(
-        ctx,
-        "--batch-bytes {bytes}B --concurrency 3 --window-start 1"
-    );
+    let (options, mut execute) = opts!(ctx, "--batch-bytes {bytes}B --concurrency 3");
     execute.retry.initial_backoff = delay;
     execute.retry.max_backoff = delay;
     let (_, mut import, mut writes) =
@@ -218,7 +217,8 @@ async fn run_owns_write_capacity(
     #[case] capacity: usize,
     #[case] response: Result<(), topk_rs::Error>,
 ) -> anyhow::Result<()> {
-    let (options, mut execute) = opts!(ctx, "--batch-bytes 1B --window-start 8 {flags}");
+    let (options, mut execute) = opts!(ctx, "--batch-bytes 1B {flags}");
+    execute.window.start = 8;
     execute.retry.initial_backoff = Duration::from_millis(1);
     execute.retry.max_backoff = Duration::from_millis(1);
     let (_, import, mut writes) = PendingWrites::start(ctx, books(), (options, execute)).await?;
@@ -277,10 +277,10 @@ async fn write_deadline_keeps_checkpoint(
     #[case] delay: Duration,
     #[case] attempts: usize,
 ) -> anyhow::Result<()> {
-    let (options, mut execute) = opts!(
-        ctx,
-        "--batch-bytes 1B --chunk-bytes 1B --readers 1 --concurrency {capacity} --window-start {capacity}"
-    );
+    let (options, mut execute) =
+        opts!(ctx, "--batch-bytes 1B --readers 1 --concurrency {capacity}");
+    execute.readers.chunk_bytes = 1;
+    execute.window.start = capacity;
     execute.retry.timeout = Duration::from_secs(1);
     execute.retry.initial_backoff = delay;
     execute.retry.max_backoff = delay;

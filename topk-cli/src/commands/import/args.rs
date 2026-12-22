@@ -81,8 +81,6 @@ pub struct ImportArgs {
     pub plan: Spec,
     #[arg(long, hide = true, default_value_t = 4, value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..=256))]
     pub readers: usize,
-    #[arg(long, hide = true, default_value = "32MiB", value_name = "SIZE", value_parser = batch_bytes)]
-    pub chunk_bytes: bytesize::ByteSize,
     #[arg(
         long,
         help = "Skip invalid rows and save a rejection report. Operational errors still stop the import"
@@ -107,16 +105,6 @@ pub struct ImportArgs {
         help = "Target document bytes per partition batch"
     )]
     pub batch_bytes: Option<bytesize::ByteSize>,
-    #[arg(long, hide = true, default_value_t = 1, value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..=1024))]
-    pub window_start: usize,
-    #[arg(long, hide = true, default_value_t = 0.9, value_parser = window_cut)]
-    pub window_cut: f64,
-    #[arg(long, hide = true, default_value_t = 0.1, value_parser = window_grow)]
-    pub window_grow: f64,
-    #[arg(long, hide = true, default_value_t = 0.05, value_parser = window_grow)]
-    pub window_gain: f64,
-    #[arg(long, hide = true, default_value_t = 3, value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..=64))]
-    pub window_rounds: usize,
 
     #[command(flatten)]
     pub scope: ScopeArgs,
@@ -142,16 +130,10 @@ impl ImportArgs {
             options,
             ExecuteOpts {
                 retry: Default::default(),
-                window: Aimd {
-                    start: self.window_start,
-                    cut: self.window_cut,
-                    grow: self.window_grow,
-                    gain: self.window_gain,
-                    rounds: self.window_rounds,
-                },
+                window: Aimd::default(),
                 readers: Readers {
                     count: self.readers,
-                    chunk_bytes: self.chunk_bytes.as_u64(),
+                    chunk_bytes: 32 << 20,
                 },
             },
         ))
@@ -212,19 +194,5 @@ fn batch_bytes(raw: &str) -> Result<bytesize::ByteSize, String> {
     match raw.parse::<bytesize::ByteSize>()? {
         size if size.as_u64() == 0 => Err("must be at least 1B".into()),
         size => Ok(size),
-    }
-}
-
-fn window_cut(raw: &str) -> Result<f64, String> {
-    match raw.parse::<f64>().map_err(|e| e.to_string())? {
-        cut if cut > 0.0 && cut < 1.0 => Ok(cut),
-        _ => Err("must be between 0 and 1, exclusive".into()),
-    }
-}
-
-fn window_grow(raw: &str) -> Result<f64, String> {
-    match raw.parse::<f64>().map_err(|e| e.to_string())? {
-        grow if grow.is_finite() && grow > 0.0 => Ok(grow),
-        _ => Err("must be positive".into()),
     }
 }

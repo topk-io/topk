@@ -310,12 +310,12 @@ async fn path_column_clash(
 }
 
 #[rstest_ctx(Ctx)]
-#[case::whole_batch("", 64, 1..=1, None)]
-#[case::cut_by_bytes("--chunk-bytes 64KiB", 8, 8..=64, None)]
-#[case::resumed_file("", 64, 1..=1, Some(62))]
+#[case::whole_batch(None, 64, 1..=1, None)]
+#[case::cut_by_bytes(Some(64 << 10), 8, 8..=64, None)]
+#[case::resumed_file(None, 64, 1..=1, Some(62))]
 async fn batches_travel_in_chunks(
     ctx: &Ctx,
-    #[case] flags: &str,
+    #[case] chunk_bytes: Option<u64>,
     #[case] largest: usize,
     #[case] count: RangeInclusive<usize>,
     #[case] resume: Option<u64>,
@@ -333,13 +333,11 @@ async fn batches_travel_in_chunks(
         consumed: start,
     });
 
+    let mut readers = opts!(ctx).1.readers;
+    readers.chunk_bytes = chunk_bytes.unwrap_or(readers.chunk_bytes);
+
     let mut events = source
-        .scan(
-            &plan.scan,
-            plan.projection(),
-            saved.as_ref(),
-            opts!(ctx, "{flags}").1.readers,
-        )
+        .scan(&plan.scan, plan.projection(), saved.as_ref(), readers)
         .await?
         .events;
     let mut read = resume.unwrap_or(0);
