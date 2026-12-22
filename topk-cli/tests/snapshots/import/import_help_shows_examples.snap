@@ -42,11 +42,9 @@ Options:
   -h, --help               Print help
 
 Source options:
-      --format <FORMAT>       Input file format; overrides the file extension [possible values: json, parquet, arrow, avro]
-      --filter <FILTER>       Read matching rows: SQL WHERE for files and databases, JSON for MongoDB and Elasticsearch
-      --limit <LIMIT>         Read at most this many rows
-      --shard <SHARE/SHARES>  Divide matching files among separate imports: 1/3 selects group 1 of 3.
-                              Run with 1/3, 2/3, and 3/3 to cover all files without overlap. Files stay whole.
+      --format <FORMAT>  Input file format; overrides the file extension [possible values: json, parquet, arrow, avro]
+      --filter <FILTER>  Read matching rows: SQL WHERE for files and databases, JSON for MongoDB and Elasticsearch
+      --limit <LIMIT>    Read at most this many rows
 
 Field options:
       --id <COLUMN>             Document ID column; auto-detected when omitted
@@ -61,7 +59,9 @@ Field options:
                                 Field names cannot start with _: _lang imports as lang unless renamed.
       --partition <COLUMN>      Route each row to the partition named by this column
 
-Tuning options:
+Scaling options:
+      --shard <SHARE/SHARES>       Divide matching files among separate imports: 1/3 selects group 1 of 3.
+                                   Run with 1/3, 2/3, and 3/3 to cover all files without overlap. Files stay whole.
   -c, --concurrency <CONCURRENCY>  Concurrent upserts; adaptive when unset
   -b, --batch-bytes <SIZE>         Target document bytes per partition batch [default: 1MiB]
 

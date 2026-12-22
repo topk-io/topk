@@ -90,7 +90,7 @@ pub struct ImportArgs {
         short = 'c',
         long,
         value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..=1024),
-        help_heading = "Tuning options",
+        help_heading = "Scaling options",
         help = "Concurrent upserts; adaptive when unset"
     )]
     pub concurrency: Option<usize>,
@@ -100,7 +100,7 @@ pub struct ImportArgs {
         value_name = "SIZE",
         value_parser = batch_bytes,
         default_value = "1MiB",
-        help_heading = "Tuning options",
+        help_heading = "Scaling options",
         help = "Target document bytes per partition batch"
     )]
     pub batch_bytes: bytesize::ByteSize,
