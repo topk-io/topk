@@ -551,13 +551,15 @@ async fn reader_failure_cannot_be_skipped(ctx: &Ctx) -> Result<(), Error> {
     let unreadable = ctx.src().raw("rows/b.parquet", "not parquet").to_string();
     ctx.src()
         .file("rows/c.parquet", [doc!("id" => 3, "n" => "3")]);
+    ctx.src()
+        .sampled("rows", 3, "SELECT 1::BIGINT AS id, 'x' AS n");
     let src = ctx.src().glob("rows/*.parquet");
     let source = ctx.connect(src).await;
 
     let outcome = ctx
         .import(
             source,
-            spec!("-f n=int --sample-files 2"),
+            spec!("-f n=int"),
             opts!(ctx, "--continue-on-error --readers 1"),
         )
         .await?

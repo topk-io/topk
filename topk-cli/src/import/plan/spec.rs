@@ -76,8 +76,6 @@ Field names cannot start with _: _lang imports as lang unless renamed."
 Run with 1/3, 2/3, and 3/3 to cover all files without overlap. Files stay whole."
     )]
     pub shard: Option<Shard>,
-    #[arg(long, hide = true, default_value = "100", value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(2..))]
-    pub sample_files: usize,
 }
 
 #[derive(Clone, Debug)]

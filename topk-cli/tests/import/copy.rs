@@ -276,7 +276,7 @@ async fn copies_native_values(ctx: &Ctx) -> Result<(), Error> {
     let src = ctx.src().topk(schema, [document.clone()]).await;
     let source = ctx.connect(src).await;
     let schema: HashMap<String, FieldSpec> = source
-        .discover(usize::MAX)
+        .discover()
         .await?
         .columns
         .iter()

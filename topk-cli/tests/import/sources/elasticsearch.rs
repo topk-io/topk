@@ -55,7 +55,7 @@ async fn basic_credentials_reach_server(
         .await;
     let server = tokio::spawn(async move { axum::serve(listener, proxy).await });
 
-    let result = source.discover(1).await;
+    let result = source.discover().await;
     server.abort();
     assert!(server.await.unwrap_err().is_cancelled());
 

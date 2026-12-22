@@ -528,9 +528,9 @@ async fn shards_read_whole_files(ctx: &Ctx, #[case] roots: &[(&str, &str)]) -> R
 }
 
 #[rstest_ctx(Ctx)]
-#[case::every_file(spec!("--id id"))]
-#[case::sampled_ends(spec!("--id id --sample-files 2"))]
-async fn glob_characters_in_names(ctx: &Ctx, #[case] spec: Spec) -> Result<(), Error> {
+#[case::every_file(false)]
+#[case::sampled(true)]
+async fn glob_characters_in_names(ctx: &Ctx, #[case] sampled: bool) -> Result<(), Error> {
     let mut names = ["a1", "a[1]", "b*", "bc", "c?", "cd", "d[x]/e"];
     for name in names {
         ctx.src().file(
@@ -538,8 +538,12 @@ async fn glob_characters_in_names(ctx: &Ctx, #[case] spec: Spec) -> Result<(), E
             [doc!("id" => name, "text" => "t")],
         );
     }
+    if sampled {
+        ctx.src()
+            .sampled("odd", names.len(), "SELECT 'x' AS id, 't' AS text");
+    }
     let source = ctx.connect(ctx.src().glob("odd/**/*.parquet")).await;
-    let plan = ctx.plan(&source, spec, None).await?;
+    let plan = ctx.plan(&source, spec!("--id id"), None).await?;
 
     let docs = ctx.src().read(&source, &plan).await?;
 
@@ -562,8 +566,10 @@ async fn parallel_reader_errors(ctx: &Ctx) -> Result<(), Error> {
         .raw("broken/b.parquet", "invalid parquet")
         .to_string();
     ctx.src().file("broken/c.parquet", rows());
+    ctx.src()
+        .sampled("broken", 3, "SELECT '0' AS id, 't' AS text");
     let source = ctx.connect(ctx.src().glob("broken/*.parquet")).await;
-    let plan = ctx.plan(&source, spec!("--sample-files 2"), None).await?;
+    let plan = ctx.plan(&source, spec!(), None).await?;
 
     let chunks = tokio::time::timeout(
         Duration::from_secs(10),
@@ -579,13 +585,14 @@ async fn parallel_reader_errors(ctx: &Ctx) -> Result<(), Error> {
 }
 
 #[rstest_ctx(Ctx)]
-#[case::every_file(spec!(), &["text", "extra"], doc!("_id" => "b", "text" => "t", "extra" => 7_i64))]
-#[case::sampled_ends(spec!("--sample-files 2"), &["text"], doc!("_id" => "b", "text" => "t", "extra" => 7_i64))]
-#[case::explicit_type(spec!("--id id --sample-files 2 -f extra=text"), &["text", "extra"], doc!("_id" => "b", "text" => "t", "extra" => "7"))]
-#[case::renamed_field(spec!("--id id --sample-files 2 -f more=int --rename extra=more"), &["text", "more"], doc!("_id" => "b", "text" => "t", "more" => 7_i64))]
-#[case::excluded_field(spec!("--id id --sample-files 2 --exclude extra"), &["text"], doc!("_id" => "b", "text" => "t"))]
+#[case::every_file(false, spec!(), &["text", "extra"], doc!("_id" => "b", "text" => "t", "extra" => 7_i64))]
+#[case::sampled(true, spec!(), &["text"], doc!("_id" => "b", "text" => "t", "extra" => 7_i64))]
+#[case::explicit_type(true, spec!("--id id -f extra=text"), &["text", "extra"], doc!("_id" => "b", "text" => "t", "extra" => "7"))]
+#[case::renamed_field(true, spec!("--id id -f more=int --rename extra=more"), &["text", "more"], doc!("_id" => "b", "text" => "t", "more" => 7_i64))]
+#[case::excluded_field(true, spec!("--id id --exclude extra"), &["text"], doc!("_id" => "b", "text" => "t"))]
 async fn sampled_field_options(
     ctx: &Ctx,
+    #[case] sampled: bool,
     #[case] spec: Spec,
     #[case] fields: &[&str],
     #[case] middle: Document,
@@ -593,6 +600,9 @@ async fn sampled_field_options(
     for (file, extra) in [("a", ""), ("b", ", 7 AS extra"), ("c", "")] {
         ctx.src()
             .duck(&format!("SELECT '{file}' AS id, 't' AS text{extra}"));
+    }
+    if sampled {
+        ctx.src().sampled("", 3, "SELECT 'a' AS id, 't' AS text");
     }
     let source = ctx.connect(ctx.src().glob("*.parquet")).await;
     let plan = ctx.plan(&source, spec, None).await?;
