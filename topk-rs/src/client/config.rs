@@ -28,6 +28,9 @@ pub struct ClientConfig {
 
     /// Custom interceptor
     interceptor: Option<Arc<dyn AsyncInterceptor>>,
+
+    /// HTTP/2 connections the client spreads its requests over
+    connections: usize,
 }
 
 impl Default for ClientConfig {
@@ -42,6 +45,7 @@ impl Default for ClientConfig {
             ]),
             retry_config: RetryConfig::default(),
             interceptor: None,
+            connections: 1,
         }
     }
 }
@@ -80,6 +84,10 @@ impl ClientConfig {
         self.interceptor.as_ref()
     }
 
+    pub fn connections(&self) -> usize {
+        self.connections
+    }
+
     // Setters
 
     pub fn with_region(mut self, region: impl Into<String>) -> Self {
@@ -113,6 +121,14 @@ impl ClientConfig {
 
     pub fn with_interceptor(mut self, interceptor: Arc<dyn AsyncInterceptor>) -> Self {
         self.interceptor = Some(interceptor);
+        self
+    }
+
+    /// Spreads requests over `connections` HTTP/2 connections, each carrying at most
+    /// [`MAX_CONCURRENT_STREAMS`](super::MAX_CONCURRENT_STREAMS); further requests wait in the
+    /// client. The default, 1, sends every request over one connection without that limit.
+    pub fn with_connections(mut self, connections: usize) -> Self {
+        self.connections = connections;
         self
     }
 
