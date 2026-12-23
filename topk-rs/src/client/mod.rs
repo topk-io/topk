@@ -29,6 +29,11 @@ pub const MAX_ENCODING_MESSAGE_SIZE: usize = 512 * 1024 * 1024; // 512MB
 // request config
 pub const MAX_HEADER_LIST_SIZE: u32 = 1024 * 64; // 64KB
 
+// (client) concurrent requests per connection when a client spreads over several; RFC 9113
+// (section 6.5.2) recommends that servers allow at least 100, AWS load balancers allow 128 and
+// Google's allow 100
+pub const MAX_CONCURRENT_STREAMS: usize = 100;
+
 // (client) keepalive config; GCP's load balancer sends GOAWAY too_many_pings at a 10s interval
 pub const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(60);
 pub const KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -106,32 +111,49 @@ impl Client {
 macro_rules! create_client {
     ($client:ident, $channel:expr, $config:expr) => {
         async {
+            use tonic::transport::channel::Change;
             use $crate::client;
             use $crate::Error;
 
             // Lazily connect the channel on first use
             let channel = $channel
                 .get_or_try_init(|| async {
-                    Ok::<_, Error>(
-                        $config
-                            .endpoint()?
-                            // Send keepalive pings even while the connection is idle.
-                            .keep_alive_while_idle(true)
-                            // Use keepalive to detect stalled connections.
-                            .http2_keep_alive_interval(client::KEEP_ALIVE_INTERVAL)
-                            .keep_alive_timeout(client::KEEP_ALIVE_TIMEOUT)
-                            // Set max header list size to 64KB
-                            .http2_max_header_list_size(client::MAX_HEADER_LIST_SIZE)
-                            // Disable Nagle's algorithm
-                            .tcp_nodelay(true)
-                            // Disable adaptive window
-                            .http2_adaptive_window(false)
-                            .initial_stream_window_size(8 * 1024 * 1024) // 8MB
-                            .initial_connection_window_size(32 * 1024 * 1024) // 32MB
-                            // Connect
-                            .connect()
-                            .await?,
-                    )
+                    if $config.connections() == 0 {
+                        return Err(Error::InvalidArgument("a client needs a connection".into()));
+                    }
+                    let endpoint = $config
+                        .endpoint()?
+                        // Send keepalive pings even while the connection is idle.
+                        .keep_alive_while_idle(true)
+                        // Use keepalive to detect stalled connections.
+                        .http2_keep_alive_interval(client::KEEP_ALIVE_INTERVAL)
+                        .keep_alive_timeout(client::KEEP_ALIVE_TIMEOUT)
+                        // Set max header list size to 64KB
+                        .http2_max_header_list_size(client::MAX_HEADER_LIST_SIZE)
+                        // Disable Nagle's algorithm
+                        .tcp_nodelay(true)
+                        // Disable adaptive window
+                        .http2_adaptive_window(false)
+                        .initial_stream_window_size(8 * 1024 * 1024) // 8MB
+                        .initial_connection_window_size(32 * 1024 * 1024); // 32MB
+                    match $config.connections() {
+                        1 => Ok(endpoint.connect().await?),
+                        // The balancer picks among connections below their stream limit.
+                        connections => {
+                            let (channel, changes) =
+                                tonic::transport::Channel::balance_channel(connections);
+                            let endpoint =
+                                endpoint.concurrency_limit(client::MAX_CONCURRENT_STREAMS);
+                            for key in 0..connections {
+                                changes
+                                    .try_send(Change::Insert(key, endpoint.clone()))
+                                    .map_err(|e| {
+                                        Error::Internal(tonic::Status::internal(e.to_string()))
+                                    })?;
+                            }
+                            Ok(channel)
+                        }
+                    }
                 })
                 .await?;
 

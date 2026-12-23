@@ -310,12 +310,12 @@ async fn path_column_clash(
 }
 
 #[rstest_ctx(Ctx)]
-#[case::whole_batch("", 64, 1..=1, None)]
-#[case::cut_by_bytes("--chunk-bytes 64KiB", 8, 8..=64, None)]
-#[case::resumed_file("", 64, 1..=1, Some(62))]
+#[case::whole_batch(None, 64, 1..=1, None)]
+#[case::cut_by_bytes(Some(64 << 10), 8, 8..=64, None)]
+#[case::resumed_file(None, 64, 1..=1, Some(62))]
 async fn batches_travel_in_chunks(
     ctx: &Ctx,
-    #[case] flags: &str,
+    #[case] chunk_bytes: Option<u64>,
     #[case] largest: usize,
     #[case] count: RangeInclusive<usize>,
     #[case] resume: Option<u64>,
@@ -333,13 +333,11 @@ async fn batches_travel_in_chunks(
         consumed: start,
     });
 
+    let mut readers = opts!(ctx).readers;
+    readers.chunk_bytes = chunk_bytes.unwrap_or(readers.chunk_bytes);
+
     let mut events = source
-        .scan(
-            &plan.scan,
-            plan.projection(),
-            saved.as_ref(),
-            opts!(ctx, "{flags}").1.readers,
-        )
+        .scan(&plan.scan, plan.projection(), saved.as_ref(), readers)
         .await?
         .events;
     let mut read = resume.unwrap_or(0);
@@ -435,7 +433,7 @@ async fn files_read_side_by_side(
             &plan.scan,
             plan.projection(),
             saved.as_ref(),
-            opts!(ctx, "--readers {count}").1.readers,
+            opts!(ctx, "--readers {count}").readers,
         )
         .await?;
     assert_eq!(reader.start, saved);
@@ -509,7 +507,7 @@ async fn shards_read_whole_files(ctx: &Ctx, #[case] roots: &[(&str, &str)]) -> R
             .await?;
         let chunks = ctx
             .src()
-            .chunks(&source, &plan, opts!(ctx).1.readers, None)
+            .chunks(&source, &plan, opts!(ctx).readers, None)
             .await?;
         let read: Vec<u32> = chunks
             .into_iter()
@@ -530,9 +528,9 @@ async fn shards_read_whole_files(ctx: &Ctx, #[case] roots: &[(&str, &str)]) -> R
 }
 
 #[rstest_ctx(Ctx)]
-#[case::every_file(spec!("--id id"))]
-#[case::sampled_ends(spec!("--id id --sample-files 2"))]
-async fn glob_characters_in_names(ctx: &Ctx, #[case] spec: Spec) -> Result<(), Error> {
+#[case::every_file(false)]
+#[case::sampled(true)]
+async fn glob_characters_in_names(ctx: &Ctx, #[case] sampled: bool) -> Result<(), Error> {
     let mut names = ["a1", "a[1]", "b*", "bc", "c?", "cd", "d[x]/e"];
     for name in names {
         ctx.src().file(
@@ -540,8 +538,12 @@ async fn glob_characters_in_names(ctx: &Ctx, #[case] spec: Spec) -> Result<(), E
             [doc!("id" => name, "text" => "t")],
         );
     }
+    if sampled {
+        ctx.src()
+            .sampled("odd", names.len(), "SELECT 'x' AS id, 't' AS text");
+    }
     let source = ctx.connect(ctx.src().glob("odd/**/*.parquet")).await;
-    let plan = ctx.plan(&source, spec, None).await?;
+    let plan = ctx.plan(&source, spec!("--id id"), None).await?;
 
     let docs = ctx.src().read(&source, &plan).await?;
 
@@ -564,13 +566,15 @@ async fn parallel_reader_errors(ctx: &Ctx) -> Result<(), Error> {
         .raw("broken/b.parquet", "invalid parquet")
         .to_string();
     ctx.src().file("broken/c.parquet", rows());
+    ctx.src()
+        .sampled("broken", 3, "SELECT '0' AS id, 't' AS text");
     let source = ctx.connect(ctx.src().glob("broken/*.parquet")).await;
-    let plan = ctx.plan(&source, spec!("--sample-files 2"), None).await?;
+    let plan = ctx.plan(&source, spec!(), None).await?;
 
     let chunks = tokio::time::timeout(
         Duration::from_secs(10),
         ctx.src()
-            .chunks(&source, &plan, opts!(ctx, "--readers 3").1.readers, None),
+            .chunks(&source, &plan, opts!(ctx, "--readers 3").readers, None),
     )
     .await
     .expect("the read stops within 10s");
@@ -581,13 +585,14 @@ async fn parallel_reader_errors(ctx: &Ctx) -> Result<(), Error> {
 }
 
 #[rstest_ctx(Ctx)]
-#[case::every_file(spec!(), &["text", "extra"], doc!("_id" => "b", "text" => "t", "extra" => 7_i64))]
-#[case::sampled_ends(spec!("--sample-files 2"), &["text"], doc!("_id" => "b", "text" => "t", "extra" => 7_i64))]
-#[case::explicit_type(spec!("--id id --sample-files 2 -f extra=text"), &["text", "extra"], doc!("_id" => "b", "text" => "t", "extra" => "7"))]
-#[case::renamed_field(spec!("--id id --sample-files 2 -f more=int --rename extra=more"), &["text", "more"], doc!("_id" => "b", "text" => "t", "more" => 7_i64))]
-#[case::excluded_field(spec!("--id id --sample-files 2 --exclude extra"), &["text"], doc!("_id" => "b", "text" => "t"))]
+#[case::every_file(false, spec!(), &["text", "extra"], doc!("_id" => "b", "text" => "t", "extra" => 7_i64))]
+#[case::sampled(true, spec!(), &["text"], doc!("_id" => "b", "text" => "t", "extra" => 7_i64))]
+#[case::explicit_type(true, spec!("--id id -f extra=text"), &["text", "extra"], doc!("_id" => "b", "text" => "t", "extra" => "7"))]
+#[case::renamed_field(true, spec!("--id id -f more=int --rename extra=more"), &["text", "more"], doc!("_id" => "b", "text" => "t", "more" => 7_i64))]
+#[case::excluded_field(true, spec!("--id id --exclude extra"), &["text"], doc!("_id" => "b", "text" => "t"))]
 async fn sampled_field_options(
     ctx: &Ctx,
+    #[case] sampled: bool,
     #[case] spec: Spec,
     #[case] fields: &[&str],
     #[case] middle: Document,
@@ -595,6 +600,9 @@ async fn sampled_field_options(
     for (file, extra) in [("a", ""), ("b", ", 7 AS extra"), ("c", "")] {
         ctx.src()
             .duck(&format!("SELECT '{file}' AS id, 't' AS text{extra}"));
+    }
+    if sampled {
+        ctx.src().sampled("", 3, "SELECT 'a' AS id, 't' AS text");
     }
     let source = ctx.connect(ctx.src().glob("*.parquet")).await;
     let plan = ctx.plan(&source, spec, None).await?;
@@ -717,7 +725,7 @@ async fn reader_errors_stop_stream(
             &plan.scan,
             plan.projection(),
             resume.as_ref(),
-            opts!(ctx).1.readers,
+            opts!(ctx).readers,
         )
         .await?
         .events;
@@ -786,7 +794,7 @@ async fn filters_allow_absent_columns(
         .chunks(
             &source,
             &plan,
-            opts!(ctx, "--readers {readers}").1.readers,
+            opts!(ctx, "--readers {readers}").readers,
             None,
         )
         .await?;

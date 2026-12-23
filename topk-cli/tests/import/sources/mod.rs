@@ -37,7 +37,7 @@ async fn catalog_types(
     let src = ctx.src().seed(backend, books()).await;
     let source = ctx.connect(src.clone()).await;
 
-    let table = source.discover(usize::MAX).await?;
+    let table = source.discover().await?;
 
     assert_eq!(table.from.value(), object(&src));
     assert_eq!(
@@ -156,7 +156,7 @@ async fn resume_cursor_must_fit(
         .chunks(
             &source,
             &plan,
-            opts!(ctx).1.readers,
+            opts!(ctx).readers,
             Some(after(cursor, consumed)),
         )
         .await;

@@ -12,6 +12,7 @@ use crate::import::error::Error;
 use crate::management::proto::Collection;
 
 pub use duck::aws_process_profile;
+pub use duck::files::SAMPLE_FILES;
 use duck::Duckdb;
 use es::Es;
 pub use file::{File, Format, ObjectStore, Segment};
@@ -83,13 +84,13 @@ impl Source {
         })
     }
 
-    pub async fn discover(&self, sample_files: usize) -> Result<&Table, Error> {
+    pub async fn discover(&self) -> Result<&Table, Error> {
         self.table
             .get_or_try_init(|| async {
                 info!("discovering source");
                 // A file source's errors name the file; the others are named here.
                 match &self.backend {
-                    Backend::Files(file) => return duck::files::discover(file, sample_files).await,
+                    Backend::Files(file) => return duck::files::discover(file).await,
                     Backend::Sql(duck) => duck.discover().await,
                     Backend::Es(es) => es.discover().await,
                     Backend::Mongo(mongo) => mongo.discover().await,
@@ -148,7 +149,7 @@ impl Source {
                 matches!(&scan.from, SourceLocation::Object(name) if name == &mongo.object)
             }
             Backend::Files(file) => file.location(&file.path) == scan.from,
-            _ => self.discover(usize::MAX).await?.from == scan.from,
+            _ => self.discover().await?.from == scan.from,
         };
         ensure!(
             reads,
@@ -173,7 +174,7 @@ impl Source {
                 duck::files::scan(file.clone(), rest, exclude, after.cloned(), readers)?
             }
             Backend::Sql(duck) => {
-                let table = self.discover(usize::MAX).await?;
+                let table = self.discover().await?;
                 let key = table.key.as_deref().ok_or_else(|| {
                     invalid!(
                         "{}: SQL imports require a single-column non-null primary or unique key",

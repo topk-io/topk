@@ -5,9 +5,7 @@ use prost::Message;
 use test_macros::rstest_ctx;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{sleep, timeout, Instant};
-use topk::import::{
-    Error, Event, ExecuteOpts, ImportStream, Outcome, Run, RunId, RunOptions, Sink,
-};
+use topk::import::{Error, Event, ExecuteOpts, ImportStream, Outcome, Run, RunId, Sink};
 use topk_rs::doc;
 use topk_rs::error::{DocumentValidationError, ValidationErrorBag};
 use topk_rs::proto::v1::data::Document;
@@ -22,11 +20,11 @@ impl PendingWrites {
     async fn start(
         ctx: &Ctx,
         docs: Vec<Document>,
-        (options, execute): (RunOptions, ExecuteOpts),
+        execute: ExecuteOpts,
     ) -> anyhow::Result<(RunId, ImportStream, mpsc::UnboundedReceiver<Ack>)> {
         let source = ctx.connect(ctx.src().docs(docs)).await;
         let plan = ctx.plan(&source, spec!(), None).await?;
-        let run = ctx.offline(plan, options).await?;
+        let run = ctx.offline(plan).await?;
         let (sent, writes) = mpsc::unbounded_channel();
         Ok((run.id, run.execute(source, Self(sent), execute), writes))
     }
@@ -78,11 +76,10 @@ async fn individual_writes_reset_retries(
     ctx: &Ctx,
     #[case] retry: Result<(), topk_rs::Error>,
 ) -> anyhow::Result<()> {
-    let (options, mut execute) = opts!(ctx, "--continue-on-error");
+    let mut execute = opts!(ctx, "--continue-on-error");
     execute.retry.initial_backoff = Duration::from_millis(1);
     execute.retry.max_backoff = Duration::from_millis(1);
-    let (_, mut import, mut writes) =
-        PendingWrites::start(ctx, books(), (options, execute)).await?;
+    let (_, mut import, mut writes) = PendingWrites::start(ctx, books(), execute).await?;
     let started = import.try_next().await?;
     assert!(matches!(started, Some(Event::Started { .. })));
 
@@ -130,30 +127,27 @@ async fn only_batches_grow_the_window(
     #[case] batch_rows: usize,
     #[case] expected: usize,
 ) -> anyhow::Result<()> {
-    let docs = ["a", "b", "c", "d"].map(|id| doc!("_id" => id, "tag" => "x"));
+    let docs = ["a", "b", "c", "d", "e", "f"].map(|id| doc!("_id" => id, "tag" => "x"));
     let bytes = docs[0].encoded_len() * batch_rows;
-    let options = opts!(
-        ctx,
-        "--batch-bytes {bytes}B --concurrency 2 --window-rounds 1 --continue-on-error"
-    );
-    let (_, import, mut writes) = PendingWrites::start(ctx, docs.into(), options).await?;
+    let execute = opts!(ctx, "--batch-bytes {bytes}B --continue-on-error");
+    let (_, import, mut writes) = PendingWrites::start(ctx, docs.into(), execute).await?;
 
     let (result, ()) = futures::join!(import.drain(), async {
         if batch_rows == 2 {
-            for _ in 0..2 {
+            for _ in 0..3 {
                 writes.recv().await.unwrap().send(Err(rejected())).unwrap();
             }
         }
-        for written in 0..4 {
+        for written in 0..6 {
             let ack = writes.recv().await.unwrap();
-            if written == 2 {
-                // Both paths acknowledged two single documents with more work waiting.
+            if written == 4 {
+                // Both paths acknowledged four single documents with more work waiting.
                 assert_eq!(1 + writes.len(), expected);
             }
             ack.send(Ok(())).unwrap();
         }
     });
-    assert_eq!(result?, Outcome::default().success(4));
+    assert_eq!(result?, Outcome::default().success(6));
     Ok(())
 }
 
@@ -169,14 +163,10 @@ async fn ready_retry_precedes_buffered_batch(
     // The retry has one row. Each fresh batch has two.
     let docs = ["first", "b", "c", "d", "e"].map(|id| doc!("_id" => id, "tag" => "x"));
     let bytes = docs[0].encoded_len();
-    let (options, mut execute) = opts!(
-        ctx,
-        "--batch-bytes {bytes}B --concurrency 3 --window-start 1"
-    );
+    let mut execute = opts!(ctx, "--batch-bytes {bytes}B");
     execute.retry.initial_backoff = delay;
     execute.retry.max_backoff = delay;
-    let (_, mut import, mut writes) =
-        PendingWrites::start(ctx, docs.into(), (options, execute)).await?;
+    let (_, mut import, mut writes) = PendingWrites::start(ctx, docs.into(), execute).await?;
     assert!(matches!(
         import.try_next().await?,
         Some(Event::Started { .. })
@@ -206,9 +196,7 @@ async fn ready_retry_precedes_buffered_batch(
 }
 
 #[rstest_ctx(Ctx)]
-#[case::byte_ceiling("--write-buffer 1B", 1, Ok(()))]
 #[case::request_ceiling("--concurrency 1", 1, Ok(()))]
-#[case::two_batches("--write-buffer 2B", 2, Ok(()))]
 #[case::unavailable_cuts_window(
     "--concurrency 3",
     3,
@@ -220,10 +208,10 @@ async fn run_owns_write_capacity(
     #[case] capacity: usize,
     #[case] response: Result<(), topk_rs::Error>,
 ) -> anyhow::Result<()> {
-    let (options, mut execute) = opts!(ctx, "--batch-bytes 1B --window-start 8 {flags}");
+    let mut execute = opts!(ctx, "--batch-bytes 1B {flags}");
     execute.retry.initial_backoff = Duration::from_millis(1);
     execute.retry.max_backoff = Duration::from_millis(1);
-    let (_, import, mut writes) = PendingWrites::start(ctx, books(), (options, execute)).await?;
+    let (_, import, mut writes) = PendingWrites::start(ctx, books(), execute).await?;
     let mut import = std::pin::pin!(import.drain());
 
     let first = tokio::select! {
@@ -255,9 +243,9 @@ async fn run_owns_write_capacity(
 
 #[rstest_ctx(Ctx)]
 async fn expired_before_dispatch(ctx: &Ctx) -> anyhow::Result<()> {
-    let (options, mut execute) = opts!(ctx);
+    let mut execute = opts!(ctx);
     execute.retry.timeout = Duration::from_nanos(1);
-    let (_, import, writes) = PendingWrites::start(ctx, books(), (options, execute)).await?;
+    let (_, import, writes) = PendingWrites::start(ctx, books(), execute).await?;
 
     let error = import.drain().await.unwrap_err();
 
@@ -279,14 +267,12 @@ async fn write_deadline_keeps_checkpoint(
     #[case] delay: Duration,
     #[case] attempts: usize,
 ) -> anyhow::Result<()> {
-    let (options, mut execute) = opts!(
-        ctx,
-        "--batch-bytes 1B --chunk-bytes 1B --readers 1 --concurrency {capacity} --window-start {capacity}"
-    );
+    let mut execute = opts!(ctx, "--batch-bytes 1B --readers 1 --concurrency {capacity}");
+    execute.readers.chunk_bytes = 1;
     execute.retry.timeout = Duration::from_secs(1);
     execute.retry.initial_backoff = delay;
     execute.retry.max_backoff = delay;
-    let (id, import, mut writes) = PendingWrites::start(ctx, books(), (options, execute)).await?;
+    let (id, import, mut writes) = PendingWrites::start(ctx, books(), execute).await?;
 
     let before = Instant::now();
     let (result, (held, started)) = timeout(Duration::from_secs(5), async {

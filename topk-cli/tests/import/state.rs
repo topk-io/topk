@@ -32,13 +32,11 @@ impl Sink for Collected {
 async fn resume_does_not_recreate_destination(ctx: &Ctx) -> anyhow::Result<()> {
     let source = ctx.connect(ctx.src().docs(books())).await;
     let plan = ctx.plan(&source, spec!(), None).await?;
-    let options = opts!(
-        ctx,
-        "--batch-bytes 1B --chunk-bytes 1B --readers 1 --concurrency 1"
-    );
-    let run = ctx.start(plan, options.0).await?;
+    let mut execute = opts!(ctx, "--batch-bytes 1B --readers 1 --concurrency 1");
+    execute.readers.chunk_bytes = 1;
+    let run = ctx.start(plan).await?;
     let id = run.id;
-    let mut events = run.execute(source, Collected::default(), options.1);
+    let mut events = run.execute(source, Collected::default(), execute);
     while !matches!(
         events
             .try_next()
@@ -51,11 +49,7 @@ async fn resume_does_not_recreate_destination(ctx: &Ctx) -> anyhow::Result<()> {
     let run = Run::load(&ctx.path("state"), id).await?;
     assert_eq!(run.resumed_after(), Some(1));
     let source = ctx.connect(run.source(None, None)?).await;
-    let error = refused(
-        run.execute(source, ctx.dest().sink().await?, opts!(ctx).1)
-            .drain()
-            .await,
-    );
+    let error = refused(ctx.resume(run, source, "").await?.drain().await);
 
     assert!(
         error.contains("does not exist, but the saved run is 1 rows in"),
@@ -125,10 +119,6 @@ exclude = []
 from = { local = "a.parquet" }
 file_schema = []
 [plan.fields]
-[options]
-continue_on_error = false
-concurrency = 16
-batch_bytes = 1048576
 "#,
     )?;
 
@@ -174,7 +164,7 @@ async fn unwritable_run_files_fail(ctx: &Ctx, #[case] extension: &str) -> Result
     let run = ctx.local_run(spec!()).await?;
     let source = ctx.connect(run.source(None, None)?).await;
     std::fs::create_dir(ctx.path(&format!("state/{}.{}", run.id, extension)))?;
-    let mut events = run.execute(source, Refused, opts!(ctx).1);
+    let mut events = run.execute(source, Refused, opts!(ctx));
 
     assert!(events.try_next().await.is_err());
     Ok(())
@@ -192,7 +182,6 @@ async fn saved_run_lifecycle(
     let run = ctx.local_run(spec!("--limit 5 -f title=keyword")).await?;
     let uri = run.source(None, None)?;
     let plan = toml::to_string(run.plan())?;
-    let options = run.options();
     let id = ctx.save(run).await?;
     let path = ctx.path(&format!("state/{id}.toml"));
     if let Some(consumed) = consumed {
@@ -215,7 +204,6 @@ async fn saved_run_lifecycle(
     let scope = run.to().scope().unwrap();
     assert_eq!(scope.project_id.as_str(), "p1");
     assert_eq!(scope.region, "unused");
-    assert_eq!(run.options(), options);
     assert_eq!(run.source(None, None)?.to_string(), uri.to_string());
     assert_eq!(run.resumed_after(), consumed);
     assert_eq!(run.remove_if_done()?, done);
@@ -239,13 +227,13 @@ async fn sink_receives_documents(
     }
     let source = ctx.connect(ctx.src().glob("part-*.parquet")).await;
     let plan = ctx.plan(&source, spec!("{flags}"), None).await?;
-    let options = opts!(ctx, "--readers {readers} --batch-bytes 1B --concurrency 1");
-    let run = ctx.offline(plan, options.0).await?;
+    let execute = opts!(ctx, "--readers {readers} --batch-bytes 1B --concurrency 1");
+    let run = ctx.offline(plan).await?;
     let id = run.id;
     let sink = Collected::default();
     let docs = Arc::clone(&sink.0);
 
-    let outcome = run.execute(source, sink, options.1).drain().await?;
+    let outcome = run.execute(source, sink, execute).drain().await?;
 
     assert_eq!(outcome, Outcome::default().success(3));
     let expected = books()
@@ -265,16 +253,23 @@ async fn sink_receives_documents(
 }
 
 #[rstest_ctx(Ctx)]
-#[case::stop_on_error("")]
-#[case::continue_on_error("--continue-on-error")]
-async fn sink_failure_keeps_checkpoint(ctx: &Ctx, #[case] flags: &str) -> anyhow::Result<()> {
-    let mut run = ctx.local_run(spec!()).await?;
+#[case::stop_on_error("", None)]
+#[case::continue_on_error("--continue-on-error", Some(Outcome::default().success(2).failed(1)))]
+async fn sink_failure_keeps_checkpoint(
+    ctx: &Ctx,
+    #[case] flags: &str,
+    #[case] resumed: Option<Outcome>,
+) -> anyhow::Result<()> {
+    let src = ctx
+        .src()
+        .duck("SELECT * FROM (VALUES ('a'), (NULL), ('c')) t(id)");
+    let source = ctx.connect(src).await;
+    let plan = ctx.plan(&source, spec!("--id id"), None).await?;
+    let run = ctx.offline(plan).await?;
     let id = run.id;
-    let options = opts!(ctx, "--batch-bytes 1B --concurrency 1 {flags}");
-    run.set_options(options.0);
-    let source = ctx.connect(run.source(None, None)?).await;
+    let execute = opts!(ctx, "--batch-bytes 1B --concurrency 1 {flags}");
 
-    let result = run.execute(source, Refused, options.1).drain().await;
+    let result = run.execute(source, Refused, execute).drain().await;
 
     assert!(matches!(
         result,
@@ -282,12 +277,13 @@ async fn sink_failure_keeps_checkpoint(ctx: &Ctx, #[case] flags: &str) -> anyhow
     ));
     let run = Run::load(&ctx.path("state"), id).await?;
     assert_eq!(run.resumed_after().unwrap_or(0), 0);
+    // The resume passes no flags: it skips the row without an id only if the run saved that.
     let source = ctx.connect(run.source(None, None)?).await;
     let outcome = run
-        .execute(source, Collected::default(), opts!(ctx).1)
+        .execute(source, Collected::default(), opts!(ctx))
         .drain()
-        .await?;
-    assert_eq!(outcome, Outcome::default().success(3));
+        .await;
+    assert_eq!(outcome.ok(), resumed);
     Ok(())
 }
 
@@ -314,10 +310,9 @@ async fn interrupted_input_format_resume(
         )?)
         .await;
     let plan = ctx.plan(&source, args.plan.clone(), None).await?;
-    let options = args.opts(None)?;
-    let run = ctx.offline(plan, options.0).await?;
+    let run = ctx.offline(plan).await?;
     let id = run.id;
-    let mut events = run.execute(source, Collected::default(), options.1);
+    let mut events = run.execute(source, Collected::default(), args.opts());
     while !matches!(
         events
             .try_next()
@@ -351,8 +346,7 @@ async fn interrupted_input_format_resume(
     let sink = Collected::default();
     let docs = Arc::clone(&sink.0);
 
-    let (_, execute) = args.opts(Some(run.options()))?;
-    let outcome = run.execute(source, sink, execute).drain().await?;
+    let outcome = run.execute(source, sink, args.opts()).drain().await?;
 
     assert_eq!(outcome.rows as u64 + consumed, 3);
     assert_eq!(docs.lock().unwrap().len(), outcome.rows);

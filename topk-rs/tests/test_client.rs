@@ -1,6 +1,9 @@
+use std::collections::HashMap;
+
 use rstest::rstest;
 use test_context::test_context;
 use tonic::{Code, Status};
+use topk_rs::client::MAX_CONCURRENT_STREAMS;
 use topk_rs::proto::v1::data::stage::sort_stage::SortOrder;
 use topk_rs::query::{field, filter, r#match};
 use topk_rs::{Client, ClientConfig, Error};
@@ -45,6 +48,38 @@ fn test_invalid_region_is_rejected(#[case] region: &str) {
         .expect_err("region should be rejected");
 
     assert!(matches!(err, Error::InvalidArgument(_)), "{err}");
+}
+
+#[tokio::test]
+async fn test_zero_connections_is_rejected() {
+    let client = Client::new(ClientConfig::new("api-key", "elastica").with_connections(0));
+
+    let err = client
+        .collections()
+        .get("books")
+        .await
+        .expect_err("a client without connections should be rejected");
+
+    assert!(matches!(err, Error::InvalidArgument(_)), "{err}");
+}
+
+#[test_context(ProjectTestContext)]
+#[tokio::test]
+async fn test_requests_spread_over_connections(ctx: &mut ProjectTestContext) {
+    let name = ctx.wrap("spread");
+    ctx.client
+        .collections()
+        .create(&name, HashMap::default(), None)
+        .await
+        .expect("could not create collection");
+    let client = Client::new(ctx.client.config().clone().with_connections(2));
+    let collections = client.collections();
+
+    // More requests than the connections carry, so some wait in the client.
+    let gets = (0..2 * MAX_CONCURRENT_STREAMS + 1).map(|_| collections.get(&name));
+    let gets = futures::future::try_join_all(gets).await.unwrap();
+
+    assert!(gets.iter().all(|collection| collection.name == name));
 }
 
 #[test_context(ProjectTestContext)]

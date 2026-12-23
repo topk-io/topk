@@ -1,12 +1,12 @@
 use std::fmt;
 
 use anyhow::Context;
-use clap::builder::{ArgPredicate, StringValueParser, Styles, TypedValueParser};
+use clap::builder::{StringValueParser, Styles, TypedValueParser};
 use clap::{Args, ValueEnum};
 
 use crate::config::Config;
 use crate::import::source::{Format, Readers, Uri};
-use crate::import::{collection_name, Aimd, ExecuteOpts, RunId, RunOptions, Spec, To};
+use crate::import::{collection_name, ExecuteOpts, RunId, Spec, To};
 use crate::scope::ScopeArgs;
 
 #[derive(Args, Debug)]
@@ -81,18 +81,6 @@ pub struct ImportArgs {
     pub plan: Spec,
     #[arg(long, hide = true, default_value_t = 4, value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..=256))]
     pub readers: usize,
-    #[arg(long, hide = true, default_value = "32MiB", value_name = "SIZE", value_parser = batch_bytes)]
-    pub chunk_bytes: bytesize::ByteSize,
-    #[arg(
-        long,
-        value_name = "SIZE",
-        value_parser = batch_bytes,
-        default_value = "8GiB",
-        default_value_if("resume", ArgPredicate::IsPresent, None),
-        help_heading = "Tuning options",
-        help = "Byte budget for queued and active writes"
-    )]
-    pub write_buffer: Option<bytesize::ByteSize>,
     #[arg(
         long,
         help = "Skip invalid rows and save a rejection report. Operational errors still stop the import"
@@ -102,8 +90,8 @@ pub struct ImportArgs {
         short = 'c',
         long,
         value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..=1024),
-        help_heading = "Tuning options",
-        help = "Maximum concurrent upserts within --write-buffer"
+        help_heading = "Scaling options",
+        help = "Concurrent upserts; adaptive when unset"
     )]
     pub concurrency: Option<usize>,
     #[arg(
@@ -111,70 +99,30 @@ pub struct ImportArgs {
         long,
         value_name = "SIZE",
         value_parser = batch_bytes,
-        default_value = "8MiB",
-        default_value_if("resume", ArgPredicate::IsPresent, None),
-        help_heading = "Tuning options",
+        default_value = "1MiB",
+        help_heading = "Scaling options",
         help = "Target document bytes per partition batch"
     )]
-    pub batch_bytes: Option<bytesize::ByteSize>,
-    #[arg(long, hide = true, default_value_t = 1, value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..=1024))]
-    pub window_start: usize,
-    #[arg(long, hide = true, default_value_t = 0.9, value_parser = window_cut)]
-    pub window_cut: f64,
-    #[arg(long, hide = true, default_value_t = 0.1, value_parser = window_grow)]
-    pub window_grow: f64,
-    #[arg(long, hide = true, default_value_t = 0.05, value_parser = window_grow)]
-    pub window_gain: f64,
-    #[arg(long, hide = true, default_value_t = 3, value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..=64))]
-    pub window_rounds: usize,
+    pub batch_bytes: bytesize::ByteSize,
 
     #[command(flatten)]
     pub scope: ScopeArgs,
 }
 
 impl ImportArgs {
-    /// The run's options from these flags; with `--resume`, `saved` gives every flag left out.
-    pub fn opts(&self, saved: Option<RunOptions>) -> anyhow::Result<(RunOptions, ExecuteOpts)> {
-        let options = RunOptions {
-            write_buffer: self
-                .write_buffer
-                .map(|size| size.as_u64())
-                .or(saved.map(|saved| saved.write_buffer))
-                .context("missing saved write buffer")?,
-            concurrency: self
-                .concurrency
-                .or(saved.and_then(|saved| saved.concurrency)),
-            batch_bytes: self
-                .batch_bytes
-                .map(|size| size.as_u64())
-                .or(saved.map(|saved| saved.batch_bytes))
-                .context("missing saved batch size")?,
-            continue_on_error: self.continue_on_error
-                || saved.is_some_and(|saved| saved.continue_on_error),
-        };
-
-        anyhow::ensure!(
-            options.write_buffer >= options.batch_bytes,
-            "--write-buffer must be at least --batch-bytes"
-        );
-
-        Ok((
-            options,
-            ExecuteOpts {
-                retry: Default::default(),
-                window: Aimd {
-                    start: self.window_start,
-                    cut: self.window_cut,
-                    grow: self.window_grow,
-                    gain: self.window_gain,
-                    rounds: self.window_rounds,
-                },
-                readers: Readers {
-                    count: self.readers,
-                    chunk_bytes: self.chunk_bytes.as_u64(),
-                },
+    /// This invocation's options. A resumed run keeps skipping when it was saved with
+    /// `--continue-on-error`; every other flag applies only to this invocation.
+    pub fn opts(&self) -> ExecuteOpts {
+        ExecuteOpts {
+            continue_on_error: self.continue_on_error,
+            batch_bytes: self.batch_bytes.as_u64(),
+            concurrency: self.concurrency,
+            retry: Default::default(),
+            readers: Readers {
+                count: self.readers,
+                chunk_bytes: 32 << 20,
             },
-        ))
+        }
     }
 
     /// Where a new run writes: `--to` read as `--sink` names it. A collection is in the project
@@ -232,19 +180,5 @@ fn batch_bytes(raw: &str) -> Result<bytesize::ByteSize, String> {
     match raw.parse::<bytesize::ByteSize>()? {
         size if size.as_u64() == 0 => Err("must be at least 1B".into()),
         size => Ok(size),
-    }
-}
-
-fn window_cut(raw: &str) -> Result<f64, String> {
-    match raw.parse::<f64>().map_err(|e| e.to_string())? {
-        cut if cut > 0.0 && cut < 1.0 => Ok(cut),
-        _ => Err("must be between 0 and 1, exclusive".into()),
-    }
-}
-
-fn window_grow(raw: &str) -> Result<f64, String> {
-    match raw.parse::<f64>().map_err(|e| e.to_string())? {
-        grow if grow.is_finite() && grow > 0.0 => Ok(grow),
-        _ => Err("must be positive".into()),
     }
 }

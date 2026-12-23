@@ -4,7 +4,7 @@ use clap::{Args, Command, FromArgMatches};
 use rstest::rstest;
 use topk::commands::import::ImportArgs;
 use topk::config::{Args as ConfigArgs, Config};
-use topk::import::{RunOptions, To};
+use topk::import::To;
 use topk::Scope;
 
 use crate::import::common::refused;
@@ -42,7 +42,6 @@ use crate::import::common::refused;
 #[case::concurrency_cap("missing.parquet -c 1025", "1025 is not in 1..=1024")]
 #[case::zero_concurrency("x.parquet --to c -c 0", "0 is not in 1..=1024")]
 #[case::zero_readers("x.parquet --to c --readers 0", "0 is not in 1..=256")]
-#[case::zero_window_bytes("x.parquet --to c --write-buffer 0", "must be at least 1B")]
 #[case::zero_batch_bytes("x.parquet --to c -b 0", "must be at least 1B")]
 #[case::preview_flag("x.parquet --preview", "unexpected argument '--preview'")]
 #[case::invalid_sink("x.parquet --to c --sink unknown", "invalid value 'unknown'")]
@@ -91,16 +90,6 @@ use crate::import::common::refused;
 )]
 #[case::bare_field("x.parquet --to c -f title", "-f takes <field>=<type or index>")]
 #[case::bucket_prefix("s3://bucket/events/ --to c", "use 's3://bucket/events/*.parquet'")]
-#[case::cut_one(
-    "x.parquet --to c --window-cut 1",
-    "must be between 0 and 1, exclusive"
-)]
-#[case::cut_nan(
-    "x.parquet --to c --window-cut NaN",
-    "must be between 0 and 1, exclusive"
-)]
-#[case::grow_zero("x.parquet --to c --window-grow 0", "must be positive")]
-#[case::grow_infinite("x.parquet --to c --window-grow inf", "must be positive")]
 fn rejected_arguments(#[case] line: &str, #[case] fragment: &str) {
     let error = refused(args!("{line}"));
 
@@ -108,82 +97,28 @@ fn rejected_arguments(#[case] line: &str, #[case] fragment: &str) {
 }
 
 #[rstest]
-#[case::defaults("x.parquet --to c", None, (false, None, 8_388_608))]
-#[case::flags("x.parquet --to c -c 2 -b 32", None, (false, Some(2), 32))]
-#[case::resume_keeps_saved("--resume 12345678-1234-4234-8234-123456789abc", Some((true, Some(2), 32)), (true, Some(2), 32))]
-#[case::resume_flag_replaces("--resume 12345678-1234-4234-8234-123456789abc -c 4", Some((true, Some(2), 32)), (true, Some(4), 32))]
-#[case::resume_batch_default("--resume 12345678-1234-4234-8234-123456789abc -b 8MiB", Some((true, Some(2), 32)), (true, Some(2), 8 << 20))]
+#[case::defaults("", (false, None, 1 << 20, 1024, 4))]
+#[case::flags("-c 2 -b 32 --readers 3 --continue-on-error", (true, Some(2), 32, 2, 3))]
+#[case::small_batches("-b 256KiB", (false, None, 256 << 10, 1024, 4))]
+#[case::budget_caps_concurrency("-b 64MiB -c 512", (false, Some(512), 64 << 20, 16, 4))]
+#[case::batch_over_budget("-b 16GiB", (false, None, 16 << 30, 1, 4))]
 fn write_options(
-    #[case] line: &str,
-    #[case] saved: Option<(bool, Option<usize>, u64)>,
-    #[case] expected: (bool, Option<usize>, u64),
+    #[case] flags: &str,
+    #[case] expected: (bool, Option<usize>, u64, usize, usize),
 ) -> anyhow::Result<()> {
-    let saved = saved.map(|(continue_on_error, concurrency, batch_bytes)| RunOptions {
-        write_buffer: 16 << 20,
-        continue_on_error,
-        concurrency,
-        batch_bytes,
-    });
-    let args = args!("{line}")?;
-
-    let (got, _) = args.opts(saved)?;
-    assert_eq!(got.write_buffer, saved.map_or(8 << 30, |s| s.write_buffer));
+    let got = args!("x.parquet --to c {flags}")?.opts();
 
     assert_eq!(
-        (got.continue_on_error, got.concurrency, got.batch_bytes),
+        (
+            got.continue_on_error,
+            got.concurrency,
+            got.batch_bytes,
+            got.max_concurrency(),
+            got.readers.count
+        ),
         expected
     );
     Ok(())
-}
-
-#[rstest]
-#[case::defaults("", None, 8 << 30, 4)]
-#[case::explicit_buffer("--write-buffer 16MiB", None, 16 << 20, 4)]
-#[case::named_readers("--readers 3", None, 8 << 30, 3)]
-#[case::resume_keeps_saved("", Some(8 << 20), 8 << 20, 4)]
-#[case::resume_flag_replaces("--write-buffer 32MiB", Some(8 << 20), 32 << 20, 4)]
-#[case::resume_buffer_default("--write-buffer 8GiB", Some(8 << 20), 8 << 30, 4)]
-fn buffer_and_readers(
-    #[case] flags: &str,
-    #[case] saved: Option<u64>,
-    #[case] write_buffer: u64,
-    #[case] readers: usize,
-) -> anyhow::Result<()> {
-    let args = match saved {
-        Some(_) => args!("--resume 12345678-1234-4234-8234-123456789abc {flags}"),
-        None => args!("x.parquet --to c {flags}"),
-    }?;
-    let (options, execute) = args.opts(saved.map(|write_buffer| RunOptions {
-        write_buffer,
-        concurrency: None,
-        batch_bytes: 4096,
-        continue_on_error: false,
-    }))?;
-
-    assert_eq!(options.write_buffer, write_buffer);
-    assert_eq!(
-        options.batch_bytes,
-        if saved.is_some() { 4096 } else { 8 << 20 }
-    );
-    assert_eq!(options.concurrency, None);
-    assert!(!options.continue_on_error);
-    assert_eq!(execute.readers.count, readers);
-    assert_eq!(execute.readers.chunk_bytes, 32 << 20);
-    assert_eq!((execute.window.start, execute.window.rounds), (1, 3));
-    Ok(())
-}
-
-#[test]
-fn window_must_hold_a_batch() {
-    let error = args!("x.parquet --to c --write-buffer 1MiB -b 8MiB")
-        .unwrap()
-        .opts(None)
-        .err()
-        .expect("window smaller than a batch");
-
-    assert!(error
-        .to_string()
-        .contains("--write-buffer must be at least --batch-bytes"));
 }
 
 #[test]

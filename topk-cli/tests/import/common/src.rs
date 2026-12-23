@@ -8,7 +8,7 @@ use mongodb::bson;
 use reqwest::Method;
 use serde_json::Value;
 use sqlx::{Executor, SqlitePool};
-use topk::import::source::{Cursor, ReadEvent, Readers, Resume, Source, Uri};
+use topk::import::source::{Cursor, ReadEvent, Readers, Resume, Source, Uri, SAMPLE_FILES};
 use topk::import::{Error, Plan};
 use topk_rs::proto::v1::control::FieldSpec;
 use topk_rs::proto::v1::data::Document;
@@ -82,6 +82,20 @@ impl Src<'_> {
             _ => panic!("{name}: a fixture file is .parquet or .jsonl"),
         }
         path.to_str().unwrap().parse().unwrap()
+    }
+
+    /// Fills `dir`, which holds the test's own `files`, with parquet files that have the columns
+    /// of `sql` and no rows, up to `2 * SAMPLE_FILES - 1` files. They sort after the test's files.
+    /// Discovery describes a folder of that size by the files at even positions, so a test file
+    /// at an odd position is read but not described.
+    pub fn sampled(&self, dir: &str, files: usize, sql: &str) {
+        let dir = self.0.path(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = dir.join("~000.parquet");
+        Self::copy(&format!("SELECT * FROM ({sql}) LIMIT 0"), &first);
+        for i in 1..2 * SAMPLE_FILES - 1 - files {
+            std::fs::copy(&first, dir.join(format!("~{i:03}.parquet"))).unwrap();
+        }
     }
 
     /// `bytes` unchanged at `name` in this test's directory.

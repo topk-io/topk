@@ -29,7 +29,7 @@ async fn limited_copy_resumes_at_last_row(
         .await;
     let source = ctx.connect(src).await;
     let mut plan = ctx.plan(&source, spec!("--limit 10001"), None).await?;
-    let readers = opts!(ctx).1.readers;
+    let readers = opts!(ctx).readers;
 
     let chunks = ctx.src().chunks(&source, &plan, readers, None).await?;
     let cursor = chunks.last().unwrap().after.clone();
@@ -276,7 +276,7 @@ async fn copies_native_values(ctx: &Ctx) -> Result<(), Error> {
     let src = ctx.src().topk(schema, [document.clone()]).await;
     let source = ctx.connect(src).await;
     let schema: HashMap<String, FieldSpec> = source
-        .discover(usize::MAX)
+        .discover()
         .await?
         .columns
         .iter()

@@ -42,7 +42,7 @@ impl Plan {
         options: &Spec,
         existing: Option<&Schema>,
     ) -> Result<Self, Error> {
-        let table = source.discover(options.sample_files).await?;
+        let table = source.discover().await?;
         let id = options
             .id
             .as_deref()

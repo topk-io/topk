@@ -5,7 +5,8 @@ use tracing::debug;
 /// The window opens at `start`, bounded by the run's capacity.
 /// A probe grows the window, is judged over `rounds` windows and stays when throughput rose by
 /// the fraction `gain`. Probes double the window until one does not stay, then add a fraction
-/// `grow`. A throttle retains `cut` of the window and ends doubling.
+/// `grow`. A throttle retains `cut` of the window and ends doubling. At its cap the window is
+/// still measured, so every period logs its rate.
 #[derive(Clone, Copy, Debug)]
 pub struct Aimd {
     pub start: usize,
@@ -13,6 +14,18 @@ pub struct Aimd {
     pub grow: f64,
     pub gain: f64,
     pub rounds: usize,
+}
+
+impl Default for Aimd {
+    fn default() -> Self {
+        Aimd {
+            start: 1,
+            cut: 0.9,
+            grow: 0.1,
+            gain: 0.05,
+            rounds: 3,
+        }
+    }
 }
 
 pub struct Window {
@@ -80,7 +93,7 @@ impl Window {
             self.settle = self.settle.saturating_sub(1);
         }
 
-        if generation != self.generation || (self.limit == self.max && self.previous.is_none()) {
+        if generation != self.generation {
             return;
         }
 
@@ -119,6 +132,7 @@ impl Window {
             measured,
             bytes_per_sec = rate,
             limit = self.limit,
+            waiting = self.waiting,
             "upsert window probe"
         );
         self.reset();
@@ -191,7 +205,7 @@ mod tests {
     }
 
     #[rstest]
-    #[case::faster_at_cap(2, &[(Some(100), 2), (Some(200), 2)])]
+    #[case::measured_at_cap(2, &[(Some(100), 2), (Some(200), 2), (Some(400), 2)])]
     #[case::doubles_until_flat(128, &[(Some(100), 2), (Some(200), 4), (Some(400), 8), (Some(410), 4), (Some(410), 5), (Some(500), 6)])]
     #[case::throttle_ends_doubling(128, &[(Some(100), 2), (Some(200), 4), (Some(400), 8), (None, 7), (Some(100), 8), (Some(103), 7)])]
     fn growth(#[case] max: usize, #[case] steps: &[(Option<u64>, usize)]) {
