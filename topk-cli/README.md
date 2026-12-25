@@ -348,7 +348,7 @@ topk import --to <COLLECTION> <SOURCE> [OPTIONS]
 | `--partition <COLUMN>` | Column whose value names each row's partition; see [Split rows across partitions](#split-rows-across-partitions) |
 | `--continue-on-error` | Skip rows that fail instead of stopping, listing each in a report file |
 | `--shard <SHARE/SHARES>` | Read one share of the files matched by a glob, such as `1/3`. The file path determines its share. |
-| `-c`, `--concurrency <N>` | Concurrent upserts, at most as many batches as fit in 1 GiB; adaptive when unset, starting at 1 and growing to at most 1,024. Throttling or other retryable write errors shrink the window, at most once per cooldown. Upserts share up to 11 connections, 100 requests each. |
+| `-c`, `--concurrency <N>` | Concurrent upserts, 1 to 8,192. Memory grows with `--concurrency × --batch-bytes`. Adaptive when unset, starting at 1 and growing to at most 1,024 or as many batches as fit in 1 GiB. Throttling or other retryable write errors shrink the window, at most once per cooldown. Each connection carries up to 100 upserts. |
 | `-b`, `--batch-bytes <SIZE>` | Target document bytes per partition batch (default `1MiB`) |
 | `--project-id <PROJECT_ID>` | Project to import into with your login (env `TOPK_PROJECT_ID`); defaults to the project selected with `topk project select` |
 

@@ -39,8 +39,8 @@ use crate::import::common::refused;
     "topk://books --to c --format parquet",
     "only supported for file sources"
 )]
-#[case::concurrency_cap("missing.parquet -c 1025", "1025 is not in 1..=1024")]
-#[case::zero_concurrency("x.parquet --to c -c 0", "0 is not in 1..=1024")]
+#[case::concurrency_cap("missing.parquet -c 8193", "8193 is not in 1..=8192")]
+#[case::zero_concurrency("x.parquet --to c -c 0", "0 is not in 1..=8192")]
 #[case::zero_readers("x.parquet --to c --readers 0", "0 is not in 1..=256")]
 #[case::zero_batch_bytes("x.parquet --to c -b 0", "must be at least 1B")]
 #[case::preview_flag("x.parquet --preview", "unexpected argument '--preview'")]
@@ -100,7 +100,8 @@ fn rejected_arguments(#[case] line: &str, #[case] fragment: &str) {
 #[case::defaults("", (false, None, 1 << 20, 1024, 4))]
 #[case::flags("-c 2 -b 32 --readers 3 --continue-on-error", (true, Some(2), 32, 2, 3))]
 #[case::small_batches("-b 256KiB", (false, None, 256 << 10, 1024, 4))]
-#[case::budget_caps_concurrency("-b 64MiB -c 512", (false, Some(512), 64 << 20, 16, 4))]
+#[case::budget_caps_default("-b 64MiB", (false, None, 64 << 20, 16, 4))]
+#[case::concurrency_over_budget("-c 8192", (false, Some(8192), 1 << 20, 8192, 4))]
 #[case::batch_over_budget("-b 16GiB", (false, None, 16 << 30, 1, 4))]
 fn write_options(
     #[case] flags: &str,

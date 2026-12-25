@@ -275,11 +275,12 @@ pub struct ExecuteOpts {
 }
 
 impl ExecuteOpts {
-    /// Most batches queued or in flight: as many as [`WRITE_BUFFER`] holds, at least one, and
-    /// at most `concurrency` or [`DEFAULT_CONCURRENCY`].
+    /// Most batches queued or in flight: `concurrency`, or else as many as [`WRITE_BUFFER`]
+    /// holds, at least one and at most [`DEFAULT_CONCURRENCY`].
     pub fn max_concurrency(&self) -> usize {
         let budget = (WRITE_BUFFER / self.batch_bytes).max(1);
-        budget.min(self.concurrency.unwrap_or(DEFAULT_CONCURRENCY) as u64) as usize
+        self.concurrency
+            .unwrap_or(budget.min(DEFAULT_CONCURRENCY as u64) as usize)
     }
 }
 
