@@ -5,6 +5,7 @@ use std::future::Future;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+use tokio::task::JoinSet;
 use topk_rs::client::retry::RetryConfig;
 use topk_rs::client::MAX_CONCURRENT_STREAMS;
 use topk_rs::proto::v1::data::Document;
@@ -174,6 +175,9 @@ impl Sink for Destination {
     }
 
     async fn write(&self, partition: Option<&str>, docs: Vec<Document>) -> Result<(), Error> {
+        // Encode requests on worker threads, so the import task keeps reading input.
+        // Dropping the set aborts the request.
+        let mut request = JoinSet::new();
         match self {
             Self::Collection(topk) => {
                 let collection = topk.writes.collection(&topk.name);
@@ -181,12 +185,16 @@ impl Sink for Destination {
                     Some(partition) => collection.partition(partition),
                     None => collection,
                 };
-                collection.upsert(docs).await?;
+                request.spawn(async move { collection.upsert(docs).await.map(drop) });
             }
             Self::Web(topk) => {
-                topk.writes.web(&topk.name).ingest(docs).await?;
+                let web = topk.writes.web(&topk.name);
+                request.spawn(async move { web.ingest(docs).await });
             }
-            Self::Parquet(sink) => sink.write(partition, docs).await?,
+            Self::Parquet(sink) => return sink.write(partition, docs).await,
+        }
+        while let Some(result) = request.join_next().await {
+            result??;
         }
         Ok(())
     }
