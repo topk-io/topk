@@ -6557,7 +6557,9 @@ topk import postgres://host/db#orders --resume 12345678-1234-4234-8234-123456789
 
 `--resume` starts at the last checkpoint and can repeat later writes. Rows written or skipped before the checkpoint still count toward `--limit`.
 
-Resume resets `-c`, `-b` and `--continue-on-error` to their defaults. Pass `--continue-on-error` again to keep skipping invalid rows. To retry rows skipped before the checkpoint, correct them and start a new import.
+`-c`, `-b` and `--continue-on-error` apply only to the current command. By default, a resumed import stops at the first invalid row. Use `--resume <RUN> --continue-on-error` to skip invalid rows.
+
+To retry rows skipped before the checkpoint, correct them and start a new import.
 
 The CLI cannot read older checkpoints that stored `--continue-on-error`, even when the flag was off. Run the original command without `--resume` to read the entire input again.
 
