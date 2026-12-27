@@ -91,7 +91,7 @@ pub struct ImportArgs {
         long,
         value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..=8192),
         help_heading = "Scaling options",
-        help = "Concurrent upserts; adaptive when unset"
+        help = "Fixed limit on concurrent upserts. Omit to adjust automatically"
     )]
     pub concurrency: Option<usize>,
     #[arg(

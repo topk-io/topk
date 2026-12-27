@@ -197,7 +197,8 @@ async fn ready_retry_precedes_buffered_batch(
 
 #[rstest_ctx(Ctx)]
 #[case::request_ceiling("--concurrency 1", 1, Ok(()))]
-#[case::unavailable_cuts_window(
+#[case::slow_down("-c 3", 3, Err(topk_rs::Error::SlowDown("busy".into())))]
+#[case::unavailable(
     "--concurrency 3",
     3,
     Err(topk_rs::Error::Unavailable(tonic::Status::unavailable("server timeout")))
@@ -209,8 +210,8 @@ async fn run_owns_write_capacity(
     #[case] response: Result<(), topk_rs::Error>,
 ) -> anyhow::Result<()> {
     let mut execute = opts!(ctx, "--batch-bytes 1B {flags}");
-    execute.retry.initial_backoff = Duration::from_millis(1);
-    execute.retry.max_backoff = Duration::from_millis(1);
+    execute.retry.initial_backoff = Duration::ZERO;
+    execute.retry.max_backoff = Duration::ZERO;
     let (_, import, mut writes) = PendingWrites::start(ctx, books(), execute).await?;
     let mut import = std::pin::pin!(import.drain());
 
@@ -224,11 +225,9 @@ async fn run_owns_write_capacity(
     first.send(response).unwrap();
 
     if retry {
-        // The window of 3 is cut to 2, which the two held writes fill, so the retry waits.
-        assert!(timeout(Duration::from_millis(200), &mut import)
-            .await
-            .is_err());
-        assert_eq!(writes.len(), 2, "retried into a full window");
+        // The retry can reuse its slot while the other writes are still pending.
+        assert!(futures::poll!(&mut import).is_pending());
+        assert_eq!(writes.len(), capacity);
     }
 
     let outcome = loop {
@@ -255,51 +254,44 @@ async fn expired_before_dispatch(ctx: &Ctx) -> anyhow::Result<()> {
 }
 
 #[rstest_ctx(Ctx)]
-#[case::active_attempt(0, 1, Duration::from_secs(10), 1)]
-#[case::retry_backoff(1, 1, Duration::from_secs(10), 1)]
-#[case::retry_chain(2, 1, Duration::from_millis(600), 2)]
-#[case::active_retry(3, 1, Duration::from_millis(1), 4)]
-#[case::full_window(1, 2, Duration::from_millis(1), 1)]
+#[case::active_attempt(0, "-c 1", Duration::from_secs(10), 1)]
+#[case::retry_backoff(1, "-c 1", Duration::from_secs(10), 1)]
+#[case::retry_chain(2, "-c 1", Duration::from_millis(600), 2)]
+#[case::active_retry(3, "-c 1", Duration::from_millis(1), 4)]
+#[case::full_window(1, "", Duration::from_millis(300), 2)]
 async fn write_deadline_keeps_checkpoint(
     ctx: &Ctx,
     #[case] failures: usize,
-    #[case] capacity: usize,
+    #[case] flags: &str,
     #[case] delay: Duration,
     #[case] attempts: usize,
 ) -> anyhow::Result<()> {
-    let mut execute = opts!(ctx, "--batch-bytes 1B --readers 1 --concurrency {capacity}");
+    let mut execute = opts!(ctx, "--batch-bytes 1B --readers 1 {flags}");
     execute.readers.chunk_bytes = 1;
     execute.retry.timeout = Duration::from_secs(1);
     execute.retry.initial_backoff = delay;
     execute.retry.max_backoff = delay;
     let (id, import, mut writes) = PendingWrites::start(ctx, books(), execute).await?;
 
-    let before = Instant::now();
     let (result, (held, started)) = timeout(Duration::from_secs(5), async {
         futures::join!(import.drain(), async {
-            let first = writes.recv().await.unwrap();
-            let (mut second, held, started) = if capacity == 2 {
-                let second = writes.recv().await.unwrap();
-                // Give the third write a later deadline. It fills the window after the cut.
-                sleep(Duration::from_millis(100)).await;
-                first.send(Ok(())).unwrap();
-                (second, Some(writes.recv().await.unwrap()), before)
-            } else {
-                first.send(Ok(())).unwrap();
-                let started = Instant::now();
-                (writes.recv().await.unwrap(), None, started)
-            };
-            for attempt in 1..=failures {
-                let message = if attempt == failures { "held" } else { "first" };
-                second
-                    .send(Err(topk_rs::Error::SlowDown(message.into())))
-                    .unwrap();
-                if attempt == attempts {
-                    return (held, started);
+            writes.recv().await.unwrap().send(Ok(())).unwrap();
+            let started = Instant::now();
+            for attempt in 1..=attempts {
+                let ack = writes.recv().await.unwrap();
+                if attempt > failures {
+                    return (Some(ack), started);
                 }
-                second = writes.recv().await.unwrap();
+                // In automatic mode the third write fills the only slot during backoff.
+                // Give it a later deadline than the waiting retry.
+                if flags.is_empty() {
+                    sleep(Duration::from_millis(100)).await;
+                }
+                let message = if attempt == failures { "held" } else { "first" };
+                ack.send(Err(topk_rs::Error::SlowDown(message.into())))
+                    .unwrap();
             }
-            (Some(second), started)
+            (None, started)
         })
     })
     .await?;

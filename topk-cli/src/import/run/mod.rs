@@ -167,8 +167,7 @@ impl Run {
             sink.prepare(&plan).await?;
             let mut input = Input::new(reader.events, Arc::clone(&plan), opts.batch_bytes, concurrency, opts.readers.count, opts.continue_on_error);
             let mut writes = Writes::new(
-                // A fixed concurrency starts the window at its cap; throttling still cuts it.
-                Window::new(opts.concurrency.map_or(Aimd::default(), |start| Aimd { start, ..Aimd::default() }), concurrency),
+                Window::new(opts.concurrency.is_none().then(Aimd::default), concurrency),
                 opts.continue_on_error,
                 opts.retry,
                 status,

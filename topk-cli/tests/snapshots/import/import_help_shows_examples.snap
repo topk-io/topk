@@ -62,7 +62,7 @@ Field options:
 Scaling options:
       --shard <SHARE/SHARES>       Divide matching files among separate imports: 1/3 selects group 1 of 3.
                                    Run with 1/3, 2/3, and 3/3 to cover all files without overlap. Files stay whole.
-  -c, --concurrency <CONCURRENCY>  Concurrent upserts; adaptive when unset
+  -c, --concurrency <CONCURRENCY>  Fixed limit on concurrent upserts. Omit to adjust automatically
   -b, --batch-bytes <SIZE>         Target document bytes per partition batch [default: 1MiB]
 
 Connection options:
