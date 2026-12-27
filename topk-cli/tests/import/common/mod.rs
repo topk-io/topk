@@ -339,7 +339,6 @@ impl Ctx {
                 })?,
             ),
             ("plan".into(), toml::Value::try_from(plan)?),
-            ("continue_on_error".into(), toml::Value::Boolean(false)),
             ("progress".into(), toml::Value::String("Done".into())),
         ]);
         let directory = self.path("state");

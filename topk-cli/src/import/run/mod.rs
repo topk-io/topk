@@ -52,7 +52,6 @@ impl Run {
         let state = State {
             to,
             plan: Arc::new(plan),
-            continue_on_error: false,
             progress: None,
         };
         let id = RunId::new_v4();
@@ -155,8 +154,6 @@ impl Run {
             drop(source);
             // Save before `Started`: the resume command it prints needs this file.
             self.state.progress = reader.start.map(Progress::After);
-            let opts = ExecuteOpts { continue_on_error: opts.continue_on_error || self.state.continue_on_error, ..opts };
-            self.state.continue_on_error = opts.continue_on_error;
             self.save()?;
             let mut rejected = Rejected::open(self.path.with_extension("rejected.jsonl"))?;
             let resumed_after = self.resumed_after();
@@ -261,7 +258,7 @@ impl Drop for Run {
     }
 }
 
-/// How one invocation runs; only `continue_on_error` is saved, and a run saved with it keeps it.
+/// How one invocation runs.
 #[derive(Clone, Copy, Debug)]
 pub struct ExecuteOpts {
     /// Skip invalid rows instead of stopping.
@@ -375,7 +372,6 @@ pub enum Event {
 struct State {
     to: To,
     plan: Arc<Plan>,
-    continue_on_error: bool,
     progress: Option<Progress>,
 }
 

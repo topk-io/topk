@@ -253,13 +253,7 @@ async fn sink_receives_documents(
 }
 
 #[rstest_ctx(Ctx)]
-#[case::stop_on_error("", None)]
-#[case::continue_on_error("--continue-on-error", Some(Outcome::default().success(2).failed(1)))]
-async fn sink_failure_keeps_checkpoint(
-    ctx: &Ctx,
-    #[case] flags: &str,
-    #[case] resumed: Option<Outcome>,
-) -> anyhow::Result<()> {
+async fn sink_failure_keeps_checkpoint(ctx: &Ctx) -> anyhow::Result<()> {
     let src = ctx
         .src()
         .duck("SELECT * FROM (VALUES ('a'), (NULL), ('c')) t(id)");
@@ -267,7 +261,7 @@ async fn sink_failure_keeps_checkpoint(
     let plan = ctx.plan(&source, spec!("--id id"), None).await?;
     let run = ctx.offline(plan).await?;
     let id = run.id;
-    let execute = opts!(ctx, "--batch-bytes 1B --concurrency 1 {flags}");
+    let execute = opts!(ctx, "--batch-bytes 1B --concurrency 1 --continue-on-error");
 
     let result = run.execute(source, Refused, execute).drain().await;
 
@@ -277,13 +271,13 @@ async fn sink_failure_keeps_checkpoint(
     ));
     let run = Run::load(&ctx.path("state"), id).await?;
     assert_eq!(run.resumed_after().unwrap_or(0), 0);
-    // The resume passes no flags: it skips the row without an id only if the run saved that.
     let source = ctx.connect(run.source(None, None)?).await;
     let outcome = run
         .execute(source, Collected::default(), opts!(ctx))
         .drain()
         .await;
-    assert_eq!(outcome.ok(), resumed);
+    let error = refused(outcome);
+    assert!(error.contains("id is null"), "{error}");
     Ok(())
 }
 

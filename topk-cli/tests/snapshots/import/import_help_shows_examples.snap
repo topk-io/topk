@@ -38,7 +38,7 @@ Options:
       --resume <RUN>       Continue a saved import from its last checkpoint. Add SOURCE if its URL needs credentials
   -y, --yes                Skip confirmation
       --dry-run            Show the import plan and validate a sample without writing
-      --continue-on-error  Skip invalid rows and save a rejection report. Operational errors still stop the import
+      --continue-on-error  Skip invalid rows and save a rejection report. Repeat this flag on resume. Operational errors still stop the import
   -h, --help               Print help
 
 Source options:

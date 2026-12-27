@@ -108,7 +108,7 @@ Then run each command with `--region <REGION> --yes` appended:
 topk import <COLLECTION>.jsonl --to <COLLECTION> -f <FIELDS> --region <REGION> --yes
 ```
 
-If an import stops partway, run the command the CLI prints after `Continue with:`. It resumes the run from its last checkpoint.
+If an import stops partway, run `topk import --resume <run-id>` with the run ID the CLI prints. It continues from the last checkpoint and stops at the next invalid row unless you pass `--continue-on-error` again.
 
 ### 7. Verify
 

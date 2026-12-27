@@ -83,7 +83,7 @@ pub struct ImportArgs {
     pub readers: usize,
     #[arg(
         long,
-        help = "Skip invalid rows and save a rejection report. Operational errors still stop the import"
+        help = "Skip invalid rows and save a rejection report. Repeat this flag on resume. Operational errors still stop the import"
     )]
     pub continue_on_error: bool,
     #[arg(
@@ -110,8 +110,7 @@ pub struct ImportArgs {
 }
 
 impl ImportArgs {
-    /// This invocation's options. A resumed run keeps skipping when it was saved with
-    /// `--continue-on-error`; every other flag applies only to this invocation.
+    /// This invocation's options.
     pub fn opts(&self) -> ExecuteOpts {
         ExecuteOpts {
             continue_on_error: self.continue_on_error,

@@ -88,9 +88,9 @@ An import into an existing collection adds to it and replaces documents with the
 
 ### Failures and resuming
 
-- The first row that fails (a value that doesn't convert, a missing id, a document over 2MB) stops the run, which prints `Skip rows that fail and continue with: topk import --resume <RUN> --continue-on-error`.
-- With `--continue-on-error`, failed rows are skipped and listed in the `<run>.rejected.jsonl` file the summary names. **The command still exits 0**, so read the summary's `<M> failed` count.
-- A stopped run (an error, `^C`, a lost connection) prints `Continue with: topk import --resume <RUN>`. Run it as printed; it doesn't ask for confirmation. A re-run without `--resume` imports everything again, which is safe because upserts are idempotent.
+- `topk import --resume <RUN>` continues from the last checkpoint without asking for confirmation. By default, it stops at the next invalid row, even if the previous command skipped invalid rows.
+- To keep skipping invalid rows, pass `--continue-on-error` on each resume. The CLI lists skipped rows in `<run>.rejected.jsonl`. A completed import exits 0 even if it skipped rows, so read the summary.
+- If the CLI cannot read an older checkpoint, run the original import command without `--resume`. This reads the entire input again. Upserts are idempotent.
 - `-c <N>` keeps N upserts in flight. Without it, the import adapts to TopK.
 
 ## Troubleshooting
