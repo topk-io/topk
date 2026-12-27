@@ -346,9 +346,9 @@ topk import --to <COLLECTION> <SOURCE> [OPTIONS]
 | `--filter <FILTER>` | Only read rows matching a filter, in the source's language: SQL `WHERE` for files and databases, a JSON query for mongodb/elasticsearch |
 | `--limit <LIMIT>` | Read at most this many rows |
 | `--partition <COLUMN>` | Column whose value names each row's partition; see [Split rows across partitions](#split-rows-across-partitions) |
-| `--continue-on-error` | Skip rows that fail instead of stopping, listing each in a report file |
+| `--continue-on-error` | Skip invalid rows and record them in `<run>.rejected.jsonl` |
 | `--shard <SHARE/SHARES>` | Read one share of the files matched by a glob, such as `1/3`. The file path determines its share. |
-| `-c`, `--concurrency <N>` | Concurrent upserts, 1 to 8,192. Memory grows with `--concurrency × --batch-bytes`. Adaptive when unset, starting at 1 and growing to at most 1,024 or as many batches as fit in 1 GiB. Throttling or other retryable write errors shrink the window, at most once per cooldown. Each connection carries up to 100 upserts. |
+| `-c`, `--concurrency <N>` | Maximum concurrent upserts (1 to 8,192). Automatic by default. |
 | `-b`, `--batch-bytes <SIZE>` | Target document bytes per partition batch (default `1MiB`) |
 | `--project-id <PROJECT_ID>` | Project to import into with your login (env `TOPK_PROJECT_ID`); defaults to the project selected with `topk project select` |
 
@@ -431,17 +431,17 @@ For text fields with a semantic index, import stores only the first 32,768 chara
 
 #### Resume a stopped run
 
-Stop a run — `^C`, a lost connection — and pick it up where it left off:
+If an import stops, use the run ID that the CLI prints.
 
 ```bash
-topk import postgres://host/db#orders --resume 12345678-1234-4234-8234-123456789abc               # run id from the resume command
+topk import postgres://host/db#orders --resume 12345678-1234-4234-8234-123456789abc
 ```
 
-Resume continues from the last source checkpoint, after all preceding partition writes succeeded. Limits include rows consumed before the checkpoint, including skipped rows.
+`--resume` starts at the last checkpoint and can repeat later writes. Rows written or skipped before the checkpoint still count toward `--limit`.
 
-By default, `--resume` stops at the next invalid row. To keep skipping invalid rows, pass `--continue-on-error` again. Like `--concurrency` and `--batch-bytes`, it applies only to the current command.
+Resume resets `-c`, `-b` and `--continue-on-error` to their defaults. Pass `--continue-on-error` again to keep skipping invalid rows. To retry rows skipped before the checkpoint, correct them and start a new import.
 
-The CLI cannot read older checkpoints that stored `--continue-on-error`, even when the flag was off. To restart, run the original import command without `--resume`. This reads the entire input again. Upserts are idempotent.
+The CLI cannot read older checkpoints that stored `--continue-on-error`, even when the flag was off. Run the original command without `--resume` to read the entire input again.
 
 MongoDB checkpoints use the source `_id`, independently of the destination ID mapping. Legacy checkpoints made with a custom ID column require a new import. Elasticsearch retains its point-in-time snapshot for interrupted scans and closes it before returning a final page.
 
@@ -476,24 +476,21 @@ Select an already typed image with `-f page=semantic`. For a data URI or image b
 
 #### Failures and limits
 
-Pending document buffers are bounded by `--batch-bytes × --concurrency`, independently of in-flight writes and source read-ahead. Under pressure, the importer sends individual partial batches to free space.
+By default, the first invalid row stops the import. `--continue-on-error` skips rows that fail decoding, conversion or validation, including oversized documents. If a batch fails validation, the CLI retries each document separately to identify the invalid rows.
 
-The terminal shows the five-second transfer rate or, if writes stall, the time since the last successful write.
+The terminal shows the first three skipped rows. `<run>.rejected.jsonl` lists each skipped row once across resumes, with the error and any available file, row number, document ID and field.
 
-The summary counts documents written and rows skipped by this command. Text output includes encoded bytes and retries. `-o json` sends the result to stdout.
+The flag cannot skip an unreadable file or a type error that prevents the reader from returning rows. Authentication and checkpoint failures stop the import. Connection, query and stream errors stop it after retries. On a write timeout, the CLI reports the deadline and the last error, if any.
 
-On timeout, the CLI reports the write deadline and the last error, if any.
+An upsert replaces the whole document with the same ID, so `--exclude` clears an existing field. Imports cannot change the collection schema.
 
-By default, the first invalid row stops the import. `--continue-on-error` skips rows that fail decoding, conversion or document validation, including oversized documents. If TopK rejects a batch for validation errors, the CLI retries each document separately.
+#### Concurrency and progress
 
-The flag cannot skip an unreadable file or a type error that prevents the reader from returning rows. Authentication and checkpoint failures still stop the import, as do connection, query and stream failures after normal retries.
+Without `-c`, the CLI starts with one upsert and adjusts concurrency up to 1,024. It budgets 1 GiB for queued and active batches, with room for at least one batch. Source reads, partial batches and copies use additional memory.
 
-The terminal shows the first three skipped rows. `<run>.rejected.jsonl` lists each skip once across resumes, with the error and any available file, row number, document ID and field. The CLI exits `0` on completion, even with skipped rows, and `1` on a fatal error.
+`-c N` sets both the starting concurrency and the maximum, overriding the automatic budget. Retryable write errors can reduce concurrency in either mode.
 
-A checkpoint covers only rows written or skipped. `--resume` can replay later writes. Upserts replace documents with the same ID. To retry rows skipped before the checkpoint, correct them and start a new import.
-
-- there is no schema migration: choices that differ from an existing collection's declared fields are rejected
-- an upsert replaces the whole document, so `--exclude` on an existing field clears it
+The terminal shows the five-second transfer rate or the time since the last successful write. The summary counts documents written and rows skipped by this command. Text output includes encoded bytes and retries. `-o json` sends the result to stdout.
 
 ## Exit codes
 
