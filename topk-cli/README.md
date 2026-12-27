@@ -478,15 +478,19 @@ Select an already typed image with `-f page=semantic`. For a data URI or image b
 
 Pending document buffers are bounded by `--batch-bytes × --concurrency`, independently of in-flight writes and source read-ahead. Under pressure, the importer sends individual partial batches to free space.
 
-After confirmation, `Starting import` shows elapsed time until the first write succeeds. The terminal then shows the acknowledged document count, a rolling five-second byte rate, and elapsed time. If five seconds pass without an acknowledgment, the display shows the time since the last successful write.
+The terminal shows the five-second transfer rate or, if writes stall, the time since the last successful write.
 
-Progress and the final text summary count retries scheduled for transient write errors. The summary shows the exact document count and total encoded bytes acknowledged by TopK. With `-o json`, the result goes to stdout.
+The summary counts documents written and rows skipped by this command. Text output includes encoded bytes and retries. `-o json` sends the result to stdout.
 
-If a write times out, the CLI reports the time limit. If an earlier attempt failed, the CLI also shows the last error.
+On timeout, the CLI reports the write deadline and the last error, if any.
 
-By default, a row decoding, conversion, or document-validation failure stops the import. `--continue-on-error` skips these rows. Reader parsing and type-conversion errors stop the import even with `--continue-on-error`. If the destination rejects a batch for document validation, the importer retries its documents individually and skips only those rejected. Connection, authentication, query, and stream failures still stop the import after normal retries.
+By default, the first invalid row stops the import. `--continue-on-error` skips rows that fail decoding, conversion or document validation, including oversized documents. If TopK rejects a batch for validation errors, the CLI retries each document separately.
 
-Summaries count acknowledged writes and skipped rows for the current invocation. Every skipped row is listed once in `<run>.rejected.jsonl` next to the run state, with its row number in source order, document ID, field and error; the terminal shows the first three, and the count and path of the file for the whole run. A run that completes exits `0`, with or without skipped rows; a fatal error exits `1`. If the run state cannot be saved, the import stops. Progress counts acknowledged writes for this invocation. Checkpoints advance only after preceding rows are written or skipped. Skips are final for that run: `--resume` does not revisit checkpointed skips. Resuming an interrupted import can replay writes after its last saved checkpoint; upserts replace documents with the same ID. Use a new import to retry corrected rows.
+The flag cannot skip an unreadable file or a type error that prevents the reader from returning rows. Authentication and checkpoint failures still stop the import, as do connection, query and stream failures after normal retries.
+
+The terminal shows the first three skipped rows. `<run>.rejected.jsonl` lists each skip once across resumes, with the error and any available file, row number, document ID and field. The CLI exits `0` on completion, even with skipped rows, and `1` on a fatal error.
+
+A checkpoint covers only rows written or skipped. `--resume` can replay later writes. Upserts replace documents with the same ID. To retry rows skipped before the checkpoint, correct them and start a new import.
 
 - there is no schema migration: choices that differ from an existing collection's declared fields are rejected
 - an upsert replaces the whole document, so `--exclude` on an existing field clears it
