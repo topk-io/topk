@@ -21,6 +21,13 @@ icon: "history"
 - **SQL**: Expanded supported index and table name lengths, providing greater flexibility when defining schemas.
 - **Platform**: Added new region in GCP (gcp-us-east4-aloe).
 
+## July 2026
+
+- **Features**: Added [`group_by`](https://docs.topk.io/collections/query#group_by) with count, min, max, sum, and mean aggregates to enable facet queries.
+- **Features**: [`Sort`](https://docs.topk.io/sdk/topk-py/query#sort) now supports string fields and multi-field sorting for more flexible result ordering.
+- **Performance**: Distance computation kernel optimizations to speed up dense vector search.
+- **Performance**: Improved multi-tenant isolation with better query execution scheduler.
+
 ## June 2026
 
 - **Features**: Added [`Partitioned Collections`](https://docs.topk.io/sdk/topk-py/index#collection) (Namespaces) for effortless multi-tenancy with fully isolated, on-demand partitions.
