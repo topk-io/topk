@@ -488,7 +488,9 @@ An upsert replaces the whole document with the same ID, so `--exclude` clears an
 
 #### Concurrency and progress
 
-Without `-c`, the CLI starts with one upsert and adjusts concurrency up to 1,024. It budgets 1 GiB for queued and active batches, with room for at least one batch. Source reads, partial batches and copies use additional memory.
+Without `-c`, the CLI starts with one upsert and adjusts concurrency automatically. It limits queued and active batches to the number that fit in 1 GiB at the target batch size, with a minimum of 1 and a maximum of 1,024.
+
+The last document can push each batch past its target, so the batches can exceed 1 GiB in total. Source reads, partial batches and copies use additional memory.
 
 `-c N` fixes the limit at `N` concurrent upserts and overrides the automatic budget. The CLI still retries transient errors with backoff. Only automatic mode reduces concurrency on retries.
 
