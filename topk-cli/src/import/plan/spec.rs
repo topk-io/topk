@@ -26,14 +26,6 @@ pub struct Spec {
     pub limit: Option<u64>,
     #[arg(
         long,
-        value_name = "SHARE/SHARES",
-        help_heading = "Source options",
-        help = "Divide matching files among separate imports: 1/3 selects group 1 of 3.
-Run with 1/3, 2/3, and 3/3 to cover all files without overlap. Files stay whole."
-    )]
-    pub shard: Option<Shard>,
-    #[arg(
-        long,
         value_name = "COLUMN",
         help_heading = "Field options",
         help = "Document ID column; auto-detected when omitted"
@@ -76,8 +68,14 @@ Field names cannot start with _: _lang imports as lang unless renamed."
         help = "Route each row to the partition named by this column"
     )]
     pub partition: Option<String>,
-    #[arg(long, hide = true, default_value = "100", value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(2..))]
-    pub sample_files: usize,
+    #[arg(
+        long,
+        value_name = "SHARE/SHARES",
+        help_heading = "Scaling options",
+        help = "Divide matching files among separate imports: 1/3 selects group 1 of 3.
+Run with 1/3, 2/3, and 3/3 to cover all files without overlap. Files stay whole."
+    )]
+    pub shard: Option<Shard>,
 }
 
 #[derive(Clone, Debug)]

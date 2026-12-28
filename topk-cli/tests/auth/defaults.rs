@@ -1,3 +1,5 @@
+use std::process::ExitCode;
+
 use clap::{Args, Command, FromArgMatches};
 use rstest::rstest;
 use tempfile::TempDir;
@@ -55,7 +57,7 @@ async fn current_and_clear_work_offline() {
     let config = test_config(dir.path());
     config.set_project_id(Some("p1".parse().unwrap())).unwrap();
     let mut out = Vec::new();
-    project::run(
+    let code = project::run(
         config.clone(),
         &project::Args {
             command: project::Command::Current,
@@ -65,11 +67,12 @@ async fn current_and_clear_work_offline() {
     )
     .await
     .unwrap();
+    assert_eq!(code, ExitCode::SUCCESS);
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&out).unwrap()["project_id"],
         "p1"
     );
-    project::run(
+    let code = project::run(
         config.clone(),
         &project::Args {
             command: project::Command::Clear,
@@ -79,6 +82,7 @@ async fn current_and_clear_work_offline() {
     )
     .await
     .unwrap();
+    assert_eq!(code, ExitCode::SUCCESS);
     assert!(config.defaults().unwrap().project_id.is_none());
     let error = project::run(
         config.clone(),

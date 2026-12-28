@@ -329,11 +329,15 @@ async fn untyped_columns_can_be_excluded(ctx: &Ctx) -> Result<(), Error> {
 }
 
 #[rstest_ctx(Ctx)]
-#[case::complete_source(100)]
-#[case::sampled_source(2)]
-async fn renamed_exclusion_conflicts(ctx: &Ctx, #[case] sample: usize) {
+#[case::complete_source(false)]
+#[case::sampled_source(true)]
+async fn renamed_exclusion_conflicts(ctx: &Ctx, #[case] sampled: bool) {
     for _ in 0..3 {
         ctx.src().duck("SELECT 'doc' AS id, 'text' AS raw");
+    }
+    if sampled {
+        ctx.src()
+            .sampled("", 3, "SELECT 'doc' AS id, 'text' AS raw");
     }
     let src = ctx.src().glob("*.parquet");
 
@@ -341,7 +345,7 @@ async fn renamed_exclusion_conflicts(ctx: &Ctx, #[case] sample: usize) {
     let plan = ctx
         .plan(
             &source,
-            spec!("--sample-files {sample} --rename raw=body --exclude raw -f body=text"),
+            spec!("--rename raw=body --exclude raw -f body=text"),
             None,
         )
         .await;

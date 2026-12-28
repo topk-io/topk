@@ -28,23 +28,22 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
         None => config.import_dir(),
     };
 
-    let (run, source, sink, execute) = match args.resume {
+    let execute = args.opts();
+    let (run, source, sink) = match args.resume {
         Some(id) => {
-            let mut run = Run::load(&directory, id).await?;
+            let run = Run::load(&directory, id).await?;
             if run.remove_if_done()? {
                 ui.message(format_args!("run {id}: {} already imported", run.to()))?;
                 return Ok(ExitCode::SUCCESS);
             }
 
-            let (options, execute) = args.opts(Some(run.options()))?;
-            run.set_options(options);
             let uri = run.source(args.source.as_ref().map(AsRef::as_ref), args.format)?;
             let source = connect_source(&config, uri).await?;
             if !ui.confirm(run.to(), run.plan(), true)? {
                 return Ok(ExitCode::SUCCESS);
             }
-            let sink = Destination::open(&config, run.to()).await?;
-            (run, source, sink, execute)
+            let sink = Destination::open(&config, run.to(), execute.max_concurrency()).await?;
+            (run, source, sink)
         }
         None => {
             let mut uri = Uri::parse(
@@ -69,10 +68,9 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
                 None
             };
 
-            let (options, execute) = args.opts(None)?;
             let requested = uri.clone();
             let source = connect_source(&config, uri).await?;
-            source.discover(args.plan.sample_files).await?;
+            source.discover().await?;
             let to = match to {
                 Some(to) => to,
                 None => args.destination(&config).await?,
@@ -88,7 +86,7 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
                 );
             }
 
-            let sink = Destination::open(&config, &to).await?;
+            let sink = Destination::open(&config, &to, execute.max_concurrency()).await?;
             let plan = sink.plan(&source, &args.plan).await?;
             if args.dry_run {
                 ui.plan(&to, &plan)?;
@@ -101,8 +99,8 @@ pub async fn run(config: Config, args: &ImportArgs, output: Output) -> anyhow::R
             if !ui.confirm(&to, &plan, args.yes)? {
                 return Ok(ExitCode::SUCCESS);
             }
-            let run = Run::start(&directory, to, plan, options).await?;
-            (run, source, sink, execute)
+            let run = Run::start(&directory, to, plan).await?;
+            (run, source, sink)
         }
     };
 

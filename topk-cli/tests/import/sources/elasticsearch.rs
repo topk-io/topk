@@ -55,7 +55,7 @@ async fn basic_credentials_reach_server(
         .await;
     let server = tokio::spawn(async move { axum::serve(listener, proxy).await });
 
-    let result = source.discover(1).await;
+    let result = source.discover().await;
     server.abort();
     assert!(server.await.unwrap_err().is_cancelled());
 
@@ -164,7 +164,7 @@ async fn resume_uses_effective_start(
             &plan.scan,
             plan.projection(),
             Some(&resume),
-            opts!(ctx).1.readers,
+            opts!(ctx).readers,
         )
         .await?;
 
@@ -215,7 +215,7 @@ async fn empty_scan_reaches_eof(ctx: &Ctx) -> Result<(), Error> {
         .await?;
 
     let reader = source
-        .scan(&plan.scan, plan.projection(), None, opts!(ctx).1.readers)
+        .scan(&plan.scan, plan.projection(), None, opts!(ctx).readers)
         .await?;
     assert_eq!(reader.start, None);
     let events: Vec<_> = reader.events.try_collect().await?;
@@ -255,7 +255,7 @@ async fn pit_lifetime(
     let plan = ctx.plan(&source, spec!("{flags}"), None).await?;
 
     let mut events = source
-        .scan(&plan.scan, plan.projection(), None, opts!(ctx).1.readers)
+        .scan(&plan.scan, plan.projection(), None, opts!(ctx).readers)
         .await?
         .events;
     assert!(matches!(

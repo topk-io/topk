@@ -551,13 +551,15 @@ async fn reader_failure_cannot_be_skipped(ctx: &Ctx) -> Result<(), Error> {
     let unreadable = ctx.src().raw("rows/b.parquet", "not parquet").to_string();
     ctx.src()
         .file("rows/c.parquet", [doc!("id" => 3, "n" => "3")]);
+    ctx.src()
+        .sampled("rows", 3, "SELECT 1::BIGINT AS id, 'x' AS n");
     let src = ctx.src().glob("rows/*.parquet");
     let source = ctx.connect(src).await;
 
     let outcome = ctx
         .import(
             source,
-            spec!("-f n=int --sample-files 2"),
+            spec!("-f n=int"),
             opts!(ctx, "--continue-on-error --readers 1"),
         )
         .await?
@@ -628,16 +630,10 @@ async fn many_files_import_every_row(ctx: &Ctx) -> Result<(), Error> {
     ids.sort();
     let src = ctx.src().glob("*.parquet");
     let source = ctx.connect(src).await;
+    let mut execute = opts!(ctx, "--readers 3 --batch-bytes 16KiB");
+    execute.readers.chunk_bytes = 8 << 10;
 
-    let outcome = ctx
-        .import(
-            source,
-            spec!(),
-            opts!(ctx, "--readers 3 --chunk-bytes 8KiB --batch-bytes 16KiB"),
-        )
-        .await?
-        .drain()
-        .await?;
+    let outcome = ctx.import(source, spec!(), execute).await?.drain().await?;
 
     assert_eq!(outcome, Outcome::default().success(1800));
     assert_eq!(ctx.dest().ids().await, ids);

@@ -205,7 +205,7 @@ Each import shows the fields it will import and asks before writing. Documents a
 
 <Tip>
   - Add `--dry-run` to see the fields and sample documents without writing anything.
-  - If an import stops, run the `topk import --resume <run-id>` command it prints to continue from its last checkpoint. Writes replace documents with the same `_id`, so starting over is safe too.
+  - If an import stops, run `topk import --resume <run-id>` to continue from its last checkpoint. To keep skipping invalid rows, pass `--continue-on-error` again. Writes replace documents with the same `_id`, so starting over is safe too.
   - To merge per-tenant collections into one collection with a [partition](/concepts#multi-tenancy) per tenant: in the export script, add `"tenant": col.name` to each record. Then in every command, replace `--to <name>` with `--to <COLLECTION>`, the same collection each time, and add `--partition tenant`. The first import creates the collection; later imports must give the fields it declares the same type and index, and other fields are written without a declaration.
 </Tip>
 

@@ -1,4 +1,6 @@
+use std::collections::HashMap;
 use std::error::Error as StdError;
+use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,14 +10,15 @@ use http::header::InvalidHeaderValue;
 use http::{Method, Request as HttpRequest, Version};
 use rstest::rstest;
 use tokio::net::TcpListener;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, OnceCell};
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::body::Body;
 use tonic::transport::{Channel, Endpoint, Server};
 use tonic::{Code, GrpcMethod, Request, Response, Status};
 
 use topk_rs::client::retry::{BackoffConfig, RetryConfig};
-use topk_rs::client::AsyncInterceptor;
+use topk_rs::client::{AsyncInterceptor, MAX_CONCURRENT_STREAMS};
+use topk_rs::proto::v1::control::collection_service_client::CollectionServiceClient;
 use topk_rs::proto::v1::control::collection_service_server::{
     CollectionService, CollectionServiceServer,
 };
@@ -33,7 +36,7 @@ use topk_rs::proto::v1::data::{
 use topk_rs::proto::v1::data::{
     DocumentData, GetRequest, GetResponse, Query, QueryRequest, QueryResponse,
 };
-use topk_rs::{doc, Client, ClientConfig, Error};
+use topk_rs::{create_client, doc, Client, ClientConfig, Error};
 
 struct Interceptor(AtomicUsize);
 
@@ -103,9 +106,19 @@ impl CollectionService for Service {
     }
     async fn get_collection(
         &self,
-        _: Request<GetCollectionRequest>,
+        request: Request<GetCollectionRequest>,
     ) -> Result<Response<GetCollectionResponse>, Status> {
-        Err(Status::unimplemented("unused"))
+        self.0
+            .send(request.remote_addr().unwrap().to_string())
+            .unwrap();
+        // Hold response headers until the test has counted all occupied slots.
+        self.0.closed().await;
+        Ok(Response::new(GetCollectionResponse {
+            collection: Some(Collection {
+                name: request.into_inner().name,
+                ..Default::default()
+            }),
+        }))
     }
     async fn create_collection(
         &self,
@@ -217,6 +230,7 @@ impl QueryService for Service {
 
 struct Fixture {
     channel: Channel,
+    endpoint: Endpoint,
     requests: mpsc::UnboundedReceiver<String>,
     _shutdown: oneshot::Sender<()>,
 }
@@ -224,8 +238,8 @@ struct Fixture {
 impl Fixture {
     async fn new() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint =
-            Endpoint::from_shared(format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let endpoint = Endpoint::from_shared(format!("http://{addr}")).unwrap();
         let (tx, requests) = mpsc::unbounded_channel();
         let (shutdown, stopped) = oneshot::channel::<()>();
         tokio::spawn(async move {
@@ -241,6 +255,7 @@ impl Fixture {
         });
         Self {
             channel: endpoint.connect_lazy(),
+            endpoint,
             requests,
             _shutdown: shutdown,
         }
@@ -266,6 +281,74 @@ impl Fixture {
             self.channel.clone(),
         )
     }
+}
+
+// Use the listener directly. ClientConfig::endpoint prefixes the host with `api.`.
+struct LocalConfig {
+    config: ClientConfig,
+    endpoint: Endpoint,
+}
+
+impl LocalConfig {
+    fn endpoint(&self) -> Result<Endpoint, Error> {
+        Ok(self.endpoint.clone())
+    }
+}
+
+impl Deref for LocalConfig {
+    type Target = ClientConfig;
+
+    fn deref(&self) -> &ClientConfig {
+        &self.config
+    }
+}
+
+#[tokio::test]
+async fn pooled_requests_fill_both_connections() {
+    let mut ctx = Fixture::new().await;
+    let config = LocalConfig {
+        config: ClientConfig::default().with_connections(2),
+        endpoint: ctx.endpoint,
+    };
+    let channel = OnceCell::new();
+
+    let collections = create_client!(CollectionServiceClient, channel, config)
+        .await
+        .unwrap();
+
+    let slots = 2 * MAX_CONCURRENT_STREAMS;
+    let gets = futures::future::try_join_all((0..slots).map(|_| async {
+        let request = GetCollectionRequest {
+            name: "books".into(),
+        };
+
+        collections.clone().get_collection(request).await
+    }));
+
+    let count = async {
+        let mut peers = HashMap::new();
+
+        for _ in 0..slots {
+            let peer = ctx.requests.recv().await.unwrap();
+            *peers.entry(peer).or_insert(0) += 1;
+        }
+
+        ctx.requests.close();
+        Ok(peers)
+    };
+
+    let (_, peers) = tokio::time::timeout(
+        Duration::from_secs(5),
+        futures::future::try_join(gets, count),
+    )
+    .await
+    .expect("the pool did not fill both connections")
+    .unwrap();
+
+    assert_eq!(
+        peers.into_values().collect::<Vec<_>>(),
+        [MAX_CONCURRENT_STREAMS; 2]
+    );
 }
 
 #[tokio::test]

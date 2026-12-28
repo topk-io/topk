@@ -16,9 +16,11 @@ use super::creds::secret;
 use super::read::Query;
 use super::sql::{self, lit, quoted};
 
-/// A glob over more than `sample` json or parquet files is described by `sample`
-/// of them, evenly spread from the first to the last.
-pub async fn discover(file: &File, sample: usize) -> Result<Table, Error> {
+/// A glob over more than this many json or parquet files is described by this many of them,
+/// evenly spread from the first to the last. Columns in the other files still import as read.
+pub const SAMPLE_FILES: usize = 100;
+
+pub async fn discover(file: &File) -> Result<Table, Error> {
     let file = file.clone();
     spawn_blocking(move || -> Result<Table, Error> {
         file.validate()?;
@@ -30,11 +32,11 @@ pub async fn discover(file: &File, sample: usize) -> Result<Table, Error> {
         let mut complete = true;
         let mut relation = sql::read(file.format, format!("'{}'", lit(&file.glob())));
         if matches!(file.format, Format::Json | Format::Parquet) {
-            let (all, sample) = (list(&conn, &file)?, sample.max(2));
+            let all = list(&conn, &file)?;
             ensure!(!all.is_empty(), "reading {from}: No files found");
-            if all.len() > sample {
+            if all.len() > SAMPLE_FILES {
                 complete = false;
-                relation = sql::files(&file, (0..sample).map(|i| all[i * (all.len() - 1) / (sample - 1)].as_str()));
+                relation = sql::files(&file, (0..SAMPLE_FILES).map(|i| all[i * (all.len() - 1) / (SAMPLE_FILES - 1)].as_str()));
             } else {
                 relation = sql::files(&file, all.iter().map(String::as_str));
             }

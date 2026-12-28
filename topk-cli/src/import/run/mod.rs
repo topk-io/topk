@@ -7,7 +7,6 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, LineWriter, Write};
-use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
@@ -19,7 +18,6 @@ use futures::future::Either;
 use futures::stream::LocalBoxStream;
 use futures::{Stream, StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
-use serde_with::{serde_as, FromInto};
 use tracing::{info, warn};
 
 use crate::client::RetryConfig;
@@ -33,12 +31,13 @@ use crate::storage;
 use input::{Input, Item};
 use positions::Positions;
 pub use uuid::Uuid as RunId;
-pub use window::Aimd;
-use window::Window;
+use window::{Aimd, Window};
 pub use writes::WriteProgress;
 use writes::Writes;
 
 const DEFAULT_CONCURRENCY: usize = 1024;
+/// Nominal document bytes that the default concurrency keeps queued or in flight.
+const WRITE_BUFFER: u64 = 1 << 30;
 
 pub struct Run {
     pub id: RunId,
@@ -49,16 +48,10 @@ pub struct Run {
 
 impl Run {
     /// Acquires the run lock. The execution stream saves the first checkpoint.
-    pub async fn start(
-        directory: &Path,
-        to: To,
-        plan: Plan,
-        options: RunOptions,
-    ) -> Result<Run, Error> {
+    pub async fn start(directory: &Path, to: To, plan: Plan) -> Result<Run, Error> {
         let state = State {
             to,
             plan: Arc::new(plan),
-            options,
             progress: None,
         };
         let id = RunId::new_v4();
@@ -106,14 +99,6 @@ impl Run {
 
     pub fn plan(&self) -> &Plan {
         &self.state.plan
-    }
-
-    pub fn options(&self) -> RunOptions {
-        self.state.options
-    }
-
-    pub fn set_options(&mut self, options: RunOptions) {
-        self.state.options = options;
     }
 
     pub fn resumed_after(&self) -> Option<u64> {
@@ -175,17 +160,15 @@ impl Run {
             yield Event::Started { run: self.id, rejected_path: rejected.path.clone(), resumed_after };
 
             let started = Instant::now();
-            let options = self.options();
-            let concurrency = (options.write_buffer / options.batch_bytes)
-                .min(options.concurrency.unwrap_or(DEFAULT_CONCURRENCY) as u64) as usize;
+            let concurrency = opts.max_concurrency();
             let consumed = resumed_after.unwrap_or(0);
             let mut positions = Positions::after(self.state.resumed());
-            info!(run = %self.id, to = %self.state.to, consumed, ?options, concurrency, mappers = opts.readers.count, "import started");
+            info!(run = %self.id, to = %self.state.to, consumed, ?opts, concurrency, "import started");
             sink.prepare(&plan).await?;
-            let mut input = Input::new(reader.events, Arc::clone(&plan), options.batch_bytes, concurrency, opts.readers.count, options.continue_on_error);
+            let mut input = Input::new(reader.events, Arc::clone(&plan), opts.batch_bytes, concurrency, opts.readers.count, opts.continue_on_error);
             let mut writes = Writes::new(
-                Window::new(opts.window, concurrency),
-                options.continue_on_error,
+                Window::new(opts.concurrency.is_none().then(Aimd::default), concurrency),
+                opts.continue_on_error,
                 opts.retry,
                 status,
             );
@@ -274,27 +257,27 @@ impl Drop for Run {
     }
 }
 
-/// Run settings saved for the next resume.
-#[serde_as]
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RunOptions {
-    /// Nominal document bytes retained for queued and active writes.
-    #[serde_as(deserialize_as = "FromInto<NonZeroU64>")]
-    pub write_buffer: u64,
-    /// Most upserts in flight, within the byte window.
-    #[serde_as(deserialize_as = "Option<FromInto<NonZeroUsize>>")]
-    pub concurrency: Option<usize>,
-    #[serde_as(deserialize_as = "FromInto<NonZeroU64>")]
-    pub batch_bytes: u64,
+/// How one invocation runs.
+#[derive(Clone, Copy, Debug)]
+pub struct ExecuteOpts {
+    /// Skip invalid rows instead of stopping.
     pub continue_on_error: bool,
+    /// Target document bytes per partition batch.
+    pub batch_bytes: u64,
+    /// Upserts in flight; the window adapts when unset. See [`ExecuteOpts::max_concurrency`].
+    pub concurrency: Option<usize>,
+    pub retry: RetryConfig,
+    pub readers: Readers,
 }
 
-#[derive(Clone, Copy)]
-pub struct ExecuteOpts {
-    pub retry: RetryConfig,
-    pub window: Aimd,
-    pub readers: Readers,
+impl ExecuteOpts {
+    /// Most batches queued or in flight: `concurrency`, or else as many as [`WRITE_BUFFER`]
+    /// holds, at least one and at most [`DEFAULT_CONCURRENCY`].
+    pub fn max_concurrency(&self) -> usize {
+        let budget = (WRITE_BUFFER / self.batch_bytes).max(1);
+        self.concurrency
+            .unwrap_or(budget.min(DEFAULT_CONCURRENCY as u64) as usize)
+    }
 }
 
 /// The events of an import. Polling it performs the import.
@@ -388,7 +371,6 @@ pub enum Event {
 struct State {
     to: To,
     plan: Arc<Plan>,
-    options: RunOptions,
     progress: Option<Progress>,
 }
 

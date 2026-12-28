@@ -199,7 +199,7 @@ test-cli:
     # a real layer, not rust+CARGO's cache mount: WITH DOCKER below cannot read that.
     RUN --mount=type=cache,target=/root/.cargo/registry \
         --mount=type=cache,target=/root/.cargo/git \
-        cargo nextest run -p topk-cli --all-features --no-run && sccache --show-stats
+        cargo nextest run -p topk-cli --all-features --all-targets --no-run && sccache --show-stats
 
     ARG --required region
     ARG --required host
