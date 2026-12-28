@@ -80,9 +80,8 @@ pub enum Destination {
 }
 
 impl Destination {
-    /// Opens `to` without creating it; an existing collection's schema is read. Writes get
-    /// enough connections for `writes` requests in flight.
-    pub async fn open(config: &Config, to: &To, writes: usize) -> Result<Self, Error> {
+    /// Reads the schema if the collection exists and sizes the write pool for `max_concurrency`.
+    pub async fn open(config: &Config, to: &To, max_concurrency: usize) -> Result<Self, Error> {
         Ok(match to {
             To::Collection { scope, name } | To::Web { scope, name } => {
                 let client = config.data_client(scope.project_id.clone(), &scope.region)?;
@@ -91,18 +90,20 @@ impl Destination {
                     Err(topk_rs::Error::CollectionNotFound) => None,
                     Err(error) => return Err(error.into()),
                 };
-                let writes = {
+
+                let config = {
                     let config = client.config().clone();
                     let retry = RetryConfig {
                         max_retries: 0,
                         ..config.retry_config().clone()
                     };
-                    Client::new(
-                        config
-                            .with_retry_config(retry)
-                            .with_connections(writes.div_ceil(MAX_CONCURRENT_STREAMS)),
-                    )
+
+                    config
+                        .with_retry_config(retry)
+                        .with_connections(max_concurrency.div_ceil(MAX_CONCURRENT_STREAMS))
                 };
+                let writes = Client::new(config);
+
                 let topk = Topk {
                     client,
                     writes,

@@ -24,10 +24,10 @@ impl Ctx {
 }
 
 impl<'a> Dest<'a> {
-    pub async fn sink(&self, writes: usize) -> Result<Destination, Error> {
+    pub async fn sink(&self, max_concurrency: usize) -> Result<Destination, Error> {
         let remote = self.ctx.remote().await;
         let to = self.ctx.to().await;
-        Destination::open(&remote.config, &to, writes).await
+        Destination::open(&remote.config, &to, max_concurrency).await
     }
 
     pub fn partition(self, name: &'a str) -> Self {
