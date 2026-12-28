@@ -10,7 +10,7 @@ use tokio::time::timeout;
 use topk::auth::{Auth, OAuthConfig};
 
 use super::common::{
-    config_with, host, jwt, response, seed, tenant_dir, AuthTestContext, Server, ACCESS_TOKEN,
+    config_with, host, jwt, response, seed, session_dir, AuthTestContext, Server, ACCESS_TOKEN,
 };
 
 #[test_context(AuthTestContext)]
@@ -37,8 +37,10 @@ async fn concurrent_refresh_happens_once_and_preserves_refresh_token(ctx: &mut A
     );
     assert!(ctx.server.requests.try_recv().is_err());
     let credentials: toml::Table = toml::from_str(
-        &read_to_string(tenant_dir(ctx.dir.path(), &ctx.server.url).join("credentials.toml"))
-            .unwrap(),
+        &read_to_string(
+            session_dir(ctx.dir.path(), &ctx.server.url, &host()).join("credentials.toml"),
+        )
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(credentials["refresh_token"].as_str(), Some("refresh"));
@@ -97,7 +99,7 @@ async fn logout_removes_session_when_revocation_fails(ctx: &mut AuthTestContext)
     seed(&auth).await;
     ctx.server.auth(ctx.dir.path()).logout().await.unwrap();
     assert!(ctx.server.revocations.try_recv().is_ok());
-    assert!(!tenant_dir(ctx.dir.path(), &ctx.server.url)
+    assert!(!session_dir(ctx.dir.path(), &ctx.server.url, &host())
         .join("credentials.toml")
         .exists());
 }
@@ -145,7 +147,7 @@ async fn invalid_grant_clears_session_and_other_errors_preserve_it(ctx: &mut Aut
         assert!(format!("{error:#}").contains(message));
         ctx.server.request().await;
         assert_eq!(
-            tenant_dir(ctx.dir.path(), &ctx.server.url)
+            session_dir(ctx.dir.path(), &ctx.server.url, &host())
                 .join("credentials.toml")
                 .exists(),
             retained
@@ -169,7 +171,7 @@ async fn request_timeout_releases_refresh_lock_and_preserves_session(ctx: &mut A
         .unwrap()
         .unwrap();
     assert!(result.is_err());
-    assert!(tenant_dir(ctx.dir.path(), &ctx.server.url)
+    assert!(session_dir(ctx.dir.path(), &ctx.server.url, &host())
         .join("credentials.toml")
         .exists());
     timeout(
@@ -216,7 +218,7 @@ async fn session_survives_reopening_and_logout_removes_it(ctx: &mut AuthTestCont
     let reopened = ctx.server.auth(ctx.dir.path());
     assert_eq!(reopened.access_token().await.unwrap(), ACCESS_TOKEN);
     reopened.logout().await.unwrap();
-    assert!(!tenant_dir(ctx.dir.path(), &ctx.server.url)
+    assert!(!session_dir(ctx.dir.path(), &ctx.server.url, &host())
         .join("credentials.toml")
         .exists());
 }
@@ -253,8 +255,10 @@ async fn login_replaces_the_session_for_the_same_issuer(ctx: &mut AuthTestContex
         .to_string()
         .contains("authentication configuration mismatch"));
     let record: toml::Table = toml::from_str(
-        &read_to_string(tenant_dir(ctx.dir.path(), &ctx.server.url).join("credentials.toml"))
-            .unwrap(),
+        &read_to_string(
+            session_dir(ctx.dir.path(), &ctx.server.url, &host()).join("credentials.toml"),
+        )
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(
@@ -271,7 +275,7 @@ async fn login_replaces_the_session_for_the_same_issuer(ctx: &mut AuthTestContex
         .unwrap()
         .contains("token"));
 
-    let mut files: Vec<_> = read_dir(tenant_dir(ctx.dir.path(), &ctx.server.url))
+    let mut files: Vec<_> = read_dir(session_dir(ctx.dir.path(), &ctx.server.url, &host()))
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
         .collect();
@@ -280,7 +284,7 @@ async fn login_replaces_the_session_for_the_same_issuer(ctx: &mut AuthTestContex
 
     // Logout removes the current session even when invoked with the old configuration.
     ctx.server.auth(ctx.dir.path()).logout().await.unwrap();
-    assert!(!tenant_dir(ctx.dir.path(), &ctx.server.url)
+    assert!(!session_dir(ctx.dir.path(), &ctx.server.url, &host())
         .join("credentials.toml")
         .exists());
     assert_eq!(
@@ -316,8 +320,10 @@ async fn file_storage_handles_large_sessions(ctx: &mut AuthTestContext) {
         seed(&ctx.server.auth(ctx.dir.path())).await;
         assert_eq!(auth.access_token().await.unwrap(), access_token);
         let session: toml::Table = toml::from_str(
-            &read_to_string(tenant_dir(ctx.dir.path(), &ctx.server.url).join("credentials.toml"))
-                .unwrap(),
+            &read_to_string(
+                session_dir(ctx.dir.path(), &ctx.server.url, &host()).join("credentials.toml"),
+            )
+            .unwrap(),
         )
         .unwrap();
         assert_eq!(
@@ -326,7 +332,7 @@ async fn file_storage_handles_large_sessions(ctx: &mut AuthTestContext) {
         );
     }
     ctx.server.auth(ctx.dir.path()).logout().await.unwrap();
-    assert!(!tenant_dir(ctx.dir.path(), &ctx.server.url)
+    assert!(!session_dir(ctx.dir.path(), &ctx.server.url, &host())
         .join("credentials.toml")
         .exists());
 }
@@ -334,14 +340,15 @@ async fn file_storage_handles_large_sessions(ctx: &mut AuthTestContext) {
 #[test_context(AuthTestContext)]
 #[tokio::test]
 async fn logout_removes_malformed_credentials(ctx: &mut AuthTestContext) {
-    let credentials_path = tenant_dir(ctx.dir.path(), &ctx.server.url).join("credentials.toml");
+    let credentials_path =
+        session_dir(ctx.dir.path(), &ctx.server.url, &host()).join("credentials.toml");
     std::fs::create_dir_all(credentials_path.parent().unwrap()).unwrap();
     write(&credentials_path, "existing credentials").unwrap();
     for _ in 0..2 {
         ctx.server.auth(ctx.dir.path()).logout().await.unwrap();
     }
     assert!(!credentials_path.exists());
-    assert!(tenant_dir(ctx.dir.path(), &ctx.server.url)
+    assert!(session_dir(ctx.dir.path(), &ctx.server.url, &host())
         .join("session.lock")
         .exists());
 }
@@ -372,7 +379,7 @@ async fn file_storage_supports_login_refresh_and_logout(ctx: &mut AuthTestContex
     assert!(!read_to_string(ctx.dir.path().join("config.toml"))
         .unwrap()
         .contains("token"));
-    assert!(tenant_dir(ctx.dir.path(), &ctx.server.url)
+    assert!(session_dir(ctx.dir.path(), &ctx.server.url, &host())
         .join("credentials.toml")
         .exists());
 
@@ -402,8 +409,10 @@ async fn file_storage_supports_login_refresh_and_logout(ctx: &mut AuthTestContex
     assert!(request.contains("grant_type=refresh_token"));
     assert!(request.contains(&format!("refresh_token={refresh_token}")));
     let session: toml::Table = toml::from_str(
-        &read_to_string(tenant_dir(ctx.dir.path(), &ctx.server.url).join("credentials.toml"))
-            .unwrap(),
+        &read_to_string(
+            session_dir(ctx.dir.path(), &ctx.server.url, &host()).join("credentials.toml"),
+        )
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(session["refresh_token"].as_str(), Some("rotated-refresh"));
@@ -418,7 +427,7 @@ async fn file_storage_supports_login_refresh_and_logout(ctx: &mut AuthTestContex
         .unwrap_err()
         .to_string()
         .contains("not logged in"));
-    assert!(!tenant_dir(ctx.dir.path(), &ctx.server.url)
+    assert!(!session_dir(ctx.dir.path(), &ctx.server.url, &host())
         .join("credentials.toml")
         .exists());
     assert_eq!(
@@ -480,10 +489,10 @@ async fn logout_only_removes_the_current_issuer_session(ctx: &mut AuthTestContex
         second_auth.access_token().await.unwrap(),
         jwt("second-access")
     );
-    assert!(tenant_dir(ctx.dir.path(), &ctx.server.url)
+    assert!(session_dir(ctx.dir.path(), &ctx.server.url, &host())
         .join("session.lock")
         .exists());
-    assert!(tenant_dir(ctx.dir.path(), &second.url)
+    assert!(session_dir(ctx.dir.path(), &second.url, &host())
         .join("credentials.toml")
         .exists());
 }
@@ -532,8 +541,10 @@ async fn refreshing_one_issuer_does_not_block_another(ctx: &mut AuthTestContext)
     assert_eq!(refresh.await.unwrap().unwrap(), ACCESS_TOKEN);
     for (server, token) in [(&ctx.server, "first-rotated"), (&second, "second-rotated")] {
         let credentials: toml::Table = toml::from_str(
-            &read_to_string(tenant_dir(ctx.dir.path(), &server.url).join("credentials.toml"))
-                .unwrap(),
+            &read_to_string(
+                session_dir(ctx.dir.path(), &server.url, &host()).join("credentials.toml"),
+            )
+            .unwrap(),
         )
         .unwrap();
         assert_eq!(credentials["refresh_token"].as_str(), Some(token));

@@ -201,3 +201,9 @@ pub fn tenant_dir(config_dir: &Path, issuer: &Url) -> PathBuf {
         .join("profiles/default/tenants")
         .join(format!("{:x}", Sha256::digest(issuer.as_str().as_bytes())))
 }
+
+pub fn session_dir(config_dir: &Path, issuer: &Url, host: &Host) -> PathBuf {
+    tenant_dir(config_dir, issuer)
+        .join("hosts")
+        .join(host.session_key())
+}

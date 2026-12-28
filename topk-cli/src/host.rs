@@ -1,6 +1,7 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 pub const DEFAULT_HOST: &str = "topk.io";
 
@@ -45,10 +46,14 @@ impl From<HostArgs> for Host {
 }
 
 impl Host {
-    pub fn key(&self) -> String {
+    pub fn defaults_key(&self) -> String {
         let mut hasher = DefaultHasher::new();
         self.hash(&mut hasher);
         format!("{:x}", hasher.finish())
+    }
+
+    pub fn session_key(&self) -> String {
+        format!("{:x}", Sha256::digest(self.api_url()))
     }
 
     pub fn api_url(&self) -> String {

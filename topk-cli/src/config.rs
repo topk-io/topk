@@ -100,6 +100,16 @@ impl Profile {
         };
         Ok(Self { host, oauth })
     }
+
+    fn tenant_dir(&self) -> PathBuf {
+        PathBuf::from("tenants").join(self.oauth.issuer_key())
+    }
+
+    fn session_dir(&self) -> PathBuf {
+        self.tenant_dir()
+            .join("hosts")
+            .join(self.host.session_key())
+    }
 }
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -158,6 +168,7 @@ impl Config {
     }
 
     pub async fn login(&self, session: Session) -> Result<()> {
+        self.clear_legacy_session().await?;
         self.session().await?.save(session)?;
         // Clear cached access tokens
         self.access_tokens().clear()?;
@@ -188,18 +199,38 @@ impl Config {
     }
 
     pub async fn logout(&self) -> Result<Option<Session>> {
+        self.clear_legacy_session().await?;
         let store = self.session().await?;
         // Corrupt credentials are still removed
         let session = store.load().ok().flatten();
         store.delete()?;
         self.access_tokens().clear()?;
-        let mut raw = self.raw.clone();
-        raw.profiles.remove(&self.active_profile);
-        if raw.selected_profile.as_ref() == Some(&self.active_profile) {
-            raw.selected_profile = None;
+
+        // Preserve the saved profile when a host or issuer override targets another session.
+        let saved = self.raw.profiles.get(&self.active_profile);
+        if saved.is_none_or(|profile| profile.session_dir() == self.profile.session_dir()) {
+            let mut raw = self.raw.clone();
+            raw.profiles.remove(&self.active_profile);
+            if raw.selected_profile.as_ref() == Some(&self.active_profile) {
+                raw.selected_profile = None;
+            }
+            self.save(&raw)?;
         }
-        self.save(&raw)?;
         Ok(session)
+    }
+
+    async fn clear_legacy_session(&self) -> Result<()> {
+        let tenant = self.profile_dir().join(self.profile.tenant_dir());
+        let credentials = tenant.join("credentials.toml");
+        let tokens = AccessTokens {
+            dir: tenant.join("projects"),
+        };
+        if credentials.try_exists()? || tokens.tokens_dir().try_exists()? {
+            let _lock = lock(tenant.join("session.lock")).await?;
+            remove(&credentials)?;
+            tokens.clear()?;
+        }
+        Ok(())
     }
 
     pub async fn session(&self) -> Result<LockedSession<'_>> {
@@ -211,7 +242,7 @@ impl Config {
 
     pub fn access_tokens(&self) -> AccessTokens {
         AccessTokens {
-            dir: self.tenant_dir().join("projects"),
+            dir: self.session_dir().join("projects"),
         }
     }
 
@@ -305,24 +336,22 @@ impl Config {
     }
 
     fn defaults_file(&self) -> PathBuf {
-        self.tenant_dir()
+        self.profile_dir()
+            .join(self.profile.tenant_dir())
             .join("defaults")
-            .join(format!("{}.toml", self.profile.host.key()))
+            .join(format!("{}.toml", self.profile.host.defaults_key()))
     }
 
-    /// Everything scoped to this issuer's session lives here.
-    fn tenant_dir(&self) -> PathBuf {
-        self.profile_dir()
-            .join("tenants")
-            .join(self.profile.oauth.issuer_key())
+    fn session_dir(&self) -> PathBuf {
+        self.profile_dir().join(self.profile.session_dir())
     }
 
     fn credentials_file(&self) -> PathBuf {
-        self.tenant_dir().join("credentials.toml")
+        self.session_dir().join("credentials.toml")
     }
 
     fn session_lock_file(&self) -> PathBuf {
-        self.tenant_dir().join("session.lock")
+        self.session_dir().join("session.lock")
     }
 }
 

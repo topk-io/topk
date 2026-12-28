@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
+use rstest::rstest;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot, Mutex};
@@ -15,6 +16,7 @@ use tonic::{Request, Response, Status};
 
 use topk::auth::{Auth, OAuthConfig};
 use topk::client::{AccessTokenProvider, Error as ClientError, ManagementClient};
+use topk::host::Host;
 use topk::management::proto::data_plane_service_server::{
     DataPlaneService, DataPlaneServiceServer,
 };
@@ -31,7 +33,8 @@ use topk_rs::proto::v1::data::{
 use topk_rs::{doc, Client, ClientConfig, Error};
 
 use super::common::{
-    config_with, host, jwt, response, seed, tenant_dir, Server as OAuthServer, ACCESS_TOKEN,
+    config_with, host, jwt, response, seed, session_dir, tenant_dir, Server as OAuthServer,
+    ACCESS_TOKEN,
 };
 
 type Reply = Result<MintAccessTokenResponse, Status>;
@@ -222,7 +225,7 @@ impl Fixture {
     fn credentials(&self) -> toml::Table {
         toml::from_str(
             &std::fs::read_to_string(
-                tenant_dir(self.dir.path(), &self.oauth.url).join("credentials.toml"),
+                session_dir(self.dir.path(), &self.oauth.url, &host()).join("credentials.toml"),
             )
             .unwrap(),
         )
@@ -242,7 +245,7 @@ impl Fixture {
     }
 
     fn projects_dir(&self) -> PathBuf {
-        tenant_dir(self.dir.path(), &self.oauth.url).join("projects")
+        session_dir(self.dir.path(), &self.oauth.url, &host()).join("projects")
     }
 
     async fn request(&mut self, project: &str) {
@@ -256,11 +259,102 @@ impl Fixture {
     }
 }
 
+#[rstest]
+#[case::other_host("other.test", true)]
+#[case::other_scheme("topk.test", false)]
+#[case::other_port("topk.test:8443", true)]
+#[tokio::test]
+async fn another_host_with_the_same_issuer_starts_logged_out(
+    #[case] name: &str,
+    #[case] https: bool,
+) {
+    let mut ctx = Fixture::new().await;
+    ctx.login(3600).await;
+    ctx.reply("minted", 3600);
+    ctx.provider("p1").token().await.unwrap();
+    ctx.request("p1").await;
+
+    let other = config_with(
+        Host {
+            host: name.into(),
+            https,
+        },
+        ctx.oauth.config(),
+        ctx.dir.path().to_owned(),
+    );
+    assert!(other.access_tokens().load("p1").unwrap().is_none());
+    let auth = Auth::new(other).unwrap();
+    assert!(auth
+        .access_token()
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("not logged in"));
+    auth.logout().await.unwrap();
+
+    assert_eq!(
+        ctx.oauth.auth(ctx.dir.path()).access_token().await.unwrap(),
+        ACCESS_TOKEN
+    );
+    let config = config_with(host(), ctx.oauth.config(), ctx.dir.path().to_owned());
+    assert_eq!(
+        config.access_tokens().load("p1").unwrap().unwrap().token,
+        "minted"
+    );
+}
+
+#[rstest]
+#[case::login(true)]
+#[case::logout(false)]
+#[tokio::test]
+async fn legacy_session_is_ignored_and_cleaned_up(#[case] login: bool) {
+    let mut ctx = Fixture::new().await;
+    ctx.login(3600).await;
+    ctx.reply("legacy", 3600);
+    ctx.provider("p1").token().await.unwrap();
+    ctx.request("p1").await;
+
+    // Recreate the issuer-only layout used by older CLI versions.
+    let tenant = tenant_dir(ctx.dir.path(), &ctx.oauth.url);
+    let session = session_dir(ctx.dir.path(), &ctx.oauth.url, &host());
+    for name in ["credentials.toml", "session.lock", "projects"] {
+        std::fs::rename(session.join(name), tenant.join(name)).unwrap();
+    }
+    let config = config_with(host(), ctx.oauth.config(), ctx.dir.path().to_owned());
+    assert!(config.session().await.unwrap().load().unwrap().is_none());
+    assert!(config.access_tokens().load("p1").unwrap().is_none());
+
+    if login {
+        ctx.login(3600).await;
+        assert_eq!(
+            ctx.oauth.auth(ctx.dir.path()).access_token().await.unwrap(),
+            ACCESS_TOKEN
+        );
+    } else {
+        let auth = Auth::new(config).unwrap();
+        let lock = std::fs::File::open(tenant.join("session.lock")).unwrap();
+        lock.lock().unwrap();
+        assert!(timeout(Duration::from_millis(100), auth.logout())
+            .await
+            .is_err());
+        assert!(tenant.join("credentials.toml").exists());
+        assert!(tenant.join("projects/tokens/p1.toml").exists());
+        drop(lock);
+        auth.logout().await.unwrap();
+    }
+    assert!(!tenant.join("credentials.toml").exists());
+    assert!(!tenant.join("projects/tokens").exists());
+    assert!(tenant.join("session.lock").exists());
+    assert!(tenant.join("projects/locks/p1.lock").exists());
+    assert!(ctx.oauth.revocations.try_recv().is_err());
+}
+
 #[tokio::test]
 async fn cache_mints_once_and_renews_early() {
     let mut ctx = Fixture::new().await;
     ctx.login(3600).await;
-    let credentials_path = tenant_dir(ctx.dir.path(), &ctx.oauth.url).join("credentials.toml");
+    let credentials_path =
+        session_dir(ctx.dir.path(), &ctx.oauth.url, &host()).join("credentials.toml");
     let credentials = std::fs::read(&credentials_path).unwrap();
     ctx.reply("one", 3600);
     let jobs: Vec<_> = (0..12)

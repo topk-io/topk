@@ -10,12 +10,16 @@ use url::Url;
 
 use topk::scope::ScopeArgs;
 
-use super::common::{tenant_dir, test_config};
+use super::common::{args, session_dir, test_config};
 
 const AUTH_ISSUER: &str = "https://auth.example.test/";
 
-fn tenant_path(dir: &TempDir) -> PathBuf {
-    tenant_dir(&dir.path().join("topk"), &Url::parse(AUTH_ISSUER).unwrap())
+fn session_path(dir: &TempDir) -> PathBuf {
+    session_dir(
+        &dir.path().join("topk"),
+        &Url::parse(AUTH_ISSUER).unwrap(),
+        &args(&["test"]).host.into(),
+    )
 }
 
 fn command(dir: &TempDir) -> Command {
@@ -57,12 +61,12 @@ fn logout_of_missing_session_is_idempotent_across_configurations() {
             .status
             .success());
     }
-    assert!(!tenant_path(&dir).join("credentials.toml").exists());
+    assert!(!session_path(&dir).join("credentials.toml").exists());
     assert_eq!(
         std::fs::read_to_string(dir.path().join("topk/config.toml")).unwrap(),
         "[profiles]\n"
     );
-    assert!(tenant_path(&dir).join("session.lock").exists());
+    assert!(session_path(&dir).join("session.lock").exists());
 }
 
 #[tokio::test]
@@ -85,7 +89,7 @@ async fn no_browser_prints_login_url_without_saving_credentials() {
     child.wait().await.unwrap();
     assert!(line.contains("Open this URL"), "{line}");
     assert!(!dir.path().join("topk/config.toml").exists());
-    assert!(!tenant_path(&dir).join("credentials.toml").exists());
+    assert!(!session_path(&dir).join("credentials.toml").exists());
 }
 
 #[cfg(target_os = "linux")]
@@ -120,7 +124,7 @@ async fn login_asks_for_the_login_code_when_browser_fails_to_open() {
     child.kill().await.unwrap();
     child.wait().await.unwrap();
     assert!(output.contains("Failed opening a web browser"), "{output}");
-    assert!(!tenant_path(&dir).join("credentials.toml").exists());
+    assert!(!session_path(&dir).join("credentials.toml").exists());
 }
 
 #[test]
@@ -148,7 +152,7 @@ fn invalid_authentication_configuration_is_rejected_during_parsing() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
-    assert!(!tenant_path(&dir).join("credentials.toml").exists());
+    assert!(!session_path(&dir).join("credentials.toml").exists());
 }
 
 #[test]
@@ -170,7 +174,7 @@ fn logout_without_a_session_cleans_up_legacy_api_key() {
         );
     }
     assert_eq!(std::fs::read_to_string(path).unwrap(), "[profiles]\n");
-    assert!(tenant_path(&dir).join("session.lock").exists());
+    assert!(session_path(&dir).join("session.lock").exists());
 }
 
 #[test]
@@ -269,10 +273,10 @@ async fn endpoint_authenticates_with_the_project() {
 #[test]
 fn logout_clears_access_tokens() {
     let dir = TempDir::new().unwrap();
-    let tokens = tenant_path(&dir).join("projects").join("tokens");
+    let tokens = session_path(&dir).join("projects").join("tokens");
     std::fs::create_dir_all(&tokens).unwrap();
     std::fs::write(
-        tenant_path(&dir).join("credentials.toml"),
+        session_path(&dir).join("credentials.toml"),
         "account credentials",
     )
     .unwrap();
@@ -283,7 +287,7 @@ fn logout_clears_access_tokens() {
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    assert!(!tenant_path(&dir).join("credentials.toml").exists());
+    assert!(!session_path(&dir).join("credentials.toml").exists());
     assert!(!tokens.exists());
 }
 
