@@ -124,9 +124,10 @@ impl ClientConfig {
         self
     }
 
-    /// Spreads requests over `connections` HTTP/2 connections, each carrying at most
-    /// [`MAX_CONCURRENT_STREAMS`](super::MAX_CONCURRENT_STREAMS); further requests wait in the
-    /// client. The default, 1, sends every request over one connection without that limit.
+    /// Spreads requests over `connections` HTTP/2 connections. With multiple connections,
+    /// each allows up to [`MAX_CONCURRENT_STREAMS`](super::MAX_CONCURRENT_STREAMS) requests
+    /// awaiting response headers. A response can keep streaming after its slot is free.
+    /// The default is one connection without this client limit. Zero fails on first use.
     pub fn with_connections(mut self, connections: usize) -> Self {
         self.connections = connections;
         self

@@ -29,9 +29,8 @@ pub const MAX_ENCODING_MESSAGE_SIZE: usize = 512 * 1024 * 1024; // 512MB
 // request config
 pub const MAX_HEADER_LIST_SIZE: u32 = 1024 * 64; // 64KB
 
-// (client) concurrent requests per connection when a client spreads over several; RFC 9113
-// (section 6.5.2) recommends that servers allow at least 100, AWS load balancers allow 128 and
-// Google's allow 100
+/// Maximum requests awaiting response headers per connection in a pool.
+/// RFC 9113 section 6.5.2 recommends that servers allow at least 100 concurrent streams.
 pub const MAX_CONCURRENT_STREAMS: usize = 100;
 
 // (client) keepalive config; GCP's load balancer sends GOAWAY too_many_pings at a 10s interval
@@ -138,7 +137,7 @@ macro_rules! create_client {
                         .initial_connection_window_size(32 * 1024 * 1024); // 32MB
                     match $config.connections() {
                         1 => Ok(endpoint.connect().await?),
-                        // The balancer picks among connections below their stream limit.
+                        // The balancer picks among connections with a free request slot.
                         connections => {
                             let (channel, changes) =
                                 tonic::transport::Channel::balance_channel(connections);

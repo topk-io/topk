@@ -65,7 +65,7 @@ async fn test_zero_connections_is_rejected() {
 
 #[test_context(ProjectTestContext)]
 #[tokio::test]
-async fn test_requests_spread_over_connections(ctx: &mut ProjectTestContext) {
+async fn test_pooled_requests_complete(ctx: &mut ProjectTestContext) {
     let name = ctx.wrap("spread");
     ctx.client
         .collections()
@@ -75,7 +75,7 @@ async fn test_requests_spread_over_connections(ctx: &mut ProjectTestContext) {
     let client = Client::new(ctx.client.config().clone().with_connections(2));
     let collections = client.collections();
 
-    // More requests than the connections carry, so some wait in the client.
+    // Submit more requests than the pool has slots.
     let gets = (0..2 * MAX_CONCURRENT_STREAMS + 1).map(|_| collections.get(&name));
     let gets = futures::future::try_join_all(gets).await.unwrap();
 
