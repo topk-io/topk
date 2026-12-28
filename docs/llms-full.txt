@@ -12,6 +12,31 @@ URL: https://docs.topk.io/introduction
 
 TopK is a **hybrid retrieval engine** built on object storage for **10x lower cost** and **massive scale**. It supports dense/sparse vector search, multi-vector retrieval, powerful filtering, custom ranking, and managed inference in one API.
 
+Documents are stored in collections, where you choose which fields to index. A single query can combine multiple search methods, apply metadata filters, and rank results using a custom expression.
+
+#### What can you index?
+
+<CardGroup cols={1}>
+  <Card title="Semantic index" icon="brain" horizontal href="/collections/manage#semantic-index">
+    TopK generates embeddings for text and images. Text fields also support keyword search by default.
+  </Card>
+  <Card title="Keyword index" icon="text-search" horizontal href="/collections/manage#keyword-index">
+    Search text for required and optional terms and rank matches with BM25.
+  </Card>
+  <Card title="Vector index" icon="waypoints" horizontal href="/collections/manage#vector-index">
+    Search dense, sparse, or binary vectors using your own embeddings.
+  </Card>
+  <Card title="Multi-vector index" icon="layers" horizontal href="/collections/manage#multi-vector-index">
+    Index a matrix of embeddings for multi-vector search.
+  </Card>
+  <Card title="N-gram index" icon="regex" horizontal href="/collections/manage#ngram-index">
+    Search code, logs, and documents using regex or substring matching.
+  </Card>
+  <Card title="Metadata fields" icon="tags" horizontal href="/collections/query#metadata-filtering">
+    Filter and rank results using any metadata field.
+  </Card>
+</CardGroup>
+
 #### Get Started
 <Info>
   **Prerequisites**
@@ -23,6 +48,16 @@ TopK is a **hybrid retrieval engine** built on object storage for **10x lower co
 ##### Hybrid Search
 Simple example to get you started with TopK. Check out our [guides](/guides) for more complex examples.
 <HybridSearchQuickstart />
+
+#### How is TopK built?
+
+TopK stores documents and indexes in object storage to keep storage costs low as collections grow. Frequently accessed data is cached in memory and on disk for fast retrieval.
+
+Reads and writes scale independently, so you can ingest large amounts of data with minimal impact on query latency.
+
+<Info>
+  Learn more about [TopK’s architecture](/architecture).
+</Info>
 
 #### Integrations
 

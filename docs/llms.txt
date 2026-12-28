@@ -6,7 +6,7 @@ Coding agents (Claude Code, Cursor, Codex, and others): install the TopK skill f
 
 ## Overview
 
-- [Introduction](https://docs.topk.io/introduction)
+- [Introduction](https://docs.topk.io/introduction): Combine semantic, keyword, vector, and regex search with metadata filters in a single query.
 - [Architecture](https://docs.topk.io/architecture)
 - [Concepts](https://docs.topk.io/concepts)
 - [Limits](https://docs.topk.io/limits): Production limits for collections.
