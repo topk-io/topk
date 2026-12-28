@@ -235,7 +235,7 @@ fn import(c: &mut Criterion) {
             .try_get_matches_from(["import-bench", &path, "--to=bench", &fields])
             .unwrap();
         let args = ImportArgs::from_arg_matches(&matches).unwrap();
-        let (options, execute) = args.opts(None).unwrap();
+        let execute = args.opts();
 
         let source = runtime.block_on(Source::connect(uri.clone())).unwrap();
         let plan = runtime
@@ -378,7 +378,6 @@ fn import(c: &mut Criterion) {
                                     name: "bench".into(),
                                 },
                                 plan,
-                                options,
                             )
                             .await
                             .unwrap();
