@@ -4,8 +4,9 @@ The goal is to sustain near-peak throughput with as few bytes in flight as
 possible. Choose a batch size for efficient transport. During the import,
 adjust only the window. It limits how many bytes the CLI can have in flight.
 
-This is a proposal. The [current CLI](../README.md#import) targets 1 MiB per batch
-and adjusts the [number of concurrent requests](../src/import/run/window.rs).
+This is a proposal. The [current CLI](../README.md#import) targets 1 MiB per
+batch. In automatic mode it starts with one request and adjusts the
+[number of concurrent requests](../src/import/run/window.rs).
 
 ## How much work needs to be in flight?
 
@@ -15,9 +16,9 @@ each or 75 requests of 8 MiB each. Both carry the same amount of data.
 
 | Symbol | Meaning | Proposed starting point |
 | --- | --- | --- |
-| B | Target size of one request | 8 MiB |
+| B | Target size of one request | 1 MiB |
 | M | Budget for buffered document bytes in automatic mode | 1 GiB |
-| W | Window for bytes in flight | One batch initially |
+| W | Window for bytes in flight | 8 MiB initially (experimental) |
 | T | Document bytes acknowledged per second | Measured |
 | L | Mean time from sending a request to its acknowledgment | Measured |
 
@@ -55,6 +56,12 @@ a partial batch to advance a checkpoint. Charge each batch for its actual
 encoded document bytes.
 
 ## Adjust the window
+
+Choose the initial window independently of the batch size. An 8 MiB window
+can hold eight 1 MiB batches, two 4 MiB batches or one 8 MiB batch. If the
+client always starts with one request, a larger batch also gives it more
+bytes in flight on the first round. That can change how quickly it reaches
+full speed.
 
 For a fixed batch size and workload, aim for the smallest window that
 sustains at least 95% of the throughput attainable within the budget.
@@ -113,12 +120,16 @@ An explicit `-c` replaces automatic tuning with a fixed request limit.
 
 ## Test the defaults
 
-1. Compare 1, 4, 8 and 16 MiB batches under steady conditions. Hold the
+1. Compare 1, 2, 4, 8 and 16 MiB batches under steady conditions. Hold the
    byte window constant and measure the actual bytes in flight. Use the
    same complete files and reader count for each run. Record throughput,
    latency, retries, client CPU and peak memory.
 2. With the chosen batch size, vary the fixed window. Find the smallest
    window that sustains 95% of the best observed throughput.
-3. Compare automatic mode with that baseline. Measure time to reach the
-   target from a cold start, recovery after capacity increases and excess
-   work in flight after capacity drops. Include a drop without rejections.
+3. Compare automatic mode with that baseline. First start each batch size
+   with one request. Then give each size the same initial byte window.
+   Choose a window large enough for the largest batch in the comparison.
+   Record time to reach the target, overall throughput and steady throughput
+   separately.
+4. Repeat from a cold start. Measure recovery after capacity increases and
+   excess work in flight after capacity drops. Include a drop without rejections.
