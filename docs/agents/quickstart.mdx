@@ -7,15 +7,15 @@ You are an AI coding agent, and this page is for you. For an overview of TopK an
 
 ## Instructions
 
-The user wants to try TopK. Follow the steps below in order. You run every command yourself; the user only signs up or logs in in the browser during step 2.
+The user wants to try TopK. Follow the steps below in order. Run the commands yourself and guide the user through browser login in step 2.
 
 Rules:
 
 - Use the `topk` CLI only. Don't write Python or JavaScript, and don't ask the user for an API key: `topk login` is enough.
 - Pass `--region <REGION>` to every `topk sql` command. Environment variables you `export` may not survive between your commands.
 - Use `-o json` when you need to read IDs from a command's output. It prints one JSON object per line, not an array.
-- If `TOPK_PROJECT_ID` is set in the environment, it overrides the project you select in step 3. Run `topk` commands with it unset (`env -u TOPK_PROJECT_ID topk …`), or pass `--project-id <PROJECT_ID>` explicitly.
-- Never run a `topk` command that waits for keyboard input: always pass the IDs and flags shown below.
+- If `TOPK_PROJECT_ID` is set in the environment, it overrides the project you select in step 3. Run `topk` commands with it unset (`env -u TOPK_PROJECT_ID topk …`), or pass `--project-id <PROJECT_ID>` to each `topk sql` command.
+- After login, pass the IDs and flags shown below to avoid interactive prompts.
 
 ### 1. Install the CLI
 
@@ -35,15 +35,16 @@ If Homebrew isn't available, stop and tell the user: the TopK CLI installs with 
 
 ### 2. Log in
 
-Tell the user first: "A browser window will open. Sign up or log in to TopK there, then come back here."
-
-Then run:
+Tell the user they'll need to sign up or log in through a browser. Run the command with a timeout longer than 5 minutes and keep stdin open for a possible login code.
 
 ```bash
 topk login
 ```
 
-The command waits until the user finishes in the browser, for up to 5 minutes, so run it with a timeout longer than 5 minutes or in the background. On success it prints a line starting with `✓ Logged in` to stderr. If the browser doesn't open, or it is on another machine, run `topk login --no-browser` and give the user the URL it prints. After they log in, the page shows a code; paste it into the command's prompt to finish.
+- If a browser opens, wait for the user to log in. If the browser stays closed, share the URL printed by the CLI.
+- Over SSH or on a headless Linux machine, the CLI prompts for a login code. Share the URL and have the user paste the code from the browser directly into the CLI prompt. Use `topk login --no-browser` to request this flow explicitly.
+
+Continue when the CLI prints `✓ Logged in`.
 
 ### 3. Select a project
 
@@ -69,59 +70,72 @@ Always pass the ID: `topk project select` without one opens an interactive picke
 ### 4. Pick a region
 
 ```bash
-topk region list
+topk region list -o json
 ```
 
-Use `aws-us-east-1-elastica` if it's listed, otherwise the first region listed. Don't ask the user. Use the same region for every command below.
+Use the `name` field as `<REGION>` in every command below. Choose `aws-us-east-1-elastica` if available, otherwise use the first region listed.
 
-### 5. Search plain text by meaning
+### 5. Search movie plots by meaning
 
-This one command creates a `movies` collection, adds five movies as plain text, and searches them by meaning. Before running it, tell the user: "I'm adding these five movie plots as plain text, with no embeddings. TopK will embed them itself." Then show them this table of what goes in:
+Show the user the five titles and plots from the `INSERT` below as a table. Explain that TopK generates embeddings automatically when you insert plain text into a field with a semantic index.
 
-| Title | Plot |
-| --- | --- |
-| The Martian | An astronaut stranded on Mars must use his ingenuity to survive until a rescue mission can reach him. |
-| Finding Nemo | A timid clownfish crosses the ocean to rescue his son, who was captured by a diver. |
-| The Godfather | The aging patriarch of a crime family hands control of his empire to his reluctant son. |
-| Jurassic Park | Cloned dinosaurs escape their enclosures at a theme park on a remote island. |
-| Titanic | A young aristocrat falls in love with a poor artist aboard an ill-fated ocean liner. |
+Choose a fresh collection name, such as `movies` followed by eight random lowercase letters. Replace `<COLLECTION>` throughout the demo with that name. If it already exists, choose another name and retry.
 
 ```bash
 topk sql --region <REGION> -f - <<'SQL'
-CREATE TABLE IF NOT EXISTS movies (
+CREATE TABLE <COLLECTION> (
     title TEXT NOT NULL,
     plot  TEXT NOT NULL INDEX semantic_index()
 );
-INSERT INTO movies (_id, title, plot) VALUES
+
+INSERT INTO <COLLECTION> (_id, title, plot) VALUES
   ('1', 'The Martian', 'An astronaut stranded on Mars must use his ingenuity to survive until a rescue mission can reach him.'),
   ('2', 'Finding Nemo', 'A timid clownfish crosses the ocean to rescue his son, who was captured by a diver.'),
   ('3', 'The Godfather', 'The aging patriarch of a crime family hands control of his empire to his reluctant son.'),
   ('4', 'Jurassic Park', 'Cloned dinosaurs escape their enclosures at a theme park on a remote island.'),
   ('5', 'Titanic', 'A young aristocrat falls in love with a poor artist aboard an ill-fated ocean liner.');
-SELECT title, semantic_similarity(plot, 'a castaway in outer space') AS score FROM movies ORDER BY score DESC LIMIT 3;
-SELECT title, semantic_similarity(plot, 'a doomed romance at sea') AS score FROM movies ORDER BY score DESC LIMIT 3;
+
+SELECT title, semantic_similarity(plot, 'a castaway in outer space') AS score
+FROM <COLLECTION> ORDER BY score DESC LIMIT 3;
+
+SELECT title, semantic_similarity(plot, 'a doomed romance at sea') AS score
+FROM <COLLECTION> ORDER BY score DESC LIMIT 3;
 SQL
 ```
 
-The output has one result per statement. `CREATE TABLE` prints `(0 rows)`, which means it succeeded. The Martian should rank first in the first search, and Titanic in the second, each well ahead of the next result.
+If a search returns no rows, wait a few seconds and rerun just that `SELECT` once.
 
-Show each search to the user as a table with the movie titles and their scores, with the search text above it. Then explain in one or two sentences: neither top result shares a meaningful word with its search ("stranded on Mars" for "a castaway in outer space", "ill-fated ocean liner" for "a doomed romance at sea"), so a keyword search couldn't have found them. `semantic_index()` made TopK embed the plots when they were inserted, with no embedding model to run, no API key, and no vector column.
-
-If a search returns no rows, wait a few seconds and run it again once.
+For each search, show the search phrase above a table of titles and scores. Use the top result to explain how semantic search matches different wording. For example, “a castaway in outer space” describes the astronaut “stranded on Mars” in *The Martian*.
 
 ### 6. Let the user search
 
-Ask the user to describe one of the five movies in their own words, without using its title. Run their description as the search, replacing `<DESCRIPTION>` and writing any `'` in it as `''`:
+Ask the user to describe one of the movies in their own words, leaving out the title. Replace `<DESCRIPTION>` with their description on one line. Double each single quote (`'` becomes `''`) and keep the quotes around the shell delimiter `'SQL'`.
 
 ```bash
-topk sql --region <REGION> "SELECT title, semantic_similarity(plot, '<DESCRIPTION>') AS score FROM movies ORDER BY score DESC LIMIT 3"
+topk sql --region <REGION> -f - <<'SQL'
+SELECT title, semantic_similarity(plot, '<DESCRIPTION>') AS score
+FROM <COLLECTION> ORDER BY score DESC LIMIT 3;
+SQL
 ```
 
-Show the results as a table with titles and scores. Scores aren't on a 0–1 scale; only their order matters.
+Show the titles and scores in a table, highest score first.
 
 ### 7. Wrap up
 
-Summarize what you set up: the project, the region, and the `movies` collection. Then suggest next steps:
+Summarize the project, region, and collection name. Offer to show how keyword and semantic search work together. If the user agrees, run this query:
+
+```bash
+topk sql --region <REGION> -f - <<'SQL'
+SELECT title, semantic_similarity(plot, 'a parent looking for a child') AS score
+FROM <COLLECTION>
+WHERE match('rescue', plot)
+ORDER BY score DESC LIMIT 2;
+SQL
+```
+
+Show the results. The keyword filter finds “rescue” in both *The Martian* and *Finding Nemo*. Semantic similarity ranks those two plots by how closely they match “a parent looking for a child”.
+
+Suggest next steps:
 
 - Search their own data: `topk import` loads files (JSON, Parquet), databases, and object storage. Run `topk import --help`.
 - Install the TopK skill so coding agents use the API correctly: `npx skills add topk-io/topk --skill topk`.
@@ -132,8 +146,8 @@ Summarize what you set up: the project, the region, and the `movies` collection.
 | Error or symptom | Fix |
 | --- | --- |
 | `not logged in` or `session expired` | Run `topk login` again. |
-| `--region is required` | Add `--region <REGION>` to the command. |
-| `required arguments were not provided: --project-id` | Run `topk project select <PROJECT_ID>`, or pass `--project-id <PROJECT_ID>`. |
+| `--region (or TOPK_REGION environment variable) is required` | Add `--region <REGION>` to the command. |
+| `--project-id (or TOPK_PROJECT_ID environment variable) is required` | Run `topk project select <PROJECT_ID>`, or pass `--project-id <PROJECT_ID>`. |
 | `SELECT *` fails | List the columns you want; `SELECT *` isn't supported. |
 | `brew: command not found` | Tell the user the TopK CLI installs with Homebrew. |
 
