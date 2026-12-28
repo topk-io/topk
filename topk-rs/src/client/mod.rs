@@ -120,6 +120,7 @@ macro_rules! create_client {
                     if $config.connections() == 0 {
                         return Err(Error::InvalidArgument("a client needs a connection".into()));
                     }
+
                     let endpoint = $config
                         .endpoint()?
                         // Send keepalive pings even while the connection is idle.
@@ -135,6 +136,7 @@ macro_rules! create_client {
                         .http2_adaptive_window(false)
                         .initial_stream_window_size(8 * 1024 * 1024) // 8MB
                         .initial_connection_window_size(32 * 1024 * 1024); // 32MB
+
                     match $config.connections() {
                         1 => Ok(endpoint.connect().await?),
                         // The balancer picks among connections with a free request slot.
@@ -143,6 +145,7 @@ macro_rules! create_client {
                                 tonic::transport::Channel::balance_channel(connections);
                             let endpoint =
                                 endpoint.concurrency_limit(client::MAX_CONCURRENT_STREAMS);
+
                             for key in 0..connections {
                                 changes
                                     .try_send(Change::Insert(key, endpoint.clone()))
@@ -150,6 +153,7 @@ macro_rules! create_client {
                                         Error::Internal(tonic::Status::internal(e.to_string()))
                                     })?;
                             }
+
                             Ok(channel)
                         }
                     }
