@@ -38,8 +38,8 @@ test:
 test-rs:
     FROM +rust-base
 
-    # install dependencies
-    RUN apt-get update && apt-get install -y protobuf-compiler
+    # The transport tests connect to api.localhost.
+    RUN apt-get update && apt-get install -y protobuf-compiler libnss-myhostname
     COPY +test-sandbox/topk-test-sandbox /usr/local/bin/topk-test-sandbox
 
     DO rust+INIT --keep_fingerprints=true
@@ -303,6 +303,7 @@ test-runner-builder:
 test-runner:
     FROM rust:slim
 
+    RUN apt-get update && apt-get install -y libnss-myhostname
     COPY +test-runner-builder/cargo-nextest /usr/local/bin/cargo-nextest
     COPY +test-sandbox/topk-test-sandbox /usr/local/bin/topk-test-sandbox
     COPY +test-runner-builder/test-runner.tar.zst /test-runner.tar.zst
