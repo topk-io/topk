@@ -100,6 +100,7 @@ const API_ENTRIES: Entry[] = [
   { type: "slug", slug: "sdk/topk-py/overview" },
   { type: "slug", slug: "sdk/topk-js/overview" },
   { type: "slug", slug: "sdk/topk-sql/overview" },
+  { type: "slug", slug: "sdk/topk-es/overview" },
   {
     type: "external",
     title: "Rust SDK",
@@ -189,14 +190,16 @@ function buildSections(): Section[] {
     });
   }
 
-  // SQL
-  const sqlTab = docs.navigation.tabs.find((t) => t.tab === "SQL");
-  const sqlOverview = sqlTab && normalizeTabPages(sqlTab.pages).find((g) => g.group === "SQL");
-  if (sqlOverview) {
-    sections.push({
-      heading: "SQL",
-      entries: sqlOverview.pages.map((slug): Entry => ({ type: "slug", slug })),
-    });
+  for (const heading of ["SQL", "Elasticsearch"]) {
+    const tab = docs.navigation.tabs.find((t) => t.tab === heading);
+    if (tab) {
+      sections.push({
+        heading,
+        entries: normalizeTabPages(tab.pages).flatMap((g) =>
+          g.pages.map((slug): Entry => ({ type: "slug", slug }))
+        ),
+      });
+    }
   }
 
   // Database tab

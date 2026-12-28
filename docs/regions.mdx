@@ -17,6 +17,19 @@ Currently available public regions:
 | AWS | eu-central-1 | 🇪🇺 Frankfurt | `aws-eu-central-1-monstera` |
 | GCP | us-east4 | 🇺🇸 N. Virginia | `gcp-us-east4-aloe` |
 
+## Endpoints
+
+Use your region name to build the hostname for each API.
+
+| API | Hostname | Example |
+|-----|----------|---------|
+| Regional API | `<region>.api.topk.io` | `aws-us-east-1-elastica.api.topk.io` |
+| [SQL](/sdk/topk-sql/overview) | `<region>.sql.topk.io` | `aws-us-east-1-elastica.sql.topk.io` |
+| [Elasticsearch](/sdk/topk-es/overview) | `<region>.es.topk.io` | `aws-us-east-1-elastica.es.topk.io` |
+
+Pass the region name to the TopK SDKs and CLI. Use the full hostname when configuring
+a PostgreSQL or Elasticsearch client.
+
 <Info>
   To deploy TopK in your own VPC, please [contact us](https://topk.io/contact).
 </Info>

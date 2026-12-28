@@ -29,6 +29,7 @@ npx skills add topk-io/topk --skill topk
 - [JavaScript SDK](./topk-js/) - Javascript SDK for TopK API with full Typescript support
 - [Rust SDK](./topk-rs/) - Rust SDK for TopK API
 - [SQL](./topk-sql/) - Connect any PostgreSQL client to TopK
+- [Elasticsearch API](./topk-es/) - Use Elasticsearch clients to index and search documents in TopK
 
 ## CLI
 

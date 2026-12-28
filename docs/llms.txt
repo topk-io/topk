@@ -67,3 +67,7 @@ Coding agents (Claude Code, Cursor, Codex, and others): install the TopK skill f
 ## SQL
 
 - [Overview](https://docs.topk.io/sdk/topk-sql/overview): Connect any PostgreSQL client to TopK and use SQL to create collections, insert data, and run search.
+
+## Elasticsearch
+
+- [Elasticsearch API](https://docs.topk.io/sdk/topk-es/overview): Use Elasticsearch clients with TopK. Explore supported endpoints, mappings, queries, and aggregations.
