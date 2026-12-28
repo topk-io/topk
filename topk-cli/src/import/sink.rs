@@ -176,9 +176,11 @@ impl Sink for Destination {
     }
 
     async fn write(&self, partition: Option<&str>, docs: Vec<Document>) -> Result<(), Error> {
-        // Encode requests on worker threads, so the import task keeps reading input.
-        // Dropping the set aborts the request.
+        // The import task polls both input and writes. Encode large batches on workers
+        // so reads and other writes can progress. A timeout drops the JoinSet and
+        // aborts the worker task.
         let mut request = JoinSet::new();
+
         match self {
             Self::Collection(topk) => {
                 let collection = topk.writes.collection(&topk.name);
@@ -186,6 +188,7 @@ impl Sink for Destination {
                     Some(partition) => collection.partition(partition),
                     None => collection,
                 };
+
                 request.spawn(async move { collection.upsert(docs).await.map(drop) });
             }
             Self::Web(topk) => {
@@ -194,9 +197,11 @@ impl Sink for Destination {
             }
             Self::Parquet(sink) => return sink.write(partition, docs).await,
         }
+
         while let Some(result) = request.join_next().await {
             result??;
         }
+
         Ok(())
     }
 }
