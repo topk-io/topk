@@ -74,6 +74,8 @@ Always pass `--yes` to a real import: without a terminal, the confirmation promp
 
 One run imports one table or index, so import several with one command each. `--filter` takes SQL `WHERE` for files and databases, a JSON query for MongoDB and Elasticsearch; `--limit` reads a sample. `--partition tenant` writes each row to the partition named by its `tenant` value (SKILL.md, Multi-tenancy). In a glob of data files, a `{tenant}` folder becomes a column (`'tenants/{tenant}/*.jsonl'`); for documents such as Markdown or PDF, use `scripts/chunk.py --partition-from-dir`.
 
+For most imports, omit `-c` so the CLI adjusts concurrency automatically. Use `-c <N>` only to tune performance or set a fixed limit of N concurrent upserts.
+
 ### Copy a collection
 
 ```bash
@@ -91,7 +93,6 @@ An import into an existing collection adds to it and replaces documents with the
 - `topk import --resume <RUN>` continues from the last checkpoint without asking for confirmation. By default, it stops at the next invalid row, even if the previous command skipped invalid rows.
 - To keep skipping invalid rows, pass `--continue-on-error` on each resume. The CLI lists skipped rows in `<run>.rejected.jsonl`. A completed import exits 0 even if it skipped rows, so read the summary.
 - If the CLI cannot read an older checkpoint, run the original import command without `--resume`. This reads the entire input again. Upserts are idempotent.
-- `-c <N>` keeps N upserts in flight. Without it, the import adapts to TopK.
 
 ## Troubleshooting
 

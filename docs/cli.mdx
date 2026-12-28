@@ -518,11 +518,11 @@ An upsert replaces the whole document with the same ID, so `--exclude` clears an
 
 #### Concurrency and progress
 
-Without `-c`, the CLI starts with one upsert and adjusts concurrency automatically. It limits queued and active batches to the number that fit in 1 GiB at the target batch size, with a minimum of 1 and a maximum of 1,024.
+For most imports, omit `-c`. The CLI starts with one upsert and adjusts concurrency automatically. It limits queued and active batches to the number that fit in 1 GiB at the target batch size, with a minimum of 1 and a maximum of 1,024.
 
 The last document can push each batch past its target, so the batches can exceed 1 GiB in total. Source reads, partial batches and copies use additional memory.
 
-`-c N` fixes the limit at `N` concurrent upserts and overrides the automatic budget. The CLI still retries transient errors with backoff. Only automatic mode reduces concurrency on retries.
+Use `-c N` only to tune performance or set a fixed limit of `N` concurrent upserts. This overrides the automatic budget. The CLI still retries transient errors with backoff. Only automatic mode reduces concurrency on retries.
 
 The terminal shows the five-second transfer rate or the time since the last successful write. The summary counts documents written and rows skipped by this command. Text output includes encoded bytes and retries. `-o json` sends the result to stdout.
 
