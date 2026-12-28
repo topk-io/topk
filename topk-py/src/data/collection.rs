@@ -3,7 +3,7 @@ use pyo3::prelude::*;
 use std::collections::HashMap;
 use topk_rs::proto::v1::control::FieldSpec as FieldSpecPb;
 
-#[pyclass]
+#[pyclass(from_py_object)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Collection {
     #[pyo3(get)]

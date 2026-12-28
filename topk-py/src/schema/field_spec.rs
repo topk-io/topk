@@ -2,7 +2,7 @@ use crate::schema::data_type::DataType;
 use crate::schema::field_index::FieldIndex;
 use pyo3::prelude::*;
 
-#[pyclass]
+#[pyclass(from_py_object)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldSpec {
     data_type: DataType,

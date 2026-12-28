@@ -1,10 +1,10 @@
 use sqlparser::ast::{DataType, Expr as SqlExpr, TimezoneInfo, UnaryOperator, Value as SqlValue};
 
-use topk_rs::proto::v1::data::Value;
 use topk_rs::proto::v1::data::value::Value::{self as V};
+use topk_rs::proto::v1::data::Value;
 
 use super::typed::ElemType;
-use crate::{Error, FromSql, sql_unsupported};
+use crate::{sql_unsupported, Error, FromSql};
 
 const DATE_FORMAT: &str = "%Y-%m-%d";
 
@@ -18,8 +18,9 @@ impl FromSql<SqlExpr> for Value {
                     Ok(Value::string(s))
                 }
                 SqlValue::Boolean(b) => Ok(Value::bool(b)),
+                SqlValue::HexStringLiteral(hex) => Ok(Value::bytes(hex::decode(hex)?)),
                 SqlValue::Null => Ok(Value::null()),
-                other => Err(Error::InvalidLiteral(format!("{other:?}"))),
+                other => Err(Error::InvalidLiteral(format!("{other}"))),
             },
             SqlExpr::UnaryOp {
                 op: UnaryOperator::Minus,
@@ -36,10 +37,13 @@ impl FromSql<SqlExpr> for Value {
                     op: UnaryOperator::Minus,
                     expr: inner,
                 }),
-                other => sql_unsupported!("expression as value: {other:?}"),
+                other => sql_unsupported!("expression as value: {other}"),
             },
             SqlExpr::Array(arr) => Value::from_sql(arr.elem),
             SqlExpr::Function(func) => Value::from_sql(func),
+            SqlExpr::Identifier(ident) if ident.quote_style == Some('"') => {
+                Err(Error::QuotedString(ident.value))
+            }
             SqlExpr::TypedString(ts) => match ts.data_type {
                 DataType::Timestamp(_, TimezoneInfo::None) => {
                     let s = ts.value.into_string().ok_or_else(|| {
@@ -48,7 +52,7 @@ impl FromSql<SqlExpr> for Value {
                     parse_timestamp(&s)
                 }
                 DataType::Timestamp(_, _) => sql_unsupported!("TIMESTAMPTZ"),
-                other => sql_unsupported!("typed string literal: {other:?}"),
+                other => sql_unsupported!("typed string literal: {other}"),
             },
             SqlExpr::Cast {
                 expr, data_type, ..
@@ -57,22 +61,22 @@ impl FromSql<SqlExpr> for Value {
                     SqlExpr::Value(v) => match v.value {
                         SqlValue::SingleQuotedString(s) | SqlValue::DoubleQuotedString(s) => s,
                         other => {
-                            sql_unsupported!("cast source must be a string literal, got: {other:?}")
+                            sql_unsupported!("cast source must be a string literal, got: {other}")
                         }
                     },
                     other => {
-                        sql_unsupported!("cast source must be a string literal, got: {other:?}")
+                        sql_unsupported!("cast source must be a string literal, got: {other}")
                     }
                 };
                 let type_name = match data_type {
                     DataType::Custom(ref name, _) => name.to_string().to_ascii_lowercase(),
                     DataType::Timestamp(_, TimezoneInfo::None) => return parse_timestamp(&s),
                     DataType::Timestamp(_, _) => sql_unsupported!("TIMESTAMPTZ"),
-                    other => return Err(Error::Unsupported(format!("cast to {other:?}"))),
+                    other => return Err(Error::Unsupported(format!("cast to {other}"))),
                 };
                 parse_cast(&type_name, &s)
             }
-            other => sql_unsupported!("expression as value: {other:?}"),
+            other => sql_unsupported!("expression as value: {other}"),
         }
     }
 }
@@ -150,7 +154,9 @@ fn parse_timestamp(s: &str) -> Result<Value, Error> {
         return Ok(Value::timestamp(dt));
     }
     if let Ok(d) = chrono::NaiveDate::parse_from_str(s, DATE_FORMAT) {
-        return Ok(Value::timestamp(d.and_time(chrono::NaiveTime::MIN).and_utc()));
+        return Ok(Value::timestamp(
+            d.and_time(chrono::NaiveTime::MIN).and_utc(),
+        ));
     }
     Err(Error::InvalidLiteral(format!(
         "timestamp `{s}` (expected RFC 3339 with timezone offset)"

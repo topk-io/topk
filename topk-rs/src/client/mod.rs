@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::sync::OnceCell;
 use tonic::transport::Channel;
@@ -6,38 +7,31 @@ use tonic::transport::Channel;
 mod collections;
 pub use collections::CollectionsClient;
 
-mod datasets;
-pub use datasets::DatasetsClient;
-
 mod collection;
 pub use collection::CollectionClient;
 pub use collection::DocumentStream;
 
-mod dataset;
-pub use dataset::DatasetClient;
-pub use dataset::WaitConfig;
-
-pub mod ask;
-pub mod search;
+mod web;
+pub use web::WebClient;
 
 mod config;
 pub use config::ClientConfig;
 
 pub mod retry;
 
-mod interceptor;
-pub use interceptor::AppendHeadersInterceptor;
-
-mod trace;
-pub use trace::TracingInterceptor;
+mod transport;
+pub use transport::{AsyncInterceptor, Transport};
 
 // (client) max message size for all requests
 pub const MAX_DECODING_MESSAGE_SIZE: usize = 512 * 1024 * 1024; // 512MB
 pub const MAX_ENCODING_MESSAGE_SIZE: usize = 512 * 1024 * 1024; // 512MB
 
 // request config
-pub const TIMEOUT: u64 = 600_000; // 10 minutes
 pub const MAX_HEADER_LIST_SIZE: u32 = 1024 * 64; // 64KB
+
+// (client) keepalive config; GCP's load balancer sends GOAWAY too_many_pings at a 10s interval
+pub const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(60);
+pub const KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(30);
 
 // (client) retry config
 pub const RETRY_TIMEOUT: u64 = 180_000; // 3 minutes
@@ -77,12 +71,13 @@ impl Client {
         &self.config
     }
 
-    pub fn collections(&self) -> CollectionsClient {
-        CollectionsClient::new(self.config.clone(), self.channel.clone())
+    /// Channel shared by every client built from this one. `create_client!` connects it on first use.
+    pub fn channel(&self) -> &Arc<OnceCell<Channel>> {
+        &self.channel
     }
 
-    pub fn datasets(&self) -> DatasetsClient {
-        DatasetsClient::new(self.config.clone(), self.channel.clone())
+    pub fn collections(&self) -> CollectionsClient {
+        CollectionsClient::new(self.config.clone(), self.channel.clone())
     }
 
     pub fn collection(&self, name: impl Into<String>) -> CollectionClient {
@@ -95,11 +90,14 @@ impl Client {
         CollectionClient::new(config, self.channel.clone(), self.channel.clone())
     }
 
-    pub fn dataset(&self, name: impl Into<String>) -> DatasetClient {
-        // Dataset services expect `x-topk-dataset` header to be set.
-        let config = self.config.clone().with_headers([("x-topk-dataset", name)]);
+    /// The caller's web collection `name`.
+    pub fn web(&self, name: impl Into<String>) -> WebClient {
+        let config = self
+            .config
+            .clone()
+            .with_headers([("x-topk-collection", name)]);
 
-        DatasetClient::new(config, self.channel.clone(), self.channel.clone())
+        WebClient::new(config, self.channel.clone())
     }
 }
 
@@ -108,12 +106,8 @@ impl Client {
 macro_rules! create_client {
     ($client:ident, $channel:expr, $config:expr) => {
         async {
-            use crate::client::AppendHeadersInterceptor;
-            use crate::client::MAX_DECODING_MESSAGE_SIZE;
-            use crate::client::MAX_ENCODING_MESSAGE_SIZE;
-            use crate::client::MAX_HEADER_LIST_SIZE;
-            use crate::client::TIMEOUT;
-            use crate::Error;
+            use $crate::client;
+            use $crate::Error;
 
             // Lazily connect the channel on first use
             let channel = $channel
@@ -121,15 +115,13 @@ macro_rules! create_client {
                     Ok::<_, Error>(
                         $config
                             .endpoint()?
-                            .tls_config(
-                                tonic::transport::ClientTlsConfig::new().with_native_roots(),
-                            )?
-                            // Do not close idle connections so they can be reused
+                            // Send keepalive pings even while the connection is idle.
                             .keep_alive_while_idle(true)
+                            // Use keepalive to detect stalled connections.
+                            .http2_keep_alive_interval(client::KEEP_ALIVE_INTERVAL)
+                            .keep_alive_timeout(client::KEEP_ALIVE_TIMEOUT)
                             // Set max header list size to 64KB
-                            .http2_max_header_list_size(MAX_HEADER_LIST_SIZE)
-                            // Request timeout
-                            .timeout(std::time::Duration::from_millis(TIMEOUT))
+                            .http2_max_header_list_size(client::MAX_HEADER_LIST_SIZE)
                             // Disable Nagle's algorithm
                             .tcp_nodelay(true)
                             // Disable adaptive window
@@ -143,15 +135,13 @@ macro_rules! create_client {
                 })
                 .await?;
 
-            // Build interceptor
-            let interceptor = crate::client::TracingInterceptor::new(
-                AppendHeadersInterceptor::new($config.headers().clone())?,
-            );
+            // Create transport
+            let transport = client::Transport::new(channel.clone(), &$config)?;
 
             // Build client
-            let client = $client::with_interceptor(channel.clone(), interceptor)
-                .max_decoding_message_size(MAX_DECODING_MESSAGE_SIZE)
-                .max_encoding_message_size(MAX_ENCODING_MESSAGE_SIZE);
+            let client = $client::new(transport)
+                .max_decoding_message_size(client::MAX_DECODING_MESSAGE_SIZE)
+                .max_encoding_message_size(client::MAX_ENCODING_MESSAGE_SIZE);
 
             Result::<_, Error>::Ok(client)
         }

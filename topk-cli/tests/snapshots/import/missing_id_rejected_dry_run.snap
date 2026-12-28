@@ -1,0 +1,9 @@
+---
+source: tests/import/cli.rs
+expression: ctx.shown(& run)
+---
+code: 1
+stdout:
+
+stderr:
+error: <dir>/0.parquet: couldn't detect an id column — available: a, b — pass --id <column>

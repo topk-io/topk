@@ -92,13 +92,11 @@ async function readPageContent(slug: string): Promise<string> {
 
 // --- Navigation ---
 
-const OVERVIEW_EXCLUDE = new Set(["cli", "mcp-server"]);
+const OVERVIEW_EXCLUDE = new Set(["cli", "quickstart"]);
 const LLMS_EXCLUDE = new Set(["usage"]);
-const LLMS_MOVE_TO_CORE_CONCEPTS = ["datasets/index"];
 
 const API_ENTRIES: Entry[] = [
   { type: "slug", slug: "cli" },
-  { type: "slug", slug: "mcp-server" },
   { type: "slug", slug: "sdk/topk-py/overview" },
   { type: "slug", slug: "sdk/topk-js/overview" },
   { type: "slug", slug: "sdk/topk-sql/overview" },
@@ -118,13 +116,9 @@ function buildSections(): Section[] {
   if (docTab) {
     for (const group of normalizeTabPages(docTab.pages)) {
       const isOverview = group.group === "Overview" || !group.group;
-      let slugs = isOverview
+      const slugs = isOverview
         ? group.pages.filter((s) => !OVERVIEW_EXCLUDE.has(s))
-        : group.pages.filter((s) => !LLMS_EXCLUDE.has(s) && !LLMS_MOVE_TO_CORE_CONCEPTS.includes(s));
-
-      if (group.group === "Core Concepts") {
-        slugs = [...slugs, ...LLMS_MOVE_TO_CORE_CONCEPTS];
-      }
+        : group.pages.filter((s) => !LLMS_EXCLUDE.has(s));
 
       if (slugs.length === 0) continue;
 
@@ -132,6 +126,19 @@ function buildSections(): Section[] {
         heading: isOverview ? "Overview" : group.group!,
         entries: slugs.map((slug): Entry => ({ type: "slug", slug })),
       });
+
+      // Agents tab is hidden from the site nav, so llms.txt is how agents find it
+      if (isOverview) {
+        const agentsTab = docs.navigation.tabs.find((t) => t.tab === "Agents");
+        if (agentsTab) {
+          sections.push({
+            heading: "Agents",
+            entries: normalizeTabPages(agentsTab.pages).flatMap((g) =>
+              g.pages.map((slug): Entry => ({ type: "slug", slug }))
+            ),
+          });
+        }
+      }
 
       if (group.group === "Core Concepts") {
         sections.push({ heading: "APIs", entries: API_ENTRIES });
@@ -149,6 +156,17 @@ function buildSections(): Section[] {
         entries: group.pages.map((slug): Entry => ({ type: "slug", slug })),
       });
     }
+  }
+
+  // CLI
+  const cliTab = docs.navigation.tabs.find((t) => t.tab === "CLI");
+  if (cliTab) {
+    sections.push({
+      heading: "CLI",
+      entries: normalizeTabPages(cliTab.pages).flatMap((g) =>
+        g.pages.map((slug): Entry => ({ type: "slug", slug }))
+      ),
+    });
   }
 
   // Python SDK Reference
@@ -208,7 +226,8 @@ function buildSections(): Section[] {
 
 const HEADER =
   "# TopK Documentation\n\n" +
-  "> Hybrid search, multi-vector search, document parsing, question answering, and more in one API.\n\n";
+  "> Hybrid retrieval engine: semantic, keyword (BM25), dense, sparse, and multi-vector search with filtering, custom ranking, and managed inference in one API.\n\n" +
+  "Coding agents (Claude Code, Cursor, Codex, and others): install the TopK skill for correct API usage and the common mistakes to avoid: `npx skills add topk-io/topk --skill topk`.\n\n";
 
 async function renderLinks(sections: Section[]): Promise<string> {
   let out = HEADER;

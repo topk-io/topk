@@ -3,7 +3,7 @@ use std::fmt::{self, Display};
 use sqlparser::ast::ObjectName;
 use topk_rs::{Client, CollectionClient};
 
-use crate::{Error, ObjectNameExt, sql_invalid};
+use crate::{sql_invalid, Error, ObjectNameExt};
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Table {
@@ -47,11 +47,18 @@ impl Table {
             .as_str();
 
         if let Some((collection, partition)) = value.split_once('$') {
+            sql_invalid!(
+                collection.is_empty() || partition.is_empty(),
+                "invalid table reference '{value}'; expected collection$partition"
+            );
+
             Ok(Self::Partition(
                 collection.to_string(),
                 partition.to_string(),
             ))
         } else {
+            sql_invalid!(value.is_empty(), "table name cannot be empty");
+
             Ok(Self::Collection(value.to_string()))
         }
     }
@@ -79,7 +86,7 @@ mod tests {
     use sqlparser::ast::{Statement as SqlStatement, TableObject};
 
     use super::*;
-    use crate::{ObjectNameExt, parse_sql};
+    use crate::{parse_sql, ObjectNameExt};
 
     fn name(table: &str) -> ObjectName {
         let sql = format!("INSERT INTO {table} (_id) VALUES ('1')");
@@ -98,6 +105,28 @@ mod tests {
     #[case("PUBLIC.books", Table::Collection("books".into()))]
     #[case("books$part", Table::Partition("books".into(), "part".into()))]
     #[case("public.books$part", Table::Partition("books".into(), "part".into()))]
+    #[case("\"logs-2026.07.29\"", Table::Collection("logs-2026.07.29".into()))]
+    #[case("\"2026-logs\"", Table::Collection("2026-logs".into()))]
+    #[case(
+        "\"logs-2026.07.29\" PARTITION part",
+        Table::Partition("logs-2026.07.29".into(), "part".into())
+    )]
+    #[case(
+        "\"logs-2026.07.29\" PARTITION part-2",
+        Table::Partition("logs-2026.07.29".into(), "part-2".into())
+    )]
+    #[case(
+        "books PARTITION part-2",
+        Table::Partition("books".into(), "part-2".into())
+    )]
+    #[case(
+        "books-v2 PARTITION part",
+        Table::Partition("books-v2".into(), "part".into())
+    )]
+    #[case(
+        "public.books-v2 PARTITION part",
+        Table::Partition("books-v2".into(), "part".into())
+    )]
     fn new_ok(#[case] table: &str, #[case] expected: Table) {
         assert_eq!(Table::new(name(table)).unwrap(), expected);
     }
@@ -112,6 +141,24 @@ mod tests {
         "unknown schema 'information_schema'; only 'public' is supported"
     )]
     fn new_rejects_non_public_schema(#[case] table: &str, #[case] message: &str) {
+        match Table::new(name(table)).unwrap_err() {
+            Error::Invalid(msg) => assert_eq!(msg, message),
+            other => panic!("expected Invalid, got {other:?}"),
+        }
+    }
+
+    #[rstest]
+    #[case("\"\"", "table name cannot be empty")]
+    #[case(
+        "\"books$\"",
+        "invalid table reference 'books$'; expected collection$partition"
+    )]
+    #[case(
+        "\"$part\"",
+        "invalid table reference '$part'; expected collection$partition"
+    )]
+    #[case("\"$\"", "invalid table reference '$'; expected collection$partition")]
+    fn new_rejects_empty_name(#[case] table: &str, #[case] message: &str) {
         match Table::new(name(table)).unwrap_err() {
             Error::Invalid(msg) => assert_eq!(msg, message),
             other => panic!("expected Invalid, got {other:?}"),

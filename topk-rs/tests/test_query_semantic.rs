@@ -1,6 +1,6 @@
 use test_context::test_context;
 use topk_rs::{
-    proto::v1::data::stage::sort_stage::SortOrder,
+    proto::v1::data::{stage::sort_stage::SortOrder, Value},
     query::{field, fns, r#match, select},
     Error,
 };
@@ -104,6 +104,81 @@ async fn test_semantic_index_query_with_missing_index(ctx: &mut ProjectTestConte
 
 #[test_context(ProjectTestContext)]
 #[tokio::test]
+async fn test_semantic_index_query_document_similarity(ctx: &mut ProjectTestContext) {
+    let collection = dataset::semantic::setup(ctx).await;
+
+    let result = ctx
+        .client
+        .collection(&collection.name)
+        .query(
+            select([(
+                "sim",
+                fns::document_similarity("summary", "A story about love"),
+            )])
+            .sort((field("sim"), SortOrder::Desc))
+            .limit(3),
+            None,
+            None,
+        )
+        .await
+        .expect("could not query");
+
+    assert_eq!(result.len(), 3);
+}
+
+#[test_context(ProjectTestContext)]
+#[tokio::test]
+async fn test_semantic_index_query_document_similarity_with_image(ctx: &mut ProjectTestContext) {
+    let collection = dataset::semantic::setup(ctx).await;
+
+    let result = ctx
+        .client
+        .collection(&collection.name)
+        .query(
+            select([(
+                "sim",
+                fns::document_similarity(
+                    "image",
+                    Value::jpeg(include_bytes!("../../assets/test/img/cat.jpg").as_slice()),
+                ),
+            )])
+            .sort((field("sim"), SortOrder::Desc))
+            .limit(1),
+            None,
+            None,
+        )
+        .await
+        .expect("could not query");
+
+    // `mockingbird` stores the same image
+    assert_doc_ids_ordered!(&result, ["mockingbird"]);
+}
+
+#[test_context(ProjectTestContext)]
+#[tokio::test]
+async fn test_semantic_index_query_document_similarity_with_missing_index(
+    ctx: &mut ProjectTestContext,
+) {
+    let collection = dataset::semantic::setup(ctx).await;
+
+    let err = ctx
+        .client
+        .collection(&collection.name)
+        .query(
+            select([("sim", fns::document_similarity("published_year", "dummy"))])
+                .sort((field("sim"), SortOrder::Desc))
+                .limit(3),
+            None,
+            None,
+        )
+        .await
+        .expect_err("should not query");
+
+    assert!(matches!(err, Error::InvalidArgument(_)));
+}
+
+#[test_context(ProjectTestContext)]
+#[tokio::test]
 async fn test_semantic_index_query_multiple_fields(ctx: &mut ProjectTestContext) {
     let collection = dataset::semantic::setup(ctx).await;
 
@@ -124,4 +199,25 @@ async fn test_semantic_index_query_multiple_fields(ctx: &mut ProjectTestContext)
         .expect("could not query");
 
     assert_eq!(result.len(), 5);
+}
+
+#[test_context(ProjectTestContext)]
+#[tokio::test]
+async fn test_semantic_index_query_image_field(ctx: &mut ProjectTestContext) {
+    let collection = dataset::semantic::setup(ctx).await;
+
+    let result = ctx
+        .client
+        .collection(&collection.name)
+        .query(
+            select([("image_sim", fns::semantic_similarity("image", "doggo"))])
+                .sort((field("image_sim"), SortOrder::Desc))
+                .limit(2),
+            None,
+            None,
+        )
+        .await
+        .expect("could not query");
+
+    assert_eq!(result.len(), 2);
 }

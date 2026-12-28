@@ -1,0 +1,23 @@
+---
+source: tests/import/cli.rs
+expression: ctx.shown(& run)
+---
+code: 0
+stdout:
+
+stderr:
+Import into <collection>
+  Project    <project>
+  Region     <region>
+  Source     <dir>/0.parquet
+  ID         id
+
+  Field  Type
+  n      int
+
+Skipped row 2: doc "2" field "n": cannot coerce "no" to int
+Skipped row 4: doc "4" field "n": cannot coerce "no" to int
+Skipped row 5: doc "5" field "n": cannot coerce "no" to int
+Additional skipped rows are recorded in the rejection report.
+Imported 2 docs · 42 B · 5 skipped · <time>
+Skipped rows: <dir>/state/<run>.rejected.jsonl

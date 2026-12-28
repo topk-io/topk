@@ -1,6 +1,7 @@
 import builtins
 import typing
 import numpy
+import PIL.Image
 
 from enum import Enum
 
@@ -360,17 +361,54 @@ class FunctionExpr:
     *Internal*
 
     Instances of the `FunctionExpr` class are used to represent function expressions in TopK.
-    Usually created using function constructors such as [`fn.vector_distance()`](#vector-distance), [`fn.semantic_similarity()`](#semantic-similarity) or [`fn.bm25_score()`](#bm25-score).
+    Usually created using function constructors such as [`fn.vector_distance()`](#vector-distance), [`fn.semantic_similarity()`](#semantic-similarity), [`fn.document_similarity()`](#document-similarity) or [`fn.bm25_score()`](#bm25-score).
+    Comparison and arithmetic operators lift into a [`LogicalExpr`](#logicalexpr), e.g. `fn.bm25_score() > 0.5`.
     """
 
-    ...
+    def eq(self, other: FlexibleExpr) -> LogicalExpr: ...
+    def ne(self, other: FlexibleExpr) -> LogicalExpr: ...
+    def lt(self, other: Ordered) -> LogicalExpr: ...
+    def lte(self, other: Ordered) -> LogicalExpr: ...
+    def gt(self, other: Ordered) -> LogicalExpr: ...
+    def gte(self, other: Ordered) -> LogicalExpr: ...
+    def add(self, other: Numeric) -> LogicalExpr: ...
+    def sub(self, other: Numeric) -> LogicalExpr: ...
+    def mul(self, other: Numeric) -> LogicalExpr: ...
+    def div(self, other: Numeric) -> LogicalExpr: ...
+    def coalesce(self, other: typing.Union[LogicalExpr, builtins.int, builtins.float]) -> LogicalExpr: ...
+    def min(self, other: typing.Union[LogicalExpr, builtins.int, builtins.float, builtins.str]) -> LogicalExpr: ...
+    def max(self, other: typing.Union[LogicalExpr, builtins.int, builtins.float, builtins.str]) -> LogicalExpr: ...
+    def is_null(self) -> LogicalExpr: ...
+    def is_not_null(self) -> LogicalExpr: ...
+    def abs(self) -> LogicalExpr: ...
+    def ln(self) -> LogicalExpr: ...
+    def exp(self) -> LogicalExpr: ...
+    def sqrt(self) -> LogicalExpr: ...
+    def square(self) -> LogicalExpr: ...
+    def __abs__(self) -> LogicalExpr: ...
+    def choose(self, x: FlexibleExpr, y: FlexibleExpr) -> LogicalExpr: ...
+    def boost(self, condition: FlexibleExpr, boost: typing.Union[LogicalExpr, builtins.int, builtins.float]) -> LogicalExpr: ...
+    def __eq__(self, other: FlexibleExpr) -> LogicalExpr: ...  # type: ignore[override]
+    def __ne__(self, other: FlexibleExpr) -> LogicalExpr: ...  # type: ignore[override]
+    def __lt__(self, other: typing.Union[LogicalExpr, builtins.int, builtins.float, builtins.str]) -> LogicalExpr: ...
+    def __le__(self, other: typing.Union[LogicalExpr, builtins.int, builtins.float, builtins.str]) -> LogicalExpr: ...
+    def __gt__(self, other: typing.Union[LogicalExpr, builtins.int, builtins.float, builtins.str]) -> LogicalExpr: ...
+    def __ge__(self, other: typing.Union[LogicalExpr, builtins.int, builtins.float, builtins.str]) -> LogicalExpr: ...
+    def __add__(self, other: typing.Union[LogicalExpr, builtins.int, builtins.float]) -> LogicalExpr: ...
+    def __radd__(self, other: typing.Union[LogicalExpr, builtins.int, builtins.float]) -> LogicalExpr: ...
+    def __sub__(self, other: typing.Union[LogicalExpr, builtins.int, builtins.float]) -> LogicalExpr: ...
+    def __rsub__(self, other: typing.Union[LogicalExpr, builtins.int, builtins.float]) -> LogicalExpr: ...
+    def __mul__(self, other: typing.Union[LogicalExpr, builtins.int, builtins.float]) -> LogicalExpr: ...
+    def __rmul__(self, other: typing.Union[LogicalExpr, builtins.int, builtins.float]) -> LogicalExpr: ...
+    def __truediv__(self, other: typing.Union[LogicalExpr, builtins.int, builtins.float]) -> LogicalExpr: ...
+    def __rtruediv__(self, other: typing.Union[LogicalExpr, builtins.int, builtins.float]) -> LogicalExpr: ...
 
 class AggregateExpr:
     """
     *Internal*
 
     Instances of the `AggregateExpr` class are used to represent aggregate expressions in TopK.
-    Usually created using aggregate constructors such as [`agg.count()`](#count), [`agg.sum()`](#sum), [`agg.min()`](#min-2), [`agg.max()`](#max-2) or [`agg.avg()`](#avg).
+    Usually created using aggregate constructors such as [`agg.count()`](#count), [`agg.sum()`](#sum), [`agg.min()`](#min-2), [`agg.max()`](#max-2), [`agg.avg()`](#avg), [`agg.quantile()`](#quantile) or [`agg.count_distinct()`](#count-distinct).
     """
 
     ...
@@ -413,14 +451,30 @@ class Query:
         Adds a select stage to the query.
         """
         ...
-    def filter(self, expr: LogicalExpr | TextExpr) -> Query:
+    def filter(self, expr: LogicalExpr | FunctionExpr | TextExpr) -> Query:
         """
         Adds a filter stage to the query.
         """
         ...
-    def sort(self, expr: LogicalExpr, asc: builtins.bool = True) -> Query:
+    @typing.overload
+    def sort(
+        self, expr: LogicalExpr | FunctionExpr, asc: builtins.bool = True
+    ) -> Query:
         """
         Adds a sort stage to the query.
+        """
+        ...
+    @typing.overload
+    def sort(
+        self,
+        expr: typing.Sequence[
+            tuple[LogicalExpr | FunctionExpr, typing.Literal["asc", "desc"]]
+        ],
+    ) -> Query:
+        """
+        Adds a sort stage to the query.
+
+        Pass a list of `(expr, "asc" | "desc")` pairs to sort by more than one key.
         """
         ...
     def limit(self, k: builtins.int) -> Query:
@@ -440,7 +494,7 @@ class Query:
         ...
     def group_by(
         self,
-        keys: dict[builtins.str, LogicalExpr],
+        keys: dict[builtins.str, LogicalExpr | FunctionExpr],
         aggs: dict[builtins.str, AggregateExpr],
     ) -> Query:
         """
@@ -450,7 +504,10 @@ class Query:
         """
         ...
     def topk(
-        self, expr: LogicalExpr, k: builtins.int, asc: builtins.bool = False
+        self,
+        expr: LogicalExpr | FunctionExpr,
+        k: builtins.int,
+        asc: builtins.bool = False,
     ) -> Query:
         """
         .. deprecated::
@@ -485,7 +542,7 @@ def select(
 
 ...
 
-def filter(expr: LogicalExpr | TextExpr) -> Query:
+def filter(expr: LogicalExpr | FunctionExpr | TextExpr) -> Query:
     """
     Creates a new query with a filter stage.
 
@@ -502,7 +559,7 @@ def filter(expr: LogicalExpr | TextExpr) -> Query:
     ...
 
 def group_by(
-    keys: dict[builtins.str, LogicalExpr],
+    keys: dict[builtins.str, LogicalExpr | FunctionExpr],
     aggs: dict[builtins.str, AggregateExpr],
 ) -> Query:
     """
@@ -698,7 +755,7 @@ def max(left: Ordered, right: Ordered) -> LogicalExpr:
 
 class fn:
     """
-    The `query.fn` submodule exposes functions for creating function expressions such as [`fn.vector_distance()`](#vector-distance), [`fn.semantic_similarity()`](#semantic-similarity) or [`fn.bm25_score()`](#bm25-score).
+    The `query.fn` submodule exposes functions for creating function expressions such as [`fn.vector_distance()`](#vector-distance), [`fn.semantic_similarity()`](#semantic-similarity), [`fn.document_similarity()`](#document-similarity) or [`fn.bm25_score()`](#bm25-score).
     """
 
     ...
@@ -757,6 +814,55 @@ class fn:
             title_similarity=fn.semantic_similarity("title", "animal")
           )
           .sort(field("title_similarity"), asc=False).limit(10)
+        )
+        ```
+        """
+        ...
+    @staticmethod
+    def document_similarity(
+        field: builtins.str,
+        doc: typing.Union[builtins.str, topk_sdk.data.Image, PIL.Image.Image],
+    ) -> FunctionExpr:
+        """
+        Calculate the semantic similarity between a field and a document.
+
+        Unlike [`fn.semantic_similarity()`](#semantic-similarity), which embeds its input as a search query,
+        `document_similarity()` embeds its input as a document. Use it to find documents similar to
+        an existing article, passage or image.
+
+        ```python
+        # Example:
+
+        from topk_sdk.query import field, fn, select
+
+        client.collection("books").query(
+          select(
+            "title",
+            summary_similarity=fn.document_similarity(
+              "summary",
+              "A young man drifts through New York after being expelled from school."
+            )
+          )
+          .sort(field("summary_similarity"), asc=False).limit(10)
+        )
+        ```
+
+        To search with an image, pass an [Image](https://docs.topk.io/sdk/topk-py/data#Image)
+        or a [PIL image](https://pillow.readthedocs.io/en/stable/reference/Image.html). The field can store images or text.
+
+        ```python
+        from topk_sdk.data import image
+        from topk_sdk.query import field, fn, select
+
+        client.collection("books").query(
+          select(
+            "title",
+            cover_similarity=fn.document_similarity(
+              "cover",
+              image(open("cover.jpg", "rb").read())
+            )
+          )
+          .sort(field("cover_similarity"), asc=False).limit(10)
         )
         ```
         """
@@ -831,7 +937,8 @@ class agg:
     """
     The `query.agg` submodule exposes functions for creating aggregate expressions used in
     [`group_by()`](#group-by)'s `aggs` argument, such as [`agg.count()`](#count), [`agg.sum()`](#sum),
-    [`agg.min()`](#min-2), [`agg.max()`](#max-2) or [`agg.avg()`](#avg).
+    [`agg.min()`](#min-2), [`agg.max()`](#max-2), [`agg.avg()`](#avg), [`agg.quantile()`](#quantile)
+    or [`agg.count_distinct()`](#count-distinct).
     """
 
     ...
@@ -879,5 +986,17 @@ class agg:
     def avg(field: builtins.str) -> AggregateExpr:
         """
         Calculate the average value of `field` across the group.
+        """
+        ...
+    @staticmethod
+    def quantile(field: builtins.str, q: builtins.float) -> AggregateExpr:
+        """
+        Calculate the approximate `q`-quantile of `field` across the group, where `q` is in `[0, 1]`.
+        """
+        ...
+    @staticmethod
+    def count_distinct(field: builtins.str) -> AggregateExpr:
+        """
+        Count the approximate number of distinct non-null values of `field` across the group.
         """
         ...

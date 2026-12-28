@@ -3,10 +3,10 @@ use topk_rs::proto::v1::control::{
     VectorDistanceMetric,
 };
 use topk_rs::proto::v1::data::{FunctionExpr, LogicalExpr, Query as TopkQuery, TextExpr, Value};
-use topk_rs::query::{field, fns};
+use topk_rs::query::fns;
 
 use super::field::IndexKind;
-use super::{Schema, RANK_ANN};
+use super::Schema;
 use crate::api::QueryVector;
 use crate::value::ValueExt;
 use crate::Error;
@@ -67,12 +67,18 @@ pub struct AnnTerm {
 
 #[derive(Clone)]
 pub enum AnnQuery {
-    Semantic(String),
+    Semantic {
+        text: String,
+        // Embed `text` as a document (doc <-> doc similarity).
+        doc: bool,
+    },
 
     Vector {
         vector: QueryVector,
         num_candidates: Option<u64>,
     },
+
+    Sparse(Value),
 }
 
 // Folds a raw vector score into ES's [0, 1] `_score` space. `expr` and
@@ -140,7 +146,7 @@ pub fn ann_score(
     anns: &[AnnTerm],
 ) -> Result<(TopkQuery, Option<LogicalExpr>), Error> {
     let mut total: Option<LogicalExpr> = None;
-    for (index, ann) in anns.iter().enumerate() {
+    for ann in anns.iter() {
         let spec = schema.get(&ann.field).ok_or_else(|| {
             Error::InvalidQuery(format!(
                 "\"{}\" is not in the collection's schema",
@@ -149,7 +155,7 @@ pub fn ann_score(
         })?;
 
         let (spec, scorer) = match &ann.query {
-            AnnQuery::Semantic(text) => {
+            AnnQuery::Semantic { text, doc } => {
                 let spec = match IndexKind::from(spec) {
                     IndexKind::Semantic => {
                         let embedding_field = format!("_embedding.{}", ann.field);
@@ -161,28 +167,38 @@ pub fn ann_score(
                     }
                     _ => spec,
                 };
-                (spec, fns::semantic_similarity(&ann.field, text))
+                let scorer = match doc {
+                    true => fns::document_similarity(&ann.field, text.as_str()),
+                    false => fns::semantic_similarity(&ann.field, text.as_str()),
+                };
+                (spec, LogicalExpr::function(scorer))
             }
             AnnQuery::Vector {
                 vector,
                 num_candidates,
             } => (
                 spec,
-                knn_distance(&ann.field, vector, *num_candidates, spec)?,
+                LogicalExpr::function(knn_distance(&ann.field, vector, *num_candidates, spec)?),
+            ),
+            AnnQuery::Sparse(value) => (
+                spec,
+                LogicalExpr::function(fns::vector_distance(&ann.field, value.clone())),
             ),
         };
 
-        let fold = Fold::of(IndexKind::from(spec)).ok_or_else(|| match &ann.query {
-            AnnQuery::Semantic(_) => Error::InvalidQuery(format!(
-                "Field [{}] does not support semantic queries",
-                ann.field
-            )),
-            AnnQuery::Vector { .. } => not_knn_searchable(&ann.field),
-        })?;
+        let fold = match &ann.query {
+            AnnQuery::Sparse(_) => Fold::Passthrough,
+            _ => Fold::of(IndexKind::from(spec)).ok_or_else(|| match &ann.query {
+                AnnQuery::Semantic { .. } => Error::InvalidQuery(format!(
+                    "Field [{}] does not support semantic queries",
+                    ann.field
+                )),
+                AnnQuery::Vector { .. } => not_knn_searchable(&ann.field),
+                AnnQuery::Sparse(_) => unreachable!(),
+            })?,
+        };
 
-        let rank_ann = format!("{RANK_ANN}_{index}");
-        query = query.select([(rank_ann.as_str(), scorer)]);
-        let folded = fold.expr(field(rank_ann.as_str()));
+        let folded = fold.expr(scorer);
 
         // ES applies the `similarity` cutoff before `boost`, so compare the
         // unweighted fold.
@@ -259,6 +275,7 @@ fn query_value(field_name: &str, spec: &FieldSpec, value: &Value) -> Result<Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use topk_rs::query::field;
 
     // The exact numeric fold ((1 + s) / 2 etc.) is evaluated by the executor, so
     // its value is covered by integration tests. Here we lock the pure decision:

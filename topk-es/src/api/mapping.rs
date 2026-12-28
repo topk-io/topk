@@ -20,6 +20,31 @@ pub struct IndexMapping {
     mappings: Option<Mappings>,
 }
 
+impl IntoIterator for IndexMapping {
+    type Item = (String, FieldMapping);
+    type IntoIter = std::collections::hash_map::IntoIter<String, FieldMapping>;
+
+    /// The mapping of each top-level field.
+    fn into_iter(self) -> Self::IntoIter {
+        self.mappings
+            .and_then(|mapping| mapping.properties)
+            .unwrap_or_default()
+            .0
+            .into_iter()
+    }
+}
+
+impl TryFrom<IndexMapping> for HashMap<String, FieldSpec> {
+    type Error = Error;
+
+    fn try_from(mapping: IndexMapping) -> Result<Self, Self::Error> {
+        mapping
+            .into_iter()
+            .map(|(name, field)| field.try_into().map(|field| (name, field)))
+            .collect()
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Mappings {
@@ -93,6 +118,10 @@ pub enum FieldMapping {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[allow(dead_code)]
         fields: Option<MappingProperties>,
+
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[allow(dead_code)]
+        ignore_above: Option<u32>,
     },
 
     #[serde(rename = "integer", alias = "long", alias = "short", alias = "byte")]
@@ -100,6 +129,15 @@ pub enum FieldMapping {
         #[serde(default)]
         #[allow(dead_code)]
         index: Option<bool>,
+    },
+
+    #[serde(rename = "date", alias = "date_nanos")]
+    Date {
+        #[serde(default)]
+        index: Option<bool>,
+
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        format: Option<String>,
     },
 
     #[serde(rename = "float", alias = "double", alias = "half_float")]
@@ -134,6 +172,10 @@ pub enum FieldMapping {
 
         #[serde(default)]
         element_type: ElementType,
+
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[allow(dead_code)]
+        index_options: Option<serde_json::Value>,
     },
 
     #[serde(rename = "rank_vectors", alias = "matrix")]
@@ -170,6 +212,24 @@ pub enum FieldMapping {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         chunking_settings: Option<serde_json::Value>,
     },
+
+    #[serde(rename = "sparse_vector")]
+    SparseVector {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[allow(dead_code)]
+        index_options: Option<SparseVectorIndexOptions>,
+    },
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
+pub struct SparseVectorIndexOptions {
+    #[serde(default)]
+    #[allow(dead_code)]
+    prune: Option<bool>,
+
+    #[serde(default)]
+    #[allow(dead_code)]
+    pruning_config: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -271,21 +331,6 @@ impl TryFrom<MultiVectorQuantization> for Quantization {
     }
 }
 
-impl TryFrom<IndexMapping> for HashMap<String, FieldSpec> {
-    type Error = Error;
-
-    fn try_from(mapping: IndexMapping) -> Result<Self, Self::Error> {
-        mapping
-            .mappings
-            .and_then(|m| m.properties)
-            .unwrap_or_default()
-            .0
-            .into_iter()
-            .map(|(name, spec)| spec.try_into().map(|field| (name, field)))
-            .collect()
-    }
-}
-
 impl TryFrom<FieldMapping> for FieldSpec {
     type Error = Error;
 
@@ -298,7 +343,7 @@ impl TryFrom<FieldMapping> for FieldSpec {
                 }
                 Ok(field)
             }
-            FieldMapping::Keyword { index, fields: _ } => {
+            FieldMapping::Keyword { index, .. } => {
                 let mut field = FieldSpec::text(false);
                 if index.unwrap_or(true) {
                     field = field.with_index(FieldIndex::keyword(KeywordIndexType::Exact));
@@ -306,6 +351,7 @@ impl TryFrom<FieldMapping> for FieldSpec {
                 Ok(field)
             }
             FieldMapping::Integer { index: _ } => Ok(FieldSpec::integer(false)),
+            FieldMapping::Date { .. } => Ok(FieldSpec::timestamp(false)),
             FieldMapping::Float { index: _ } => Ok(FieldSpec::float(false)),
             FieldMapping::Boolean { index: _ } => Ok(FieldSpec::boolean(false)),
             FieldMapping::Object { properties } => Ok(FieldSpec::r#struct(
@@ -321,6 +367,7 @@ impl TryFrom<FieldMapping> for FieldSpec {
                 similarity,
                 index,
                 element_type,
+                index_options: _,
             } => {
                 let metric = similarity
                     .map(VectorDistanceMetric::from)
@@ -380,6 +427,8 @@ impl TryFrom<FieldMapping> for FieldSpec {
             FieldMapping::SemanticText { .. } => {
                 Ok(FieldSpec::text(false).with_index(FieldIndex::semantic()))
             }
+            FieldMapping::SparseVector { .. } => Ok(FieldSpec::f32_sparse_vector(false)
+                .with_index(FieldIndex::vector(VectorDistanceMetric::DotProduct))),
         }
     }
 }
@@ -402,6 +451,7 @@ impl TryFrom<&FieldSpec> for FieldMapping {
                     KeywordIndexType::Exact => FieldMapping::Keyword {
                         index: Some(true),
                         fields: None,
+                        ignore_above: None,
                     },
                     _ => FieldMapping::Text {
                         index: Some(true),
@@ -415,6 +465,10 @@ impl TryFrom<&FieldSpec> for FieldMapping {
                 _ => return Err(Error::Unsupported("Invalid text index".into())),
             },
             Some(field_type::DataType::Integer(_)) => FieldMapping::Integer { index: Some(false) },
+            Some(field_type::DataType::Timestamp(_)) => FieldMapping::Date {
+                index: Some(false),
+                format: None,
+            },
             Some(field_type::DataType::Float(_)) => FieldMapping::Float { index: Some(false) },
             Some(field_type::DataType::Boolean(_)) => FieldMapping::Boolean { index: Some(false) },
             Some(field_type::DataType::Struct(s)) => FieldMapping::Object {
@@ -442,18 +496,34 @@ impl TryFrom<&FieldSpec> for FieldMapping {
                         similarity: Some(vector.metric().into()),
                         index: Some(true),
                         element_type,
+                        index_options: None,
                     },
                     None => FieldMapping::DenseVector {
                         dims,
                         similarity: None,
                         index: Some(false),
                         element_type,
+                        index_options: None,
                     },
                     _ => FieldMapping::Object {
                         properties: MappingProperties::default(),
                     },
                 }
             }
+            Some(
+                field_type::DataType::F32SparseVector(_)
+                | field_type::DataType::F16SparseVector(_)
+                | field_type::DataType::F8SparseVector(_)
+                | field_type::DataType::U8SparseVector(_)
+                | field_type::DataType::I8SparseVector(_),
+            ) => match index {
+                Some(field_index::Index::VectorIndex(_)) => FieldMapping::SparseVector {
+                    index_options: None,
+                },
+                _ => FieldMapping::Object {
+                    properties: MappingProperties::default(),
+                },
+            },
             Some(field_type::DataType::Matrix(m)) => {
                 let Ok(element_type) = m.value_type().try_into() else {
                     return Ok(FieldMapping::Object {

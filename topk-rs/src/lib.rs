@@ -11,6 +11,7 @@ pub use client::Client;
 pub use client::ClientConfig;
 pub use client::CollectionClient;
 pub use client::CollectionsClient;
+pub use client::WebClient;
 
 pub mod defaults {
     pub use crate::client::RETRY_BACKOFF_BASE;
@@ -34,12 +35,11 @@ pub mod data {
         Value::list(values)
     }
 
-    pub fn f32_sparse_vector(indices: Vec<u32>, values: Vec<f32>) -> SparseVector {
-        SparseVector::f32(indices, values)
-    }
-
-    pub fn u8_sparse_vector(indices: Vec<u32>, values: Vec<u8>) -> SparseVector {
-        SparseVector::u8(indices, values)
+    pub fn sparse_vector<T: crate::proto::v1::data::IntoSparseValues>(
+        indices: Vec<u32>,
+        values: T,
+    ) -> SparseVector {
+        SparseVector::new(indices, values)
     }
 }
 
@@ -69,9 +69,18 @@ pub mod query {
 
         pub fn semantic_similarity(
             field: impl Into<String>,
-            query: impl Into<String>,
+            query: impl Into<Value>,
         ) -> FunctionExpr {
             FunctionExpr::semantic_similarity(field, query)
+        }
+
+        /// Semantic similarity between a field and a document: the input is
+        /// embedded as a document (not a query), giving doc <-> doc similarity.
+        pub fn document_similarity(
+            field: impl Into<String>,
+            doc: impl Into<Value>,
+        ) -> FunctionExpr {
+            FunctionExpr::document_similarity(field, doc)
         }
 
         pub fn bm25_score(b: Option<f32>, k1: Option<f32>) -> FunctionExpr {
@@ -81,6 +90,10 @@ pub mod query {
 
     pub fn field(name: impl Into<String>) -> LogicalExpr {
         LogicalExpr::field(name)
+    }
+
+    pub fn now() -> LogicalExpr {
+        LogicalExpr::now()
     }
 
     pub fn select(

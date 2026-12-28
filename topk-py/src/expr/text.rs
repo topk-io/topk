@@ -1,7 +1,7 @@
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 
-#[pyclass]
+#[pyclass(from_py_object)]
 #[derive(Debug, Clone)]
 pub enum TextExpr {
     Terms {
@@ -88,7 +88,7 @@ impl From<TextExpr> for topk_rs::proto::v1::data::TextExpr {
     }
 }
 
-#[pyclass]
+#[pyclass(from_py_object)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Term {
     pub token: String,

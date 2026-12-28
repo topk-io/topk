@@ -2,7 +2,7 @@ use sqlparser::ast::{BinaryOperator, DateTimeField, Expr as SqlExpr, UnaryOperat
 use topk_rs::proto::v1::data::{LogicalExpr, Value};
 
 use crate::expr::regexp;
-use crate::{Error, FromSql, SqlExprExt, sql_invalid, sql_unsupported};
+use crate::{sql_invalid, sql_unsupported, Error, FromSql, SqlExprExt};
 
 impl FromSql<SqlExpr> for LogicalExpr {
     fn from_sql(expr: SqlExpr) -> Result<LogicalExpr, Error> {
@@ -25,7 +25,7 @@ impl FromSql<SqlExpr> for LogicalExpr {
                     Ok(LogicalExpr::literal(Value::i64(0)).sub(LogicalExpr::from_sql(*expr)?))
                 }
                 UnaryOperator::Plus => LogicalExpr::from_sql(*expr),
-                other => sql_unsupported!("unary operator {other:?}"),
+                other => sql_unsupported!("unary operator {other}"),
             },
 
             SqlExpr::BinaryOp { left, op, right } => {
@@ -38,9 +38,7 @@ impl FromSql<SqlExpr> for LogicalExpr {
                     _ => None,
                 };
                 if let Some((pg_flags, negated)) = regexp_op {
-                    let pat = right.as_string().ok_or(Error::Unsupported(
-                        "regex pattern must be a string literal".to_string(),
-                    ))?;
+                    let pat = right.string_literal("regex pattern")?;
                     let (pattern, flags) = regexp::translate(&pat, pg_flags)?;
                     let expr = LogicalExpr::from_sql(*left)?;
                     let matches = expr.clone().regexp_match(pattern, flags);
@@ -69,7 +67,7 @@ impl FromSql<SqlExpr> for LogicalExpr {
                     BinaryOperator::GtEq => l.gte(r),
                     BinaryOperator::And => l.and(r),
                     BinaryOperator::Or => l.or(r),
-                    other => sql_unsupported!("binary operator {other:?}"),
+                    other => sql_unsupported!("binary operator {other}"),
                 })
             }
 
@@ -229,7 +227,16 @@ impl FromSql<SqlExpr> for LogicalExpr {
             SqlExpr::Function(func) => LogicalExpr::from_sql(func),
             SqlExpr::Cast { .. } => sql_unsupported!("explicit CAST is only supported in SELECT"),
 
-            other => sql_unsupported!("expression: {other:?}"),
+            SqlExpr::AnyOp {
+                left,
+                compare_op: BinaryOperator::Eq,
+                right,
+                ..
+            } if right.as_ident().is_some() => {
+                Ok(LogicalExpr::from_sql(*right)?.contains(Value::from_sql(*left)?))
+            }
+
+            other => sql_unsupported!("expression: {other}"),
         }
     }
 }

@@ -51,7 +51,7 @@ jobs:
         with:
           maturin-version: 1.9.0
           target: ${{ matrix.platform.target }}
-          args: --release --out dist -i python3.9 -i python3.10 -i python3.11 -i python3.12 -i python3.13 -i python3.14
+          args: --release --out dist
           sccache: "true"
           manylinux: auto
           working-directory: topk-py
@@ -86,7 +86,7 @@ jobs:
         with:
           maturin-version: 1.9.0
           target: ${{ matrix.platform.target }}
-          args: --release --out dist -i python3.9 -i python3.10 -i python3.11 -i python3.12 -i python3.13 -i python3.14
+          args: --release --out dist
           sccache: "true"
           manylinux: musllinux_1_2
           working-directory: topk-py
@@ -113,19 +113,13 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
-          python-version: |
-            3.9.13
-            3.10
-            3.11
-            3.12
-            3.13
-            3.14
+          python-version: 3.x
           architecture: ${{ matrix.platform.target }}
       - name: Install protoc
         run: |
           curl -LO https://github.com/protocolbuffers/protobuf/releases/download/v29.3/protoc-29.3-${{ matrix.platform.protoc_arch }}.zip
           mkdir protoc
-          unzip protoc-29.3-${{ matrix.platform.protoc_arch }}.zip -d protoc
+          Expand-Archive -Path protoc-29.3-${{ matrix.platform.protoc_arch }}.zip -DestinationPath protoc
           echo "Adding protoc to PATH"
           echo "${{ github.workspace }}\protoc\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8
       - name: Check protoc
@@ -135,7 +129,7 @@ jobs:
         with:
           maturin-version: 1.9.0
           target: ${{ matrix.platform.target }}
-          args: --release --out dist -i python3.9 -i python3.10 -i python3.11 -i python3.12 -i python3.13 -i python3.14
+          args: --release --out dist
           sccache: "true"
           working-directory: topk-py
       - name: Upload wheels
@@ -150,10 +144,10 @@ jobs:
       fail-fast: false
       matrix:
         platform:
-          - runner: macos-14
+          - runner: macos-latest
             target: x86_64
             protoc_arch: osx-x86_64
-          - runner: macos-14
+          - runner: macos-latest
             target: aarch64
             protoc_arch: osx-aarch_64
     steps:
@@ -170,7 +164,7 @@ jobs:
         with:
           maturin-version: 1.9.0
           target: ${{ matrix.platform.target }}
-          args: --release --out dist -i python3.9 -i python3.10 -i python3.11 -i python3.12 -i python3.13 -i python3.14
+          args: --release --out dist
           sccache: "true"
           working-directory: topk-py
       - name: Upload wheels

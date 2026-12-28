@@ -1,6 +1,30 @@
 VERSION 0.8
 IMPORT github.com/earthly/lib/rust:3.0.1 AS rust
 
+# shared base: nextest as a prebuilt binary. `cargo install cargo-nextest`
+# compiles it from source in every test target, ~2 min each, six times a run.
+rust-base:
+    FROM rust:slim
+    ARG nextest_version=0.9.143
+    RUN apt-get update && apt-get install -y curl && \
+        arch=$(uname -m) && \
+        curl -fsSL https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${nextest_version}/cargo-nextest-${nextest_version}-${arch}-unknown-linux-gnu.tar.gz \
+        | tar -xz -C /usr/local/cargo/bin cargo-nextest
+
+fmt:
+    FROM rust:slim
+    RUN rustup component add rustfmt
+    WORKDIR /sdk
+    COPY --keep-ts . .
+    RUN set -e; \
+        cargo fmt --check --manifest-path topk-rs/Cargo.toml; \
+        cargo fmt --check --manifest-path topk-sql/Cargo.toml; \
+        cargo fmt --check --manifest-path topk-es/Cargo.toml; \
+        cargo fmt --check --manifest-path topk-py/Cargo.toml; \
+        cargo fmt --check --manifest-path topk-js/Cargo.toml; \
+        cargo fmt --check --manifest-path topk-cli/Cargo.toml; \
+        cargo fmt --check --manifest-path utils/test-macros/Cargo.toml
+
 test:
     ARG --required region
     ARG --required host
@@ -12,23 +36,22 @@ test:
     BUILD +test-es --region=$region --host=$host
 
 test-rs:
-    FROM rust:slim
+    FROM +rust-base
 
     # install dependencies
     RUN apt-get update && apt-get install -y protobuf-compiler
-    RUN cargo install cargo-nextest --locked
     COPY +test-sandbox/topk-test-sandbox /usr/local/bin/topk-test-sandbox
 
     DO rust+INIT --keep_fingerprints=true
-    WORKDIR /sdk
 
     # copy source code
+    WORKDIR /sdk
+    ARG EARTHLY_GIT_HASH
     COPY --keep-ts . .
 
     WORKDIR /sdk/topk-rs
 
-    ARG EARTHLY_GIT_HASH
-    DO rust+CARGO --args="nextest archive -p topk-rs --archive-file e2e.tar.zst" # compile tests
+    DO rust+CARGO --args="nextest archive -p topk-rs --all-features --archive-file e2e.tar.zst" # compile tests
 
     ARG --required region
     ARG --required host
@@ -58,11 +81,12 @@ test-py:
     # install pyright
     RUN . /venv/bin/activate && pip install pyright[nodejs]
 
-    # install numpy
-    RUN . /venv/bin/activate && pip install numpy
+    # install numpy and pillow
+    RUN . /venv/bin/activate && pip install numpy pillow
 
     # source code
     WORKDIR /sdk
+    ARG EARTHLY_GIT_HASH
     COPY . .
 
     WORKDIR /sdk/topk-py
@@ -86,7 +110,7 @@ test-py:
         && TOPK_API_KEY=$TOPK_API_KEY topk-test-sandbox pytest -n auto --tb=long --durations=50 --color=yes -vv $args
 
 test-js:
-    FROM node:20-slim
+    FROM node:24-slim
 
     # install dependencies
     RUN apt-get update && apt-get install -y protobuf-compiler curl build-essential
@@ -102,6 +126,7 @@ test-js:
 
     # copy source code
     WORKDIR /sdk
+    ARG EARTHLY_GIT_HASH
     COPY . .
 
     # save contents of typescript index.d.ts file in an env variable before build
@@ -133,59 +158,86 @@ test-js:
         TOPK_API_KEY=$TOPK_API_KEY topk-test-sandbox yarn test --colors $args
 
 test-cli:
-    FROM rust:slim
+    FROM +rust-base
 
-    # install dependencies
-    RUN apt-get update && apt-get install -y protobuf-compiler jq
+    # docker for WITH DOCKER; g++/cmake for bundled duckdb
+    # libnss-myhostname resolves `*.localhost`, which the tests reach as `api.localhost`.
+    RUN apt-get update && apt-get install -y protobuf-compiler jq curl docker.io pkg-config libssl-dev g++ cmake libnss-myhostname
+    ARG compose_version=v5.5.0
+    RUN mkdir -p /usr/local/lib/docker/cli-plugins && \
+        curl -fsSL https://github.com/docker/compose/releases/download/${compose_version}/docker-compose-linux-$(uname -m) \
+        -o /usr/local/lib/docker/cli-plugins/docker-compose && \
+        chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+
+    # sccache for rustc and the bundled duckdb C++ (cc-rs honors CC/CXX wrappers);
+    # the ARGs come from CI, locally they are empty and sccache stays off.
+    ARG sccache_version=0.17.0
+    RUN arch=$(uname -m) && \
+        curl -fsSL https://github.com/mozilla/sccache/releases/download/v${sccache_version}/sccache-v${sccache_version}-${arch}-unknown-linux-musl.tar.gz \
+        | tar -xz -C /usr/local/bin --strip-components=1 --wildcards '*/sccache'
+    # v2 cache service only: v1 is gone and sccache prefers it when both are set.
+    ARG ACTIONS_RESULTS_URL=""
+    ARG ACTIONS_RUNTIME_TOKEN=""
+    IF [ -n "$ACTIONS_RESULTS_URL" ]
+        ENV ACTIONS_RESULTS_URL=$ACTIONS_RESULTS_URL
+        ENV ACTIONS_RUNTIME_TOKEN=$ACTIONS_RUNTIME_TOKEN
+        ENV ACTIONS_CACHE_SERVICE_V2=on
+        ENV SCCACHE_GHA_ENABLED=true
+        ENV RUSTC_WRAPPER=sccache
+        ENV CC="sccache cc"
+        ENV CXX="sccache c++"
+    END
     COPY +test-sandbox/topk-test-sandbox /usr/local/bin/topk-test-sandbox
 
-    DO rust+INIT --keep_fingerprints=true
-    WORKDIR /sdk
-
     # copy source code
+    WORKDIR /sdk
+    ARG EARTHLY_GIT_HASH
     COPY --keep-ts . .
 
     WORKDIR /sdk/topk-cli
 
-    ARG EARTHLY_GIT_HASH
-    DO rust+CARGO --args="test -p topk-cli --no-run" # compile tests (warms up registry cache)
-
-    # build the binary as a real layer file so CARGO_BIN_EXE_topk can point to it
-    # (DO rust+CARGO uses cache mounts that don't persist as regular files)
+    # a real layer, not rust+CARGO's cache mount: WITH DOCKER below cannot read that.
     RUN --mount=type=cache,target=/root/.cargo/registry \
         --mount=type=cache,target=/root/.cargo/git \
-        cargo build -p topk-cli
+        cargo nextest run -p topk-cli --all-features --no-run && sccache --show-stats
 
     ARG --required region
     ARG --required host
     DO +SETUP_ENV --region=$region --host=$host
 
-    # test — CARGO_BIN_EXE_topk must be set explicitly since tests live in
-    # #[cfg(test)] modules (not integration tests) and Cargo won't set it automatically
+    # test
     ENV FORCE_COLOR=1
-    ENV CARGO_BIN_EXE_topk=/sdk/topk-cli/target/debug/topk
     ARG args=""
-    RUN --no-cache --secret TOPK_API_KEY \
-        TOPK_API_KEY=$TOPK_API_KEY topk-test-sandbox cargo test -p topk-cli --lib --no-fail-fast $args
+    # `--compose` does not wait on healthchecks; `up --wait` does.
+    WITH DOCKER --compose docker-compose.import.yaml
+        RUN --no-cache --secret TOPK_API_KEY --secret TOPK_TEST_USER --secret TOPK_TEST_PASSWORD \
+            (docker compose -f docker-compose.import.yaml up -d --wait || \
+             (docker compose -f docker-compose.import.yaml ps; \
+              docker inspect --format '{{json .State.Health}}' default-mysql-1; \
+              docker compose -f docker-compose.import.yaml logs --tail 50; exit 1)) && \
+            TOPK_API_KEY=$TOPK_API_KEY TOPK_TEST_USER=$TOPK_TEST_USER TOPK_TEST_PASSWORD=$TOPK_TEST_PASSWORD \
+            AWS_ENDPOINT_URL=http://localhost:9100 AWS_ACCESS_KEY_ID=rustfsadmin \
+            AWS_SECRET_ACCESS_KEY=rustfsadmin AWS_REGION=us-east-1 \
+            topk-test-sandbox cargo nextest run -p topk-cli --all-features --no-fail-fast $args
+    END
 
 test-sql:
-    FROM rust:slim
+    FROM +rust-base
 
     # install dependencies
     RUN apt-get update && apt-get install -y protobuf-compiler
-    RUN cargo install cargo-nextest --locked
     COPY +test-sandbox/topk-test-sandbox /usr/local/bin/topk-test-sandbox
 
     DO rust+INIT --keep_fingerprints=true
-    WORKDIR /sdk
 
     # copy source code
+    WORKDIR /sdk
+    ARG EARTHLY_GIT_HASH
     COPY --keep-ts . .
 
     WORKDIR /sdk/topk-sql
 
-    ARG EARTHLY_GIT_HASH
-    DO rust+CARGO --args="nextest archive -p topk-sql --archive-file sql.tar.zst" # compile tests
+    DO rust+CARGO --args="nextest archive -p topk-sql --all-features --archive-file sql.tar.zst" # compile tests
 
     ARG --required region
     ARG --required host
@@ -200,23 +252,22 @@ test-sql:
 #
 
 test-es:
-    FROM rust:slim
+    FROM +rust-base
 
     # install dependencies
     RUN apt-get update && apt-get install -y protobuf-compiler
-    RUN cargo install cargo-nextest --locked
     COPY +test-sandbox/topk-test-sandbox /usr/local/bin/topk-test-sandbox
 
     DO rust+INIT --keep_fingerprints=true
-    WORKDIR /sdk
 
     # copy source code
+    WORKDIR /sdk
+    ARG EARTHLY_GIT_HASH
     COPY --keep-ts . .
 
     WORKDIR /sdk/topk-es
 
-    ARG EARTHLY_GIT_HASH
-    DO rust+CARGO --args="nextest archive -p topk-es --archive-file es.tar.zst" # compile tests
+    DO rust+CARGO --args="nextest archive -p topk-es --all-features --archive-file es.tar.zst" # compile tests
 
     ARG --required region
     ARG --required host
@@ -231,19 +282,20 @@ test-es:
 #
 
 test-runner-builder:
-    FROM rust:slim
+    FROM +rust-base
 
     RUN apt-get update && apt-get install -y protobuf-compiler
-    RUN cargo install cargo-nextest --locked
+
+    DO rust+INIT --keep_fingerprints=true
 
     WORKDIR /sdk
-    DO rust+INIT --keep_fingerprints=true
+    ARG EARTHLY_GIT_HASH
     COPY --keep-ts . .
 
     WORKDIR /sdk/topk-rs
     ENV RUSTFLAGS="-C target-cpu=generic"
     ENV FORCE_COLOR=1
-    DO rust+CARGO --args="nextest archive --release --archive-file test-runner.tar.zst"
+    DO rust+CARGO --args="nextest archive --release --all-features --archive-file test-runner.tar.zst"
 
     SAVE ARTIFACT test-runner.tar.zst
     SAVE ARTIFACT /usr/local/cargo/bin/cargo-nextest
@@ -295,15 +347,29 @@ SETUP_ENV:
         HOST emulator.api.ddb $host
         HOST emulator.es.ddb $host
         HOST emulator.sql.ddb $host
+        HOST api.ddb $host
         ENV TOPK_HOST=ddb
         ENV TOPK_HTTPS=false
 
-        # emulator gateway is plaintext: es on :9200, pgwire on :5432
-        ENV ES_URL=http://emulator.es.ddb:9200
+        # `topk login` against the emulator issuer (`tk dev x oauth-server` on the host)
+        ENV TOPK_AUTH_ISSUER=http://${host}:9091/
+        ENV TOPK_AUTH_CLIENT_ID=emulator
+        ENV TOPK_AUTH_AUDIENCE=http://localhost:5173
+
+        # emulator gateway is plaintext: es on :80, pgwire on :5432
+        ENV ES_URL=http://emulator.es.ddb
         ENV PGHOST=emulator.sql.ddb
         ENV PGSSLMODE=disable
     ELSE
         ENV ES_URL=https://${region}.es.${host}
         ENV PGHOST=${region}.sql.${host}
-        ENV PGSSLMODE=require
+
+        # `topk login` for the CLI management tests: topk.dev trusts the stage tenant,
+        # entered through the password grant of its "TopK CLI (e2e)" application
+        # (TOPK_TEST_USER / TOPK_TEST_PASSWORD secrets).
+        IF [ "$host" = "topk.dev" ]
+            ENV TOPK_AUTH_ISSUER=https://topk-stage.us.auth0.com/
+            ENV TOPK_AUTH_CLIENT_ID=QoqBIG4cI77vLO8LnIJUR93niodhT8j9
+            ENV TOPK_AUTH_AUDIENCE=https://api.topk.dev
+        END
     END

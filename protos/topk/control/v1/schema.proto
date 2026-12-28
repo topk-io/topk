@@ -13,6 +13,7 @@ message FieldIndex {
     VectorIndex vector_index = 2;
     SemanticIndex semantic_index = 3;
     MultiVectorIndex multi_vector_index = 4;
+    NGramIndex ngram_index = 5;
   }
 }
 
@@ -40,6 +41,7 @@ message FieldType {
     FieldTypeF16SparseVector f16_sparse_vector = 18;
     FieldTypeStruct struct = 19;
     FieldTypeTimestamp timestamp = 20;
+    FieldTypeImage image = 21;
   }
 }
 
@@ -48,6 +50,7 @@ message FieldTypeInteger {}
 message FieldTypeFloat {}
 message FieldTypeBoolean {}
 message FieldTypeTimestamp {}
+message FieldTypeImage {}
 
 message FieldTypeF32Vector {
   uint32 dimension = 1;
@@ -127,6 +130,10 @@ enum KeywordIndexType {
   // KEYWORD_INDEX_TYPE_LOG = 4;
 }
 
+
+// NGram index specification
+message NGramIndex {}
+
 // Multi-vector index specification
 message MultiVectorIndex {
   // Distance metric used for this multi-vector index.
@@ -143,6 +150,8 @@ message MultiVectorIndex {
   bool skip_smve = 6;
   /// Encoding version
   uint32 encoding_version = 7;
+  /// Whether stored vectors are already quantized.
+  bool prequantized = 8;
 }
 
 // Multi-vector distance
@@ -199,4 +208,17 @@ message SemanticIndex {
   optional string model = 1 [deprecated = true];
   // Data type of the embedding vectors.
   optional EmbeddingDataType embedding_type = 2 [deprecated = true];
+  // Inverted index built over the raw text. Unspecified means keyword.
+  InvertedIndexType inverted_index = 3;
+}
+
+enum InvertedIndexType {
+  // Unspecified (keyword)
+  INVERTED_INDEX_TYPE_UNSPECIFIED = 0;
+  // Keyword index (BM25)
+  INVERTED_INDEX_TYPE_KEYWORD = 1;
+  // N-gram index
+  INVERTED_INDEX_TYPE_NGRAM = 2;
+  // No inverted index
+  INVERTED_INDEX_TYPE_NONE = 3;
 }

@@ -5,7 +5,9 @@ use serde::de::Error as DeError;
 use serde::ser::Error as SerError;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::proto::v1::data::{list, matrix, sparse_vector, value, vector, Value as TopkValue};
+use crate::proto::v1::data::{
+    image, list, matrix, sparse_vector, value, vector, Image, Value as TopkValue,
+};
 
 macro_rules! array_of {
     ($values:expr, $mapper:expr) => {
@@ -72,7 +74,15 @@ impl TryFrom<serde_json::Value> for TopkValue {
         match value {
             serde_json::Value::Null => Ok(TopkValue::null()),
             serde_json::Value::Bool(value) => Ok(TopkValue::bool(value)),
-            serde_json::Value::String(value) => Ok(TopkValue::string(value)),
+            serde_json::Value::String(value) => {
+                if value.starts_with("data:image/") {
+                    let data = image::Data::try_from(value)?;
+                    return Ok(TopkValue {
+                        value: Some(value::Value::Image(Image { data: Some(data) })),
+                    });
+                }
+                Ok(TopkValue::string(value))
+            }
             serde_json::Value::Number(value) => Ok(TopkValue::try_from(value)?),
             serde_json::Value::Object(value) => Ok(TopkValue::try_from(value)?),
             serde_json::Value::Array(value) => Ok(TopkValue::try_from(value)?),
@@ -195,7 +205,7 @@ impl TryFrom<serde_json::Map<String, serde_json::Value>> for TopkValue {
                 indices.push(key.parse::<u32>().expect("keys are valid u32 indices"));
                 values.push(number_to_f32(value)?);
             }
-            return Ok(TopkValue::f32_sparse_vector(indices, values));
+            return Ok(TopkValue::sparse_vector(indices, values));
         }
 
         object
@@ -335,6 +345,10 @@ impl TryFrom<TopkValue> for serde_json::Value {
 
                 Ok(Self::Array(rows))
             }
+            Some(value::Value::Image(v)) => Ok(match v.data {
+                Some(data) => Self::String(data.into()),
+                None => Self::Null,
+            }),
         }
     }
 }
@@ -409,7 +423,7 @@ mod tests {
     // objects
     #[case::sparse_vector(
         json!({"0": 1.5, "2": 3.0}),
-        TopkValue::f32_sparse_vector(vec![0, 2], vec![1.5, 3.0])
+        TopkValue::sparse_vector(vec![0, 2], vec![1.5, 3.0])
     )]
     #[case::struct_value(
         json!({"name": "a", "count": 2}),
@@ -475,23 +489,23 @@ mod tests {
     #[case::string_list(TopkValue::list(vec!["a", "b"]), json!(["a", "b"]))]
     // sparse vectors
     #[case::f32_sparse_vector(
-        TopkValue::f32_sparse_vector(vec![0, 2], vec![1.5, 3.0]),
+        TopkValue::sparse_vector(vec![0, 2], vec![1.5, 3.0]),
         json!({"0": 1.5, "2": 3.0})
     )]
     #[case::f16_sparse_vector(
-        TopkValue::f16_sparse_vector(vec![0, 2], f16s(&[1.5, 3.0])),
+        TopkValue::sparse_vector(vec![0, 2], f16s(&[1.5, 3.0])),
         json!({"0": 1.5, "2": 3.0})
     )]
     #[case::f8_sparse_vector(
-        TopkValue::f8_sparse_vector(vec![0, 2], f8s(&[1.5, 3.0])),
+        TopkValue::sparse_vector(vec![0, 2], f8s(&[1.5, 3.0])),
         json!({"0": 1.5, "2": 3.0})
     )]
     #[case::u8_sparse_vector(
-        TopkValue::u8_sparse_vector(vec![0, 2], vec![1, 3]),
+        TopkValue::sparse_vector(vec![0, 2], vec![1u8, 3]),
         json!({"0": 1, "2": 3})
     )]
     #[case::i8_sparse_vector(
-        TopkValue::i8_sparse_vector(vec![0, 2], vec![-1, 3]),
+        TopkValue::sparse_vector(vec![0, 2], vec![-1i8, 3]),
         json!({"0": -1, "2": 3})
     )]
     // matrices

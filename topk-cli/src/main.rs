@@ -1,355 +1,190 @@
-use std::collections::HashMap;
+use std::io::{ErrorKind, IsTerminal, Write};
 use std::process::ExitCode;
 
-use anyhow::Result;
 use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::{generate, Shell};
 use colored::Colorize;
-use futures::TryStreamExt;
-use tokio_stream::StreamExt;
+use tracing_indicatif::{
+    filter::IndicatifFilter, style::ProgressStyle, IndicatifLayer, TickSettings,
+};
+use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, Layer};
 
-use topk::client::{make_client, make_global_client};
-use topk::commands::{ask, dataset, delete, list, login, search, upload};
-use topk::config;
-use topk::dataset_region_cache;
-use topk::datasets::{ensure_unique_region, get_region, make_cached_datasets_client};
-use topk::output::{is_broken_pipe, Output, OutputFormat};
-use topk_rs::Error;
+use topk::config::{Args as ConfigArgs, Config};
+use topk::output::Output;
+use topk::util::Interrupted;
+use tracing::info;
 
 #[derive(Parser)]
-#[command(name = "topk", version)]
+#[command(name = "topk", version, after_help = agent_mode().then(|| include_str!("../README.md")))]
 struct Cli {
     #[command(subcommand)]
     command: Option<Commands>,
 
-    /// TopK API key (overrides TOPK_API_KEY environment variable)
-    #[arg(
-        long,
-        env = "TOPK_API_KEY",
-        global = true,
-        hide_env_values = true,
-        hide = true
-    )]
-    api_key: Option<String>,
+    /// Log progress with -v, diagnostic details with -vv (RUST_LOG overrides)
+    #[arg(short, long, action = clap::ArgAction::Count, global = true, help_heading = "Global options")]
+    verbose: u8,
 
-    /// Host (overrides TOPK_HOST environment variable, default: topk.io)
-    #[arg(
-        long,
-        env = "TOPK_HOST",
-        default_value = "topk.io",
-        global = true,
-        hide = true
-    )]
-    host: String,
-
-    #[arg(
-        long,
-        env = "TOPK_HTTPS",
-        default_value = "true",
-        global = true,
-        hide = true
-    )]
-    https: bool,
+    /// Agent-oriented output: --help includes the full manual
+    /// (auto-detected for AI assistants)
+    #[arg(long, global = true, help_heading = "Global options")]
+    agent: bool,
 
     /// Output format
-    #[arg(short = 'o', long, default_value = "text", global = true)]
-    output: OutputFormat,
+    #[arg(
+        short = 'o',
+        long,
+        default_value = "text",
+        global = true,
+        help_heading = "Global options"
+    )]
+    output: Output,
+
+    #[command(flatten)]
+    config: ConfigArgs,
 }
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Log in by entering your API key
-    Login,
+    /// Manage projects
+    Project(topk::commands::project::Args),
+    /// List available regions
+    Region(topk::commands::region::Args),
+    /// Log in with your TopK account in the browser
+    Login(topk::commands::login::LoginArgs),
+    /// Remove saved credentials
+    Logout(topk::commands::logout::LogoutArgs),
 
-    /// Get a grounded answer from documents with source citations for a query
-    Ask(ask::AskArgs),
+    /// Switch between named profiles
+    Profile(topk::commands::profile::Args),
 
-    /// Find relevant passages in documents for a query
-    Search(search::SearchArgs),
+    /// Run SQL against your collections
+    Sql(topk::commands::sql::SqlArgs),
 
-    /// Upload files
-    Upload(upload::UploadArgs),
+    /// Show usage of your organization, projects and collections
+    Usage(topk::commands::usage::Args),
 
-    /// Delete a document
-    Delete(delete::DeleteArgs),
-
-    /// List documents in a dataset
-    List(list::ListArgs),
-
-    /// Manage datasets (create, list, update, delete)
-    Dataset {
-        #[command(subcommand)]
-        action: dataset::DatasetAction,
-    },
-
-    /// Remove auth credentials
-    Logout,
+    /// Bulk import from a database, file or object store
+    #[cfg(feature = "import")]
+    Import(topk::commands::import::ImportArgs),
 
     /// Generate shell completion script
     #[command(hide = true)]
     Completions { shell: Shell },
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+/// For an agent `--help` is all it will ever know about the tool.
+fn agent_mode() -> bool {
+    ["CLAUDECODE", "AGENT"]
+        .iter()
+        .any(|v| std::env::var_os(v).is_some_and(|s| !s.is_empty()))
+        || std::env::args().any(|a| a == "--agent")
+}
+
+fn main() -> ExitCode {
     let cli = Cli::parse();
+    // AWS SSO for duckdb: sets AWS_CONFIG_FILE, UB once runtime threads getenv.
+    #[cfg(feature = "import")]
+    if matches!(&cli.command, Some(Commands::Import(_))) {
+        topk::import::source::aws_process_profile();
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    let code = runtime.block_on(async_main(cli));
+    // An interrupted DuckDB network read can outlive the command.
+    runtime.shutdown_background();
+    code
+}
 
-    let output = Output::new(cli.output);
-
-    match run(cli, &output).await {
-        Ok(()) => ExitCode::SUCCESS,
+async fn async_main(cli: Cli) -> ExitCode {
+    init_logging(cli.verbose);
+    let started = std::time::Instant::now();
+    let result = run(cli).await;
+    info!(
+        elapsed_ms = started.elapsed().as_millis(),
+        success = result.as_ref().is_ok_and(|code| *code == ExitCode::SUCCESS),
+        "command finished"
+    );
+    match result {
+        Ok(code) => code,
+        Err(e) if e.is::<Interrupted>() => ExitCode::from(130),
+        // `topk … | head`: the reader went away; exit like a shell pipeline would.
+        Err(e)
+            if e.downcast_ref::<std::io::Error>().map(std::io::Error::kind)
+                == Some(ErrorKind::BrokenPipe) =>
+        {
+            ExitCode::from(141)
+        }
         Err(e) => {
-            output.error(&e);
+            eprintln!("{} {e:#}", "error:".red().bold());
             ExitCode::FAILURE
         }
     }
 }
 
-async fn run(cli: Cli, output: &Output) -> Result<(), Error> {
-    let config = config::load();
-
-    match cli.command {
-        Some(Commands::Login) => {
-            let api_key = match cli.api_key {
-                Some(key) => Some(key),
-                None => login::run(&cli.host, cli.https)?,
-            };
-
-            match api_key {
-                Some(api_key) => {
-                    config::set_api_key(api_key)?;
-                    output.success("API key saved.");
-                }
-                None => {
-                    output.print(&"Skipping authentication.")?;
-                }
-            }
-
-            Ok(())
+async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
+    let config = Config::load(cli.config, Config::dir()?).await?;
+    match &cli.command {
+        Some(Commands::Project(args)) => {
+            topk::commands::project::run(config, args, cli.output, &mut std::io::stdout()).await
+        }
+        Some(Commands::Region(args)) => {
+            topk::commands::region::run(config, args, cli.output, &mut std::io::stdout()).await
         }
 
-        Some(Commands::Dataset { action }) => {
-            let api_key = get_api_key(cli.api_key, &config)?;
-
-            let client =
-                make_cached_datasets_client(make_global_client(&api_key, &cli.host, cli.https));
-
-            match action {
-                dataset::DatasetAction::List => {
-                    let result = dataset::list(client).await?;
-                    match output.format {
-                        OutputFormat::Json => {
-                            for dataset in &result.datasets {
-                                if let Err(err) = output.print_json_line(dataset) {
-                                    if is_broken_pipe(&err) {
-                                        break;
-                                    }
-                                    return Err(err);
-                                }
-                            }
-                        }
-                        OutputFormat::Text => {
-                            output.print(&result)?;
-                        }
-                    }
-                }
-                dataset::DatasetAction::Get { dataset: name } => {
-                    output.print(&dataset::get(client, &name).await?)?;
-                }
-                dataset::DatasetAction::Create(args) => {
-                    output.print(&dataset::create(client, &args).await?)?;
-                }
-                dataset::DatasetAction::Update(args) => {
-                    output.print(&dataset::update(client, &args).await?)?;
-                }
-                dataset::DatasetAction::Delete(args) => {
-                    output.print(&dataset::delete(client, &args, output).await?)?;
-                }
-            }
-
-            Ok(())
+        Some(Commands::Sql(args)) => {
+            topk::commands::sql::run(config, args, cli.output, &mut std::io::stdout()).await
+        }
+        Some(Commands::Usage(args)) => {
+            topk::commands::usage::run(config, args, cli.output, &mut std::io::stdout()).await
         }
 
-        Some(Commands::Upload(args)) => {
-            let api_key = get_api_key(cli.api_key, &config)?;
-
-            let mut datasets_client =
-                make_cached_datasets_client(make_global_client(&api_key, &cli.host, cli.https));
-
-            let region = get_region(&mut datasets_client, &args.dataset).await?;
-            let client = make_client(&api_key, &region, &cli.host, cli.https);
-
-            output.print(&upload::run(&client, &args, output).await?)?;
-
-            Ok(())
+        Some(Commands::Login(args)) => topk::commands::login::run(config, args).await,
+        Some(Commands::Logout(args)) => topk::commands::logout::run(config, args).await,
+        Some(Commands::Profile(args)) => {
+            topk::commands::profile::run(config, args, cli.output, &mut std::io::stdout())
         }
 
-        Some(Commands::Delete(args)) => {
-            let api_key = get_api_key(cli.api_key, &config)?;
-
-            let mut datasets_client =
-                make_cached_datasets_client(make_global_client(&api_key, &cli.host, cli.https));
-
-            let region = get_region(&mut datasets_client, &args.dataset).await?;
-            let client = make_client(&api_key, &region, &cli.host, cli.https);
-
-            output.print(&delete::run(&client, &args, output).await?)?;
-
-            Ok(())
-        }
-
-        Some(Commands::List(args)) => {
-            let api_key = get_api_key(cli.api_key, &config)?;
-
-            let mut datasets_client =
-                make_cached_datasets_client(make_global_client(&api_key, &cli.host, cli.https));
-
-            let region = get_region(&mut datasets_client, &args.dataset).await?;
-            let client = make_client(&api_key, &region, &cli.host, cli.https);
-
-            let stream = list::run(&client, &args).await?;
-
-            match output.format {
-                OutputFormat::Json => {
-                    tokio::pin!(stream);
-                    while let Some(entry) = stream.next().await {
-                        if let Err(err) = output.print_json_line(&list::ListEntry::from(entry?)) {
-                            if is_broken_pipe(&err) {
-                                break;
-                            }
-                            return Err(err);
-                        }
-                    }
-                }
-                OutputFormat::Text => {
-                    let entries = stream
-                        .map(|entry| entry.map(list::ListEntry::from))
-                        .try_collect()
-                        .await?;
-                    output.print(&list::ListResult { entries })?;
-                }
-            }
-            Ok(())
-        }
-
-        Some(Commands::Ask(args)) => {
-            let api_key = get_api_key(cli.api_key, &config)?;
-
-            let mut datasets_client =
-                make_cached_datasets_client(make_global_client(&api_key, &cli.host, cli.https));
-
-            let region = ensure_unique_region(&mut datasets_client, args.datasets.clone()).await?;
-            let client = make_client(&api_key, &region, &cli.host, cli.https);
-
-            let result = ask::run(&client, &args, output).await?;
-            let paths = match args.output_dir.as_deref() {
-                Some(dir) => search::save_search_results(dir, &result.refs)?,
-                None => HashMap::default(),
-            };
-
-            match output.format {
-                OutputFormat::Text => {
-                    output.print(&result)?;
-
-                    if !result.facts.is_empty() {
-                        output.meta(&format!(
-                            "{} {}",
-                            "Confidence:".dimmed(),
-                            format!("{:.2}%", result.confidence).dimmed().bold()
-                        ));
-                    }
-
-                    if let Some(refs_text) = result.render_refs(&paths) {
-                        output.print(&refs_text)?;
-                    }
-
-                    if let Some(dir) = &args.output_dir {
-                        if !result.refs.is_empty() {
-                            output.success(&format!("References saved to '{}'.", dir.display()));
-                        }
-                    }
-                }
-                OutputFormat::Json => {
-                    output.print_json(&result)?;
-                }
-            }
-
-            Ok(())
-        }
-
-        Some(Commands::Search(args)) => {
-            let api_key = get_api_key(cli.api_key, &config)?;
-
-            let mut datasets_client =
-                make_cached_datasets_client(make_global_client(&api_key, &cli.host, cli.https));
-
-            let region = ensure_unique_region(&mut datasets_client, args.datasets.clone()).await?;
-            let client = make_client(&api_key, &region, &cli.host, cli.https);
-
-            let result = search::run(&client, &args).await?;
-
-            let paths = match args.output_dir.as_deref() {
-                Some(dir) => {
-                    let refs = result
-                        .results
-                        .iter()
-                        .enumerate()
-                        .map(|(i, r)| ((i + 1).to_string(), r.clone()))
-                        .collect();
-
-                    search::save_search_results(dir, &refs)?
-                }
-                None => HashMap::default(),
-            };
-
-            match output.format {
-                OutputFormat::Text => {
-                    output.print(&result.render(&paths))?;
-
-                    if let Some(dir) = &args.output_dir {
-                        if !result.results.is_empty() {
-                            output.success(&format!("References saved to '{}'.", dir.display()));
-                        }
-                    }
-                }
-                OutputFormat::Json => {
-                    output.print_json(&result)?;
-                }
-            }
-
-            Ok(())
-        }
-
-        Some(Commands::Logout) => {
-            config::clear()?;
-            dataset_region_cache::clear()?;
-            output.success("Logged out.");
-            Ok(())
-        }
+        #[cfg(feature = "import")]
+        Some(Commands::Import(args)) => topk::commands::import::run(config, args, cli.output).await,
 
         Some(Commands::Completions { shell }) => {
-            generate(shell, &mut Cli::command(), "topk", &mut std::io::stdout());
-            Ok(())
+            let mut script = Vec::new();
+            generate(*shell, &mut Cli::command(), "topk", &mut script);
+            std::io::stdout().write_all(&script)?;
+            Ok(ExitCode::SUCCESS)
         }
 
         None => {
             Cli::command().print_help()?;
-            Ok(())
+            Ok(ExitCode::SUCCESS)
         }
     }
 }
 
-/// Gets the API key from the CLI arguments or the config file.
-fn get_api_key(api_key: Option<String>, config: &config::Config) -> Result<String, Error> {
-    if let Some(key) = api_key {
-        return Ok(key);
-    }
-
-    if let Some(key) = config.api_key.clone() {
-        return Ok(key);
-    }
-
-    Err(Error::Unauthenticated(format!(
-        "API key not set. Run `topk login` or set TOPK_API_KEY environment variable."
-    )))
+/// Warnings by default; `RUST_LOG` overrides verbosity. Stdout carries results.
+fn init_logging(verbose: u8) {
+    let filter =
+        tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| match verbose {
+            0 => tracing_subscriber::EnvFilter::new("warn"),
+            1 => tracing_subscriber::EnvFilter::new("warn,topk=info,topk_rs=warn,topk_es=warn"),
+            _ => tracing_subscriber::EnvFilter::new("warn,topk=debug,topk_rs=warn,topk_es=warn"),
+        });
+    let progress = IndicatifLayer::new()
+        .with_progress_style(ProgressStyle::default_spinner())
+        .with_tick_settings(TickSettings {
+            term_draw_hz: 4,
+            default_tick_interval: Some(std::time::Duration::from_millis(250)),
+            ..Default::default()
+        });
+    tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(std::io::stderr().is_terminal())
+                .with_writer(progress.get_stderr_writer())
+                .with_filter(filter),
+        )
+        .with(progress.with_filter(IndicatifFilter::new(false)))
+        .init();
 }

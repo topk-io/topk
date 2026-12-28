@@ -1,17 +1,5 @@
 // dts-header.d.ts
 type SchemaFieldSpec = schema.FieldSpec | { [field: string]: SchemaFieldSpec }
-/**
- * Iterator for ask responses.
- *
- * This type implements JavaScript's async iterable protocol.
- * It can be used with `for await...of` loops.
- *
- * @see https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Iteration_protocols#the_async_iterator_and_async_iterable_protocols
- */
-export declare class AskStream {
-  [Symbol.asyncIterator](): AsyncGenerator<Answer | Progress, void, undefined>
-}
-
 /** Client for interacting with the TopK API. For available regions see https://docs.topk.io/regions */
 export declare class Client {
   /** Creates a new TopK client with the provided configuration. */
@@ -29,14 +17,6 @@ export declare class Client {
    * Optionally, pass partition name to scope data operations to that partition.
    */
   collection(name: string, partition?: string | undefined | null): CollectionClient
-  /** Get a client for managing datasets. */
-  datasets(): DatasetsClient
-  /** Get a client for managing data operations on a specific dataset such as upserting files, managing metadata, and deleting files. */
-  dataset(name: string): DatasetClient
-  /** Ask a question and get streaming responses as an async iterator. */
-  ask(query: string, datasets: Array<string | { dataset: string; filter?: query.LogicalExpression }>, filter?: query.LogicalExpression, mode?: Mode, selectFields?: Array<string>, includeContent?: boolean): AskStream
-  /** Search for documents and get streaming responses as an async iterator. */
-  search(query: string, datasets: Array<string | { dataset: string; filter?: query.LogicalExpression }>, topK: number, filter?: query.LogicalExpression, selectFields?: Array<string>): SearchStream
 }
 
 /**
@@ -90,6 +70,20 @@ export declare class CollectionClient {
 }
 
 /**
+ * Iterator for collection list responses.
+ *
+ * This type implements JavaScript's async iterable protocol.
+ * It can be used with `for await...of` loops.
+ *
+ * @see https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Iteration_protocols#the_async_iterator_and_async_iterable_protocols
+ */
+export declare class CollectionListStream {
+  [Symbol.asyncIterator](): AsyncGenerator<Collection, void, undefined>
+  /** Returns the next collection in the stream. */
+  next(): Promise<Collection | null>
+}
+
+/**
  * Client for managing collections.
  *
  * This client provides methods to create, list, get, and delete collections.
@@ -97,8 +91,8 @@ export declare class CollectionClient {
  * @hideconstructor
  */
 export declare class CollectionsClient {
-  /** Lists all collections in the current project. */
-  list(): Promise<Array<Collection>>
+  /** Lists collections in the current project, ordered by name, as an async iterator. */
+  list(options?: ListCollectionsOptions | undefined | null): CollectionListStream
   /** Creates a new collection with the specified schema. */
   create(name: string, schema: Record<string, SchemaFieldSpec>): Promise<Collection>
   /** Retrieves information about a specific collection. */
@@ -110,64 +104,6 @@ export declare class CollectionsClient {
    *   This operation is irreversible and will permanently delete all data in the collection.
    * </Warning>
    */
-  delete(name: string): Promise<void>
-}
-
-/**
- * Client for dataset operations.
- * @internal
- * @hideconstructor
- */
-export declare class DatasetClient {
-  /** Upsert a file to the dataset. */
-  upsertFile(docId: string, input: InputFile, metadata: Record<string, any>): Promise<string>
-  /** Get metadata for one or more documents. */
-  getMetadata(ids: Array<string>, fields?: Array<string> | undefined | null): Promise<Record<string, Record<string, any>>>
-  /** Update metadata for a file. */
-  updateMetadata(docId: string, metadata: Record<string, any>): Promise<string>
-  /** Delete a file from the dataset. */
-  delete(docId: string): Promise<string>
-  /** Return whether the handle has been processed. */
-  checkHandle(handle: string): Promise<boolean>
-  /**
-   * Poll until a handle has been processed or the timeout is reached.
-   *
-   * Throws if the handle is not processed within the configured timeout.
-   */
-  waitForHandle(handle: string, config?: WaitConfig | undefined | null): Promise<void>
-  /** List files in the dataset as an async iterator. */
-  list(fields?: Array<string> | undefined | null, filter?: query.LogicalExpression | undefined): DatasetListStream
-}
-
-/**
- * Iterator for dataset list responses.
- *
- * This type implements JavaScript's async iterable protocol.
- * It can be used with `for await...of` loops.
- *
- * @see https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Iteration_protocols#the_async_iterator_and_async_iterable_protocols
- */
-export declare class DatasetListStream {
-  [Symbol.asyncIterator](): AsyncGenerator<ListEntry, void, undefined>
-  /** Returns the next entry in the stream. */
-  next(): Promise<ListEntry | null>
-}
-
-/**
- * Client for managing datasets.
- * @internal
- * @hideconstructor
- */
-export declare class DatasetsClient {
-  /** List all datasets. */
-  list(): Promise<Array<Dataset>>
-  /** Get information about a specific dataset. */
-  get(name: string): Promise<Dataset>
-  /** Create a new dataset. */
-  create(name: string, description?: string): Promise<Dataset>
-  /** Update dataset properties */
-  update(name: string, params: UpdateDatasetParams): Promise<Dataset>
-  /** Delete a dataset. */
   delete(name: string): Promise<void>
 }
 
@@ -186,25 +122,6 @@ export declare class PartitionListStream {
 }
 
 /**
- * Iterator for search responses.
- *
- * This type implements JavaScript's async iterable protocol.
- * It can be used with `for await...of` loops.
- *
- * @see https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Iteration_protocols#the_async_iterator_and_async_iterable_protocols
- */
-export declare class SearchStream {
-  [Symbol.asyncIterator](): AsyncGenerator<SearchResult, void, undefined>
-}
-
-/** Represents a final answer in an ask response. */
-export interface Answer {
-  facts: Array<Fact>
-  refs: Record<string, SearchResult>
-  confidence: number
-}
-
-/**
  * Configuration for exponential backoff between retry attempts.
  *
  * This struct controls how the delay between retry attempts increases over time.
@@ -217,12 +134,6 @@ export interface BackoffConfig {
   initBackoff?: number
   /** Maximum delay between retries in milliseconds */
   maxBackoff?: number
-}
-
-/** Text chunk content. */
-export interface Chunk {
-  text: string
-  docPages: Array<number>
 }
 
 /**
@@ -292,76 +203,10 @@ export type ConsistencyLevel = /** Indexed consistency - faster| eventual consis
 /** Strong consistency - slower| waits for all replicas */
 'strong';
 
-/** Content in a search result. One of chunk, page, or image. */
-export interface Content {
-  type: "chunk" | "page" | "image"
-  data: Chunk | Page | Image
-}
-
-/** Represents a dataset in the TopK service. */
-export interface Dataset {
-  /** Name of the dataset */
-  name: string
-  /** Dataset description */
-  description?: string
-  /** Organization ID that owns the dataset */
-  orgId: string
-  /** Project ID that contains the dataset */
-  projectId: string
-  /** Region where the dataset is stored */
-  region: string
-  /** RFC 3339 timestamp when the dataset was created */
-  createdAt: string
-}
-
-/** Represents a fact in an ask response. */
-export interface Fact {
-  fact: string
-  refIds: Array<string>
-}
-
-/** Image content. */
-export interface Image {
-  data: Array<number>
-  mimeType: string
-}
-
-/**
- * Input for upserting a file to a dataset.
- *
- * Provide either a `path` to a file on disk, or inline data via `data` + `fileName` + `mimeType`.
- */
-export interface InputFile {
-  /** Path to a file on disk. If provided, fileName and mimeType are inferred. */
-  path?: string
-  /** Inline file data as a Buffer. */
-  data?: Buffer
-  /** File name (required when using inline `data`). */
-  fileName?: string
-  /** MIME type (required when using inline `data`). */
-  mimeType?: string
-}
-
-/** Entry in a dataset. */
-export interface ListEntry {
-  id: string
-  name: string
-  size: number
-  mimeType: string
-  metadata: Record<string, any>
-  status: string
-  statusReason?: string
-}
-
-/** Mode for ask operations. */
-export type Mode =  'auto'|
-'summarize'|
-'research';
-
-/** Page content with optional image. */
-export interface Page {
-  pageNumber: number
-  image?: Image
+/** Options for listing collections. */
+export interface ListCollectionsOptions {
+  /** Only list collections whose name starts with this prefix */
+  prefix?: string
 }
 
 /** A partition within a collection. */
@@ -370,11 +215,6 @@ export interface Partition {
   name: string
   /** RFC3339 created_at timestamp */
   createdAt: string
-}
-
-/** Represents a progress update in an ask response. */
-export interface Progress {
-  update: string
 }
 
 /**
@@ -405,31 +245,37 @@ export interface RetryConfig {
   backoff?: BackoffConfig
 }
 
-/** Represents a search result in an ask response. */
-export interface SearchResult {
-  docId: string
-  docType: string
-  docName: string
-  dataset: string
-  contentId: string
-  content?: Content
-  metadata: Record<string, any>
-}
-
-export interface UpdateDatasetParams {
-  /** Dataset description */
-  description?: string
-}
-
-/** Configuration for polling when waiting for a handle to be processed. */
-export interface WaitConfig {
-  /** How often to poll for the handle status, in seconds. Default is 5. */
-  frequencySecs?: number
-  /** Maximum time to wait before timing out, in seconds. Default is 300. */
-  timeoutSecs?: number
-}
-
 export declare namespace data {
+  /**
+   * @hideconstructor
+   * Instances of the `Image` class are used to represent images in TopK.
+   * Created using the [`image()`](https://docs.topk.io/sdk/topk-js/data#image) helper and returned for image fields by `get()`.
+   * Image fields can't be selected in queries, use `get()` with the `_id`s returned from a query instead.
+   *
+   * Example:
+   *
+   * ```javascript
+   * import sharp from "sharp";
+   *
+   * const docs = await client.collection("books").get(["gatsby"]);
+   * const cover = docs["gatsby"].cover;
+   *
+   * cover.format // "jpeg"
+   * await sharp(cover.data).resize(64).toFile("thumbnail.png");
+   * ```
+   */
+  export class Image {
+    /** Encoding format of the image. */
+    get format(): 'jpeg' | 'png'
+    /**
+     * Encoded image bytes.
+     *
+     * The same `Buffer` is returned on every access, modifying it doesn't change the image.
+     */
+    get data(): Buffer
+    /** @ignore */
+    toString(): string
+  }
   /**
    * @internal
    * @hideconstructor
@@ -613,6 +459,19 @@ export declare namespace data {
    */
   export function i8Vector(values: Array<number>): data.List
   /**
+   * Creates an [Image](https://docs.topk.io/sdk/topk-js/data#Image) type from encoded JPEG or PNG bytes.
+   *
+   * Example:
+   *
+   * ```javascript
+   * import { readFileSync } from "fs";
+   * import { image } from "topk-js/data";
+   *
+   * image(readFileSync("cover.jpg"))
+   * ```
+   */
+  export function image(data: Buffer | Uint8Array): data.Image
+  /**
    * Create a [Matrix](https://docs.topk.io/sdk/topk-js/data#Matrix) type containing matrix values.
    *
    * The `values` parameter must be an array of number arrays. When passing an array of number arrays,
@@ -711,7 +570,28 @@ export declare namespace query {
    * @hideconstructor
    */
   export class FunctionExpression {
-
+    eq(other: LogicalExpression | string | number | boolean | null | undefined): LogicalExpression
+    ne(other: LogicalExpression | string | number | boolean | null | undefined): LogicalExpression
+    lt(other: LogicalExpression | number | string): LogicalExpression
+    lte(other: LogicalExpression | number | string): LogicalExpression
+    gt(other: LogicalExpression | number | string): LogicalExpression
+    gte(other: LogicalExpression | number | string): LogicalExpression
+    add(other: LogicalExpression | number): LogicalExpression
+    sub(other: LogicalExpression | number): LogicalExpression
+    mul(other: LogicalExpression | number): LogicalExpression
+    div(other: LogicalExpression | number): LogicalExpression
+    min(other: LogicalExpression | number | string): LogicalExpression
+    max(other: LogicalExpression | number | string): LogicalExpression
+    coalesce(other: LogicalExpression | number): LogicalExpression
+    isNull(): LogicalExpression
+    isNotNull(): LogicalExpression
+    abs(): LogicalExpression
+    ln(): LogicalExpression
+    exp(): LogicalExpression
+    sqrt(): LogicalExpression
+    square(): LogicalExpression
+    choose(x: LogicalExpression | string | number | boolean | null | undefined, y: LogicalExpression | string | number | boolean | null | undefined): LogicalExpression
+    boost(condition: LogicalExpression | boolean, boost: LogicalExpression | number): LogicalExpression
   }
   /**
    * @internal
@@ -824,7 +704,7 @@ export declare namespace query {
    */
   export class Query {
     /** Adds a filter stage to the query. */
-    filter(expr: LogicalExpression | TextExpression): query.Query
+    filter(expr: LogicalExpression | FunctionExpression | TextExpression): query.Query
     /** Adds a select stage to the query. */
     select(exprs: Record<string, LogicalExpression | FunctionExpression>): query.Query
     /**
@@ -832,13 +712,14 @@ export declare namespace query {
      *
      * @deprecated Use `.sort(expr, false).limit(k)` instead.
      */
-    topk(expr: query.LogicalExpression, k: number, asc?: boolean | undefined | null): query.Query
+    topk(expr: LogicalExpression | FunctionExpression, k: number, asc?: boolean | undefined | null): query.Query
     /** Adds a limit stage to the query. */
     limit(k: number): query.Query
     /** Adds an offset stage to the query. */
     offset(offset: number): query.Query
     /** Adds a sort stage to the query. */
-    sort(expr: query.LogicalExpression, asc?: boolean | undefined | null): query.Query
+    sort(expr: LogicalExpression | FunctionExpression, asc?: boolean | undefined | null): Query
+    sort(expr: Array<SortExpr>): Query
     /** Adds a count stage to the query. */
     count(): query.Query
     /**
@@ -846,7 +727,7 @@ export declare namespace query {
      *
      * Groups documents by one or more key expressions and computes aggregations for each group.
      */
-    groupBy(keys: Record<string, LogicalExpression>, aggs: Record<string, AggregateExpression>): query.Query
+    groupBy(keys: Record<string, LogicalExpression | FunctionExpression>, aggs: Record<string, AggregateExpression>): query.Query
   }
   export class TextExpression {
     /** Computes the logical AND of the expression and another text expression. */
@@ -895,7 +776,7 @@ export declare namespace query {
   /** Creates a field reference expression. */
   export function field(name: string): query.LogicalExpression
   /** Creates a new query with a filter stage. */
-  export function filter(expr: LogicalExpression | TextExpression): query.Query
+  export function filter(expr: LogicalExpression | FunctionExpression | TextExpression): query.Query
   /**
    * Creates a new query with a group-by stage.
    *
@@ -991,6 +872,16 @@ export declare namespace query {
     /** Weight for the term */
     weight?: number
   }
+  /** An expression to sort by with its sort order. */
+  export interface SortExpr {
+    /** The expression to sort by. */
+    expr: LogicalExpression | FunctionExpression
+    /** Sort order. */
+    order: query.SortOrder
+  }
+  /** Sort order. */
+  export type SortOrder =  'asc'|
+  'desc';
   export interface Term {
     /** The token to match. */
     token: string
@@ -1022,10 +913,14 @@ export declare namespace query_agg {
    * If not provided, count the number of rows in the input.
    */
   export function count(field?: string | undefined | null): query.AggregateExpression
+  /** Count the approximate number of distinct non-null values of the given field. */
+  export function countDistinct(field: string): query.AggregateExpression
   /** Find the maximum value of the given field. */
   export function max(field: string): query.AggregateExpression
   /** Find the minimum value of the given field. */
   export function min(field: string): query.AggregateExpression
+  /** Calculate the approximate `q`-quantile of the given field, where `q` is in `[0, 1]`. */
+  export function quantile(field: string, q: number): query.AggregateExpression
   /** Sum the values of the given field. */
   export function sum(field: string): query.AggregateExpression
 }
@@ -1040,6 +935,46 @@ export declare namespace query_fn {
     /** BM25 parameter k1 (>= 0) */
     k1?: number
   }
+  /**
+   * Computes the semantic similarity between a field and a document.
+   *
+   * Unlike [`semanticSimilarity()`](#semanticsimilarity), which embeds its input as a search query,
+   * `documentSimilarity()` embeds its input as a document. Use it to find documents similar to
+   * an existing article, passage or image.
+   *
+   * ```javascript
+   * import { field, fn, select } from "topk-js/query";
+   *
+   * client.collection("books").query(
+   *   select({
+   *     title: field("title"),
+   *     summary_similarity: fn.documentSimilarity(
+   *       "summary",
+   *       "A young man drifts through New York after being expelled from school."
+   *     )
+   *   })
+   *   .sort(field("summary_similarity"), false).limit(10)
+   * )
+   * ```
+   *
+   * To search with an image, pass an [`Image`](https://docs.topk.io/sdk/topk-js/data#Image).
+   * The field can store images or text.
+   *
+   * ```javascript
+   * import { readFileSync } from "node:fs";
+   * import { image } from "topk-js/data";
+   * import { field, fn, select } from "topk-js/query";
+   *
+   * client.collection("books").query(
+   *   select({
+   *     title: field("title"),
+   *     cover_similarity: fn.documentSimilarity("cover", image(readFileSync("cover.jpg")))
+   *   })
+   *   .sort(field("cover_similarity"), false).limit(10)
+   * )
+   * ```
+   */
+  export function documentSimilarity(field: string, doc: string | data.Image): query.FunctionExpression
   /**
    * Calculate the multi-vector distance between a field and a query matrix.
    *
@@ -1180,6 +1115,7 @@ export declare namespace schema {
     | { type: 'U8SparseVector' }
     | { type: 'Bytes' }
     | { type: 'Timestamp' }
+    | { type: 'Image' }
     | { type: 'List', valueType: ListValueType }
     | { type: 'Struct', fields: Record<string, FieldSpec> }
     | { type: 'Matrix', dimension: number, valueType: data.MatrixValueType }
@@ -1246,7 +1182,8 @@ export declare namespace schema {
   export type FieldIndexUnion =
     | { type: 'KeywordIndex', indexType: KeywordIndexType }
     | { type: 'VectorIndex', metric: VectorDistanceMetric }
-    | { type: 'SemanticIndex' }
+    | { type: 'SemanticIndex', invertedIndex?: InvertedIndexType }
+    | { type: 'NGramIndex' }
     | { type: 'MultiVectorIndex', metric: MultiVectorDistanceMetric, quantization?: MultiVectorQuantization, width?: number, topK?: number }
     | { type: 'Unknown' }
   /**
@@ -1278,6 +1215,22 @@ export declare namespace schema {
    */
   export function i8Vector(options: schema.VectorOptions): schema.FieldSpec
   /**
+   * Creates a [FieldSpec](https://docs.topk.io/sdk/topk-js/schema#FieldSpec) type for `image` values.
+   *
+   * Images are stored as JPEG or PNG. When upserting images, use [`image()`](https://docs.topk.io/sdk/topk-js/data#image).
+   *
+   * Example:
+   *
+   * ```javascript
+   * import { image, semanticIndex } from "topk-js/schema";
+   *
+   * await client.collections().create("books", {
+   *   cover: image().index(semanticIndex())
+   * });
+   * ```
+   */
+  export function image(): schema.FieldSpec
+  /**
    * Creates a [FieldSpec](https://docs.topk.io/sdk/topk-js/schema#FieldSpec) type for `int` values.
    *
    * Example:
@@ -1291,6 +1244,9 @@ export declare namespace schema {
    * ```
    */
   export function int(): schema.FieldSpec
+  export type InvertedIndexType =  'keyword'|
+  'ngram'|
+  'none';
   /**
    * Creates a [FieldIndex](https://docs.topk.io/sdk/topk-js/schema#FieldIndex) type for `keyword_index` values.
    *
@@ -1408,7 +1364,26 @@ export declare namespace schema {
   '2bit'|
   'scalar';
   /**
+   * Creates a [FieldIndex](https://docs.topk.io/sdk/topk-js/schema#FieldIndex) type for `ngram_index` values.
+   *
+   * Example:
+   *
+   * ```javascript
+   * import { text, ngramIndex } from "topk-js/schema";
+   *
+   * await client.collections().create("books", {
+   *   title: text().index(ngramIndex())
+   * });
+   * ```
+   */
+  export function ngramIndex(): schema.FieldIndex
+  /**
    * Creates a [FieldIndex](https://docs.topk.io/sdk/topk-js/schema#FieldIndex) type for `semantic_index` values.
+   *
+   * On text fields, `semanticIndex()` also builds an inverted index over the raw text:
+   * - `keyword` (default) - supports BM25 keyword search
+   * - `ngram` - accelerates `contains` and `regexp_match` filters
+   * - `none` - no inverted index
    *
    * Example:
    *
@@ -1416,11 +1391,17 @@ export declare namespace schema {
    * import { text, semanticIndex } from "topk-js/schema";
    *
    * await client.collections().create("books", {
-   *   title: text().index(semanticIndex())
+   *   title: text().index(semanticIndex()),
+   *   body: text().index(semanticIndex({ invertedIndex: "ngram" }))
    * });
    * ```
    */
-  export function semanticIndex(): schema.FieldIndex
+  export function semanticIndex(options?: schema.SemanticIndexOptions | undefined | null): schema.FieldIndex
+  /** Options for semantic index specifications. */
+  export interface SemanticIndexOptions {
+    /** Inverted index built over the raw text: `keyword` (default), `ngram` or `none` */
+    invertedIndex?: schema.InvertedIndexType
+  }
   /**
    * Creates a [FieldSpec](https://docs.topk.io/sdk/topk-js/schema#FieldSpec) type for `struct` values.
    *

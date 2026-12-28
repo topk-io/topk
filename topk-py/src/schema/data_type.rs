@@ -8,7 +8,7 @@ use topk_rs::proto::v1::control::field_type_matrix::MatrixValueType as MatrixVal
 use crate::data::unknown::UNSUPPORTED;
 use crate::schema::field_spec::FieldSpec;
 
-#[pyclass(eq)]
+#[pyclass(eq, from_py_object)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum DataType {
     Text(),
@@ -40,6 +40,7 @@ pub enum DataType {
     U8SparseVector(),
     Bytes(),
     Timestamp(),
+    Image(),
     List {
         value_type: ListValueType,
     },
@@ -54,7 +55,7 @@ pub enum DataType {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-#[pyclass(eq, eq_int)]
+#[pyclass(eq, eq_int, from_py_object)]
 pub enum ListValueType {
     Text,
     Integer,
@@ -62,7 +63,7 @@ pub enum ListValueType {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-#[pyclass(eq, eq_int)]
+#[pyclass(eq, eq_int, from_py_object)]
 pub enum MatrixValueType {
     F32,
     F16,
@@ -153,9 +154,8 @@ impl Into<topk_rs::proto::v1::control::field_type::DataType> for DataType {
                 topk_rs::proto::v1::control::field_type::DataType::u8_sparse_vector()
             }
             DataType::Bytes() => topk_rs::proto::v1::control::field_type::DataType::bytes(),
-            DataType::Timestamp() => {
-                topk_rs::proto::v1::control::field_type::DataType::timestamp()
-            }
+            DataType::Timestamp() => topk_rs::proto::v1::control::field_type::DataType::timestamp(),
+            DataType::Image() => topk_rs::proto::v1::control::field_type::DataType::image(),
             DataType::List { value_type } => {
                 topk_rs::proto::v1::control::field_type::DataType::List(value_type.into())
             }
@@ -240,6 +240,7 @@ impl From<topk_rs::proto::v1::control::field_type::DataType> for DataType {
             topk_rs::proto::v1::control::field_type::DataType::Timestamp(_) => {
                 DataType::Timestamp()
             }
+            topk_rs::proto::v1::control::field_type::DataType::Image(_) => DataType::Image(),
             topk_rs::proto::v1::control::field_type::DataType::List(list) => DataType::List {
                 value_type: match list.value_type() {
                     ListValueTypePb::Integer => ListValueType::Integer,

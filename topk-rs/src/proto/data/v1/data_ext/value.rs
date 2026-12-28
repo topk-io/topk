@@ -1,3 +1,4 @@
+use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine};
 use bytemuck::{cast_slice, cast_vec};
 use bytes::Bytes;
 use chrono::{DateTime, TimeZone, Utc};
@@ -5,8 +6,9 @@ use float8::F8E4M3;
 use std::collections::HashMap;
 
 use crate::proto::data::v1::{
-    data_ext::{IntoListValues, IntoMatrixValues, IntoTimestamp},
-    list, matrix, sparse_vector, value, vector, List, Matrix, Null, SparseVector, Struct, Value,
+    data_ext::{IntoListValues, IntoMatrixValues, IntoSparseValues, IntoTimestamp},
+    image, list, matrix, sparse_vector, value, vector, Image, List, Matrix, Null, SparseVector,
+    Struct, Value,
 };
 
 impl Value {
@@ -127,53 +129,8 @@ impl Value {
         }
     }
 
-    pub fn f32_sparse_vector(indices: Vec<u32>, values: Vec<f32>) -> Self {
-        Value {
-            value: Some(value::Value::SparseVector(SparseVector {
-                indices,
-                values: Some(sparse_vector::Values::F32(sparse_vector::F32Values {
-                    values,
-                })),
-            })),
-        }
-    }
-
-    pub fn f16_sparse_vector(indices: Vec<u32>, values: Vec<half::f16>) -> Self {
-        Value {
-            value: Some(value::Value::SparseVector(SparseVector {
-                indices,
-                values: Some(sparse_vector::Values::F16(values.into())),
-            })),
-        }
-    }
-
-    pub fn f8_sparse_vector(indices: Vec<u32>, values: Vec<F8E4M3>) -> Self {
-        Value {
-            value: Some(value::Value::SparseVector(SparseVector {
-                indices,
-                values: Some(sparse_vector::Values::F8(values.into())),
-            })),
-        }
-    }
-
-    pub fn u8_sparse_vector(indices: Vec<u32>, values: Vec<u8>) -> Self {
-        Value {
-            value: Some(value::Value::SparseVector(SparseVector {
-                indices,
-                values: Some(sparse_vector::Values::U8(sparse_vector::U8Values {
-                    values,
-                })),
-            })),
-        }
-    }
-
-    pub fn i8_sparse_vector(indices: Vec<u32>, values: Vec<i8>) -> Self {
-        Value {
-            value: Some(value::Value::SparseVector(SparseVector {
-                indices,
-                values: Some(sparse_vector::Values::I8(values.into())),
-            })),
-        }
+    pub fn sparse_vector<T: IntoSparseValues>(indices: Vec<u32>, values: T) -> Self {
+        SparseVector::new(indices, values).into()
     }
 
     /// Alias for `binary`
@@ -372,6 +329,22 @@ impl Value {
             _ => None,
         }
     }
+
+    // Image
+
+    pub fn image(data: image::Data) -> Self {
+        Value {
+            value: Some(value::Value::Image(Image { data: Some(data) })),
+        }
+    }
+
+    pub fn png(data: impl Into<Bytes>) -> Self {
+        Value::image(image::Data::Png(data.into()))
+    }
+
+    pub fn jpeg(data: impl Into<Bytes>) -> Self {
+        Value::image(image::Data::Jpeg(data.into()))
+    }
 }
 
 impl value::Value {
@@ -431,6 +404,11 @@ impl value::Value {
                 None => "null_matrix".to_string(),
             },
             value::Value::Null(_) => "null".to_string(),
+            value::Value::Image(v) => match &v.data {
+                Some(image::Data::Jpeg(_)) => "image<jpeg>".to_string(),
+                Some(image::Data::Png(_)) => "image<png>".to_string(),
+                None => "null_image".to_string(),
+            },
         }
     }
 }
@@ -601,14 +579,6 @@ impl From<Vec<&str>> for Value {
 impl From<Vec<String>> for Value {
     fn from(value: Vec<String>) -> Self {
         Value::list(value)
-    }
-}
-
-impl From<SparseVector> for Value {
-    fn from(value: SparseVector) -> Self {
-        Value {
-            value: Some(value::Value::SparseVector(value)),
-        }
     }
 }
 
@@ -845,7 +815,25 @@ impl From<matrix::U8> for Vec<u8> {
     }
 }
 
-// sparse vector
+// Sparse vector
+
+impl SparseVector {
+    pub fn new<T: IntoSparseValues>(indices: Vec<u32>, values: T) -> Self {
+        SparseVector {
+            indices,
+            values: Some(values.into_sparse_values()),
+        }
+    }
+}
+
+impl From<SparseVector> for Value {
+    fn from(value: SparseVector) -> Self {
+        Value {
+            value: Some(value::Value::SparseVector(value)),
+        }
+    }
+}
+
 impl sparse_vector::F32Values {
     pub fn len(&self) -> usize {
         self.values.len()
@@ -858,10 +846,90 @@ impl sparse_vector::U8Values {
     }
 }
 
+impl image::Data {
+    const JPEG_SIGNATURE: &[u8] = b"\xFF\xD8\xFF";
+    const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1A\n";
+
+    /// Detect the image format from the file signature.
+    /// Returns `None` if the data is neither a JPEG nor a PNG image.
+    pub fn from_bytes(data: impl Into<Bytes>) -> Option<Self> {
+        let data = data.into();
+        if data.starts_with(Self::JPEG_SIGNATURE) {
+            Some(Self::Jpeg(data))
+        } else if data.starts_with(Self::PNG_SIGNATURE) {
+            Some(Self::Png(data))
+        } else {
+            None
+        }
+    }
+
+    /// Encoded image bytes.
+    pub fn bytes(&self) -> &Bytes {
+        match self {
+            Self::Jpeg(data) | Self::Png(data) => data,
+        }
+    }
+
+    /// Encode the image data as a base64 URI.
+    pub fn as_base64_uri(&self) -> String {
+        let mut output = String::new();
+        match self {
+            Self::Jpeg(data) => {
+                output.push_str("data:image/jpeg;base64,");
+                BASE64_STANDARD.encode_string(data, &mut output);
+            }
+            Self::Png(data) => {
+                output.push_str("data:image/png;base64,");
+                BASE64_STANDARD.encode_string(data, &mut output);
+            }
+        }
+        output
+    }
+}
+
+impl Into<String> for image::Data {
+    fn into(self) -> String {
+        self.as_base64_uri()
+    }
+}
+
+impl TryFrom<String> for image::Data {
+    type Error = crate::Error;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        // Try JPEG
+        if let Some(jpeg) = value.strip_prefix("data:image/jpeg;base64,") {
+            let data = BASE64_STANDARD.decode(jpeg).map_err(|_| {
+                crate::Error::InvalidArgument(
+                    "Cannot parse provided string as JPEG image data".into(),
+                )
+            })?;
+
+            return Ok(Self::Jpeg(data.into()));
+        }
+
+        // Try PNG
+        if let Some(png) = value.strip_prefix("data:image/png;base64,") {
+            let data = BASE64_STANDARD.decode(png).map_err(|_| {
+                crate::Error::InvalidArgument(
+                    "Cannot parse provided string as PNG image data".into(),
+                )
+            })?;
+
+            return Ok(Self::Png(data.into()));
+        }
+
+        // Unsupported format
+        Err(crate::Error::InvalidArgument(
+            "Cannot parse provided string as image data".into(),
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use prost::Message;
-    use rand::Rng;
+    use rand::{Rng, RngCore};
 
     use super::*;
 
@@ -890,5 +958,44 @@ mod tests {
                 _ => panic!("Expected F16 values"),
             }
         }
+    }
+
+    #[test]
+    fn fuzz_image_base64_roundtrip() {
+        let mut rng = rand::thread_rng();
+        for _ in 0..100 {
+            let size = rng.gen_range(128..512);
+            let mut data = vec![0u8; size];
+            rng.fill_bytes(&mut data);
+
+            let data = match rng.gen_range(0..=1) {
+                0 => image::Data::Jpeg(data.into()),
+                1 => image::Data::Png(data.into()),
+                _ => unreachable!(),
+            };
+
+            let b64 = data.as_base64_uri();
+            let decoded = image::Data::try_from(b64).unwrap();
+            assert_eq!(data, decoded);
+        }
+    }
+
+    #[test]
+    fn image_from_bytes_detects_format() {
+        let jpeg = include_bytes!("../../../../../../assets/test/img/cat.jpg").as_slice();
+        let png = include_bytes!("../../../../../../assets/test/img/form.png").as_slice();
+
+        assert_eq!(
+            image::Data::from_bytes(jpeg),
+            Some(image::Data::Jpeg(jpeg.into()))
+        );
+        assert_eq!(
+            image::Data::from_bytes(png),
+            Some(image::Data::Png(png.into()))
+        );
+        assert_eq!(image::Data::from_bytes(b"GIF89a".as_slice()), None);
+        // Truncated PNG signature
+        assert_eq!(image::Data::from_bytes(b"\x89PNG".as_slice()), None);
+        assert_eq!(image::Data::from_bytes(Bytes::new()), None);
     }
 }

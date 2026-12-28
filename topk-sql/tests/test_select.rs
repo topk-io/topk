@@ -4,11 +4,12 @@ use rstest::rstest;
 
 use topk_rs::{
     doc,
-    proto::v1::data::{Document, Value, stage},
+    proto::v1::data::{stage, Document, FunctionExpr, Stage, Value},
 };
+use topk_sql::{convert_sql, parse_sql, Statement};
 
 mod common;
-use common::{BooksContext, Scope, assert_rows_eq_unordered, ids};
+use common::{assert_rows_eq_unordered, ids, BooksContext, Scope};
 
 #[rstest]
 #[case::single_field(
@@ -281,6 +282,22 @@ async fn where_in(#[case] query: &str, #[case] expected: HashSet<&str>) {
     "SELECT _id FROM {{table}} WHERE match_any(tags, ARRAY['adventure', 'epic'])",
     ids!["hobbit", "lotr", "moby"],
 )]
+#[case::contains(
+    "SELECT _id FROM {{table}} WHERE contains(tags, 'classic')",
+    ids!["mockingbird", "nineteen_eighty_four", "pride", "gatsby", "moby"],
+)]
+#[case::any(
+    "SELECT _id FROM {{table}} WHERE 'classic' = ANY(tags)",
+    ids!["mockingbird", "nineteen_eighty_four", "pride", "gatsby", "moby"],
+)]
+#[case::some(
+    "SELECT _id FROM {{table}} WHERE 'classic' = SOME(tags)",
+    ids!["mockingbird", "nineteen_eighty_four", "pride", "gatsby", "moby"],
+)]
+#[case::array_contains(
+    "SELECT _id FROM {{table}} WHERE array_contains(tags, 'classic')",
+    ids!["mockingbird", "nineteen_eighty_four", "pride", "gatsby", "moby"],
+)]
 #[case::boost_score(
     "SELECT _id, BOOST(rating, in_print = true, 1.5) AS score FROM {{table}} ORDER BY score DESC LIMIT 2",
     ids!["lotr", "harry"],
@@ -421,6 +438,15 @@ async fn count(#[case] query: &str, #[case] expected: Vec<Document>) {
         ),
     ],
 )]
+#[case::approx_count_distinct(
+    // old: romance, fiction, fantasy, adventure; new: fiction, dystopian, fantasy
+    "SELECT (published_year < 1940) AS is_old, APPROX_COUNT_DISTINCT(genre) AS genres \
+     FROM {{table}} GROUP BY is_old",
+    vec![
+        doc!("is_old" => true, "genres" => 4_i64),
+        doc!("is_old" => false, "genres" => 3_i64),
+    ],
+)]
 #[case::multiple_keys(
     // is_old  = published_year < 1940
     // is_19th = published_year < 1900
@@ -461,6 +487,63 @@ async fn group_by(#[case] query: &str, #[case] expected: Vec<Document>) {
         .unwrap();
 
     assert_rows_eq_unordered(rows, expected);
+}
+
+#[tokio::test]
+async fn group_by_approx_percentile() {
+    let rows = BooksContext::with_scope(async |ctx| {
+        ctx.sql(
+            "SELECT (published_year < 1940) AS is_old, \
+             APPROX_PERCENTILE(published_year, 0.5) AS median_year \
+             FROM {{table}} GROUP BY is_old",
+        )
+        .await
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        let median = row.fields["median_year"].as_f64().unwrap();
+        // old: 1813, 1851, 1925, 1937; new: 1949, 1951, 1954, 1960, 1988, 1997
+        let range = match row.fields["is_old"].as_bool().unwrap() {
+            true => 1851.0..=1925.0,
+            false => 1954.0..=1960.0,
+        };
+        assert!(range.contains(&median), "median {median} not in {range:?}");
+    }
+}
+
+#[rstest]
+#[case::missing_q(
+    "APPROX_PERCENTILE(rating)",
+    "Invalid: APPROX_PERCENTILE: expected 2 arguments, got 1"
+)]
+#[case::q_not_a_number(
+    "APPROX_PERCENTILE(rating, 'x')",
+    "Invalid: APPROX_PERCENTILE: second argument must be a number in [0, 1]"
+)]
+#[case::q_out_of_range(
+    "APPROX_PERCENTILE(rating, 1.5)",
+    "Invalid: APPROX_PERCENTILE: second argument must be a number in [0, 1]"
+)]
+#[case::q_negative(
+    "APPROX_PERCENTILE(rating, -0.5)",
+    "Invalid: APPROX_PERCENTILE: second argument must be a number in [0, 1]"
+)]
+#[case::field_not_a_column(
+    "APPROX_PERCENTILE('rating', 0.5)",
+    "Invalid: APPROX_PERCENTILE: first argument must be a column name"
+)]
+#[case::count_distinct_two_args(
+    "APPROX_COUNT_DISTINCT(author, genre)",
+    "Invalid: APPROX_COUNT_DISTINCT: expected 1 argument, got 2"
+)]
+fn group_by_approx_aggregations_rejected(#[case] agg: &str, #[case] expected: &str) {
+    let sql = format!("SELECT genre, {agg} AS a FROM books GROUP BY genre");
+    let err = topk_sql::convert_sql(topk_sql::parse_sql(&sql).unwrap()).unwrap_err();
+
+    assert_eq!(err.to_string(), expected);
 }
 
 #[test]
@@ -533,7 +616,7 @@ fn group_by_alias_shadowing_rejected_before_execution() {
 
     assert_eq!(
         err.to_string(),
-        "Unsupported: `genre` in a GROUP BY query must be a group key or an aggregate function call (COUNT/SUM/MIN/MAX/AVG)"
+        "Unsupported: `genre` in a GROUP BY query must be a group key or an aggregate function call (COUNT/SUM/MIN/MAX/AVG/APPROX_PERCENTILE/APPROX_COUNT_DISTINCT)"
     );
 }
 
@@ -561,6 +644,10 @@ fn group_by_without_aggregate_rejected_before_execution() {
     "SELECT _id FROM {{table}} ORDER BY author ASC LIMIT 3",
     vec!["pride", "alchemist", "gatsby"],
 )]
+#[case::multiple_keys(
+    "SELECT _id FROM {{table}} ORDER BY rating DESC, published_year ASC LIMIT 5",
+    vec!["lotr", "harry", "pride", "hobbit", "mockingbird"],
+)]
 #[tokio::test]
 async fn order_by(#[case] query: &str, #[case] expected: Vec<&str>) {
     let rows = BooksContext::with_scope(async |ctx| ctx.sql(query).await)
@@ -568,6 +655,36 @@ async fn order_by(#[case] query: &str, #[case] expected: Vec<&str>) {
         .unwrap();
     let actual = rows.iter().map(|row| row.id().unwrap()).collect::<Vec<_>>();
     assert_eq!(actual, expected);
+}
+
+#[test]
+fn order_by_multiple_keys_lowers_to_multi_expr_sort() {
+    let sql = "SELECT _id FROM books ORDER BY rating DESC, published_year ASC LIMIT 5";
+    let mut stmts = topk_sql::convert_sql(topk_sql::parse_sql(sql).unwrap()).unwrap();
+    let (stmt, _) = stmts.pop().expect("expected one statement");
+
+    let topk_sql::Statement::Select { query, .. } = stmt else {
+        panic!("expected a select statement");
+    };
+
+    let sort = query
+        .stages
+        .iter()
+        .find_map(|s| match &s.stage {
+            Some(stage::Stage::Sort(sort)) => Some(sort),
+            _ => None,
+        })
+        .expect("expected a sort stage");
+
+    assert_eq!(sort.exprs.len(), 2);
+    assert_eq!(
+        sort.exprs[0].order,
+        stage::sort_stage::SortOrder::Desc as i32
+    );
+    assert_eq!(
+        sort.exprs[1].order,
+        stage::sort_stage::SortOrder::Asc as i32
+    );
 }
 
 #[rstest]
@@ -904,6 +1021,12 @@ async fn cast_without_alias() {
      FROM {{table}} ORDER BY score DESC LIMIT 3",
     ids!["hobbit", "lotr", "harry"],
 )]
+#[case::where_threshold(
+    "SELECT _id, vector_distance(embedding, f32_vector(ARRAY[1, 0, 0, 0])) AS score \
+     FROM {{table}} WHERE vector_distance(embedding, f32_vector(ARRAY[1, 0, 0, 0])) > 0.5 \
+     ORDER BY score DESC LIMIT 10",
+    ids!["hobbit", "lotr", "harry"],
+)]
 #[tokio::test]
 async fn vector_distance_search(#[case] query: &str, #[case] expected: HashSet<&str>) {
     let rows = BooksContext::with_scope(async |ctx| ctx.sql(query).await)
@@ -918,6 +1041,51 @@ async fn vector_distance_search(#[case] query: &str, #[case] expected: HashSet<&
         .get("score")
         .and_then(Value::as_f32)
         .expect("score should be present");
+}
+
+#[tokio::test]
+async fn vector_distance_order_by_inline() {
+    let rows = BooksContext::with_scope(async |ctx| {
+        ctx.sql(
+            "SELECT _id FROM {{table}} \
+             ORDER BY vector_distance(embedding, f32_vector(ARRAY[1, 0, 0, 0])) DESC LIMIT 3",
+        )
+        .await
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(ids(&rows), ids!["hobbit", "lotr", "harry"]);
+}
+
+#[tokio::test]
+async fn document_similarity_search() {
+    let rows = BooksContext::with_scope(async |ctx| {
+        ctx.sql(
+            "SELECT _id, document_similarity(bio, 'A hobbit sets out on a long quest to destroy a ring.') AS sim \
+             FROM {{table}} ORDER BY sim DESC LIMIT 3",
+        )
+        .await
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(rows.len(), 3);
+    let scores: Vec<f32> = rows
+        .iter()
+        .map(|row| {
+            row.fields
+                .get("sim")
+                .and_then(Value::as_f32)
+                .expect("sim score should be present")
+        })
+        .collect();
+    for window in scores.windows(2) {
+        assert!(
+            window[0] >= window[1],
+            "scores not in descending order: {scores:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -952,12 +1120,14 @@ async fn semantic_similarity_search() {
 }
 
 #[rstest]
-#[case::select_star("SELECT * FROM {{table}}", "Unsupported: SELECT *")]
+#[case::qualified_star(
+    "SELECT b.* FROM {{table}} b",
+    "Unsupported: SELECT b.*: use `SELECT *`"
+)]
 #[case::missing_alias(
     "SELECT published_year + 1 FROM {{table}}",
     "Invalid: expression in SELECT list requires an AS alias"
 )]
-#[case::missing_from("SELECT _id LIMIT 1", "Invalid: SELECT requires a FROM clause")]
 #[case::missing_table("SELECT _id FROM never_made_this LIMIT 1", "Table does not exist")]
 #[case::order_limit(
     "SELECT _id FROM {{table}} ORDER BY published_year",
@@ -997,7 +1167,7 @@ async fn semantic_similarity_search() {
 )]
 #[case::group_by_non_key_column(
     "SELECT _id FROM {{table}} GROUP BY genre LIMIT 5",
-    "Unsupported: `_id` in a GROUP BY query must be a group key or an aggregate function call (COUNT/SUM/MIN/MAX/AVG)"
+    "Unsupported: `_id` in a GROUP BY query must be a group key or an aggregate function call (COUNT/SUM/MIN/MAX/AVG/APPROX_PERCENTILE/APPROX_COUNT_DISTINCT)"
 )]
 #[case::group_by_all(
     "SELECT genre, COUNT(*) AS c FROM {{table}} GROUP BY ALL",
@@ -1017,7 +1187,7 @@ async fn semantic_similarity_search() {
 )]
 #[case::distinct(
     "SELECT DISTINCT genre FROM {{table}} LIMIT 5",
-    "Unsupported: SELECT DISTINCT"
+    "Unsupported: SELECT DISTINCT; use GROUP BY with an aggregate"
 )]
 #[case::join(
     "SELECT _id FROM {{table}} a JOIN {{table}} b ON a._id = b._id LIMIT 5",
@@ -1055,10 +1225,6 @@ async fn semantic_similarity_search() {
     "WITH cte AS (SELECT _id FROM {{table}}) SELECT _id FROM cte LIMIT 5",
     "Unsupported: WITH (common table expressions)"
 )]
-#[case::multi_order_by(
-    "SELECT _id FROM {{table}} ORDER BY published_year ASC, rating DESC LIMIT 5",
-    "Unsupported: ORDER BY with multiple keys is not supported"
-)]
 #[case::nulls_first(
     "SELECT _id FROM {{table}} ORDER BY published_year NULLS FIRST LIMIT 5",
     "Unsupported: ORDER BY \u{2026} NULLS FIRST/LAST"
@@ -1070,6 +1236,14 @@ async fn semantic_similarity_search() {
 #[case::count_limit(
     "SELECT COUNT(*) FROM {{table}} LIMIT 5",
     "Unsupported: SELECT COUNT(*) ... LIMIT ..."
+)]
+#[case::count_filter(
+    "SELECT COUNT(*) FILTER (WHERE rating > 4) FROM {{table}}",
+    "Unsupported: COUNT: aggregate FILTER clause is not supported"
+)]
+#[case::count_over(
+    "SELECT COUNT(*) OVER () FROM {{table}}",
+    "Unsupported: COUNT: aggregate OVER clause is not supported"
 )]
 #[case::union(
     "SELECT _id FROM {{table}} UNION SELECT _id FROM {{table}} LIMIT 5",
@@ -1102,6 +1276,10 @@ async fn semantic_similarity_search() {
 #[case::semantic_sim_too_few_args(
     "SELECT semantic_similarity(bio) AS s FROM {{table}} ORDER BY s LIMIT 1",
     "Invalid: semantic_similarity: expected 2 args, got 1"
+)]
+#[case::document_sim_too_few_args(
+    "SELECT document_similarity(bio) AS s FROM {{table}} ORDER BY s LIMIT 1",
+    "Invalid: document_similarity: expected 2 args, got 1"
 )]
 #[case::boost_too_few_args(
     "SELECT boost(rating, in_print) AS r FROM {{table}} LIMIT 1",
@@ -1143,10 +1321,6 @@ async fn semantic_similarity_search() {
     "SELECT _id FROM {{table}} WHERE match_tokens(ARRAY[1, 2], title)",
     "Invalid: match_tokens: tokens must be an array of strings"
 )]
-#[case::vector_distance_in_where(
-    "SELECT _id FROM {{table}} WHERE vector_distance(embedding, f32_vector(ARRAY[1.0, 0.0, 0.0, 0.0])) > 0",
-    "Unsupported: `vector_distance` is a search function \u{2014} only valid at the top of a SELECT projection item (e.g. `SELECT vector_distance(\u{2026}) AS s FROM c ORDER BY s LIMIT k`)"
-)]
 #[case::in_list_non_literal(
     "SELECT _id FROM {{table}} WHERE published_year IN (published_year - 0) LIMIT 5",
     "Unsupported: IN list must contain only literal values"
@@ -1166,4 +1340,131 @@ async fn rejected(#[case] query: &str, #[case] expected: &str) {
         .unwrap_err();
 
     assert_eq!(err.to_string(), expected);
+}
+
+#[tokio::test]
+async fn select_star_expands_to_projectable_columns() {
+    let columns = BooksContext::with_scope(async |ctx| {
+        ctx.column_types("SELECT * FROM {{table}} WHERE _id = 'hobbit'")
+            .await
+    })
+    .await
+    .unwrap();
+
+    // `_id` leads, the rest are sorted; `embedding` and `sparse_emb` are left out because the
+    // engine refuses to project a vector field it indexes
+    assert_eq!(
+        columns
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "_id",
+            "author",
+            "bio",
+            "checksum",
+            "genre",
+            "in_print",
+            "metadata",
+            "multi_emb",
+            "nullable_importance",
+            "published_ts",
+            "published_year",
+            "rating",
+            "tags",
+            "title",
+        ]
+    );
+}
+
+#[rstest]
+#[case::star_with_an_expression(
+    "SELECT *, rating * 2 AS double_rating FROM {{table}} WHERE _id = 'lotr'",
+    vec!["_id", "title", "double_rating"],
+)]
+#[case::star_with_a_filter_and_limit(
+    "SELECT * FROM {{table}} WHERE genre = 'fantasy' ORDER BY published_year ASC LIMIT 1",
+    vec!["_id", "title", "genre"],
+)]
+#[tokio::test]
+async fn select_star_answers(#[case] query: &str, #[case] expected: Vec<&str>) {
+    let rows = BooksContext::with_scope(async |ctx| ctx.sql(query).await)
+        .await
+        .unwrap();
+
+    assert_eq!(rows.len(), 1);
+    for field in expected {
+        assert!(
+            rows[0].fields.contains_key(field),
+            "`{field}` missing from {:?}",
+            rows[0].fields.keys().collect::<Vec<_>>()
+        );
+    }
+}
+
+#[rstest]
+#[case::filter(
+    "SELECT COUNT(*) FILTER (WHERE rating > 4) FROM books",
+    "Unsupported: COUNT: aggregate FILTER clause is not supported"
+)]
+#[case::over(
+    "SELECT COUNT(*) OVER () FROM books",
+    "Unsupported: COUNT: aggregate OVER clause is not supported"
+)]
+fn count_rejects_ignored_modifiers(#[case] sql: &str, #[case] expected: &str) {
+    let err = topk_sql::convert_sql(topk_sql::parse_sql(sql).unwrap()).unwrap_err();
+    assert_eq!(err.to_string(), expected);
+}
+
+#[rstest]
+#[case::aliases("SELECT title AS x, summary AS x FROM books", "x")]
+#[case::alias_and_column("SELECT title, summary AS title FROM books", "title")]
+#[case::repeated_column("SELECT title, title FROM books", "title")]
+#[case::group_by(
+    "SELECT published_year AS n, COUNT(*) AS n FROM books GROUP BY published_year",
+    "n"
+)]
+fn select_rejects_duplicate_output_names(#[case] sql: &str, #[case] name: &str) {
+    let err = topk_sql::convert_sql(topk_sql::parse_sql(sql).unwrap()).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        format!("Unsupported: field `{name}` selected more than once: use an alias")
+    );
+}
+
+#[rstest]
+#[case::text("'A hobbit sets out.'", Value::string("A hobbit sets out."))]
+#[case::png("image_png('89504e47')", Value::png(vec![0x89, 0x50, 0x4e, 0x47]))]
+#[case::jpeg("image_jpeg('ffd8ffe0')", Value::jpeg(vec![0xff, 0xd8, 0xff, 0xe0]))]
+#[case::data_uri(
+    "image('data:image/png;base64,iVBORw==')",
+    Value::png(vec![0x89, 0x50, 0x4e, 0x47])
+)]
+fn document_similarity_doc(#[case] doc: &str, #[case] expected: Value) {
+    let sql =
+        format!("SELECT document_similarity(cover, {doc}) AS sim FROM t ORDER BY sim DESC LIMIT 3");
+    let Statement::Select { query, .. } =
+        convert_sql(parse_sql(&sql).unwrap()).unwrap().remove(0).0
+    else {
+        panic!("expected a SELECT statement");
+    };
+    assert_eq!(
+        query.stages[0],
+        Stage::select([("sim", FunctionExpr::document_similarity("cover", expected))])
+    );
+}
+
+#[rstest]
+#[case::number("42")]
+#[case::bytes("bytes('deadbeef')")]
+#[case::vector("f32_vector(ARRAY[1, 0])")]
+#[case::null("NULL")]
+fn document_similarity_rejects_invalid_doc(#[case] doc: &str) {
+    let sql =
+        format!("SELECT document_similarity(cover, {doc}) AS sim FROM t ORDER BY sim DESC LIMIT 3");
+    let err = parse_sql(&sql).and_then(convert_sql).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "Invalid: document_similarity: doc must be a string literal or an image"
+    );
 }

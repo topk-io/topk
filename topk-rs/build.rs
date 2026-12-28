@@ -12,8 +12,6 @@ fn build_topk_v1_protos() {
         "../protos/topk/control/v1/collection_service.proto",
         "../protos/topk/control/v1/collection.proto",
         "../protos/topk/control/v1/schema.proto",
-        "../protos/topk/control/v1/dataset_service.proto",
-        "../protos/topk/control/v1/dataset.proto",
         "../protos/topk/data/v1/document.proto",
         "../protos/topk/data/v1/write_service.proto",
         "../protos/topk/data/v1/query_service.proto",
@@ -24,9 +22,7 @@ fn build_topk_v1_protos() {
         "../protos/topk/data/v1/expr/aggregate.proto",
         "../protos/topk/data/v1/expr/logical.proto",
         "../protos/topk/data/v1/expr/text.proto",
-        "../protos/topk/ctx/v1/dataset_read_service.proto",
-        "../protos/topk/ctx/v1/dataset_write_service.proto",
-        "../protos/topk/ctx/v1/context_service.proto",
+        "../protos/topk/web/v1/web.proto",
     ];
 
     // Rerun if any proto file changes
@@ -71,6 +67,8 @@ fn build_topk_v1_protos() {
         "topk.data.v1.Matrix.U8",
         "topk.data.v1.Matrix.I8",
         "topk.data.v1.Null",
+        "topk.data.v1.Image",
+        "topk.data.v1.Image.data",
         // field spec
         "topk.control.v1.FieldSpec",
         // field type
@@ -96,25 +94,15 @@ fn build_topk_v1_protos() {
         "topk.control.v1.FieldTypeList",
         "topk.control.v1.FieldTypeStruct",
         "topk.control.v1.FieldTypeTimestamp",
+        "topk.control.v1.FieldTypeImage",
         // indexes
         "topk.control.v1.FieldIndex",
         "topk.control.v1.FieldIndex.index",
         "topk.control.v1.KeywordIndex",
+        "topk.control.v1.NGramIndex",
         "topk.control.v1.VectorIndex",
         "topk.control.v1.SemanticIndex",
         "topk.control.v1.MultiVectorIndex",
-        // ctx
-        "topk.ctx.v1.AskResult",
-        "topk.ctx.v1.AskResult.message",
-        "topk.ctx.v1.AskResult.Progress",
-        "topk.ctx.v1.AskResult.Answer",
-        "topk.ctx.v1.Fact",
-        "topk.ctx.v1.SearchResult",
-        "topk.ctx.v1.Content",
-        "topk.ctx.v1.Content.data",
-        "topk.ctx.v1.Chunk",
-        "topk.ctx.v1.Page",
-        "topk.ctx.v1.Image",
     ] {
         builder =
             builder.type_attribute(message, "#[derive(serde::Serialize, serde::Deserialize)]");
@@ -124,6 +112,8 @@ fn build_topk_v1_protos() {
     for path in [
         "topk.control.v1.MultiVectorIndex.skip_smve",
         "topk.control.v1.MultiVectorIndex.encoding_version",
+        "topk.control.v1.MultiVectorIndex.prequantized",
+        "topk.control.v1.SemanticIndex.inverted_index",
     ] {
         builder = builder.field_attribute(path, "#[serde(default)]");
     }
@@ -142,8 +132,7 @@ fn build_topk_v1_protos() {
         .codec_path("crate::proto::codec::ProstCodec")
         .bytes(".topk.data.v1.Value")
         .bytes(".topk.data.v1.DocumentData")
-        .bytes(".topk.ctx.v1.UpsertMessage.BodyChunk.data")
-        .bytes(".topk.ctx.v1.Image.data")
+        .bytes(".topk.data.v1.Image")
         .compile_protos(&proto_paths, &["../protos/"])
         .expect("failed to build [topk.v1] protos");
 }

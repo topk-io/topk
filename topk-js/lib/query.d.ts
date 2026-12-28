@@ -4,6 +4,7 @@ export declare const field: typeof query.field;
 export declare const filter: typeof query.filter;
 export declare const fn: {
   bm25Score: typeof query_fn.bm25Score;
+  documentSimilarity: typeof query_fn.documentSimilarity;
   multiVectorDistance: typeof query_fn.multiVectorDistance;
   semanticSimilarity: typeof query_fn.semanticSimilarity;
   vectorDistance: typeof query_fn.vectorDistance;
@@ -14,6 +15,8 @@ export declare const agg: {
   min: typeof query_agg.min;
   max: typeof query_agg.max;
   avg: typeof query_agg.avg;
+  quantile: typeof query_agg.quantile;
+  countDistinct: typeof query_agg.countDistinct;
 };
 export declare const groupBy: typeof query.groupBy;
 export declare const literal: typeof query.literal;

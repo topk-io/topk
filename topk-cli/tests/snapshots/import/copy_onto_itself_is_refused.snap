@@ -1,0 +1,9 @@
+---
+source: tests/import/cli.rs
+expression: ctx.shown(& run)
+---
+code: 1
+stdout:
+
+stderr:
+error: topk://<collection> is the destination; import into another collection

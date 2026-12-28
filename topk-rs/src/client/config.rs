@@ -1,16 +1,18 @@
 use std::collections::HashMap;
 use std::str::FromStr;
+use std::sync::Arc;
 
 use tonic::transport::{ClientTlsConfig, Endpoint};
 
+use crate::client::AsyncInterceptor;
 use crate::Error;
 
 use super::retry::RetryConfig;
 
 #[derive(Clone)]
 pub struct ClientConfig {
-    /// Topk region
-    region: String,
+    /// Topk region. `None` is the global control plane, which has no region label.
+    region: Option<String>,
 
     /// Topk host (e.g. "topk.io")
     host: String,
@@ -23,28 +25,39 @@ pub struct ClientConfig {
 
     /// Retry config
     retry_config: RetryConfig,
+
+    /// Custom interceptor
+    interceptor: Option<Arc<dyn AsyncInterceptor>>,
 }
 
-impl ClientConfig {
-    pub fn new(api_key: impl Into<String>, region: impl Into<String>) -> Self {
+impl Default for ClientConfig {
+    fn default() -> Self {
         Self {
-            region: region.into(),
+            region: None,
             host: "topk.io".to_string(),
             https: true,
             headers: HashMap::from([
-                // Add API key
-                ("authorization", format!("Bearer {}", api_key.into())),
                 // Add SDK version
                 ("x-topk-sdk-version", env!("CARGO_PKG_VERSION").to_string()),
             ]),
             retry_config: RetryConfig::default(),
+            interceptor: None,
         }
+    }
+}
+
+impl ClientConfig {
+    pub fn new(api_key: impl Into<String>, region: impl Into<String>) -> Self {
+        Self::default()
+            .with_region(region)
+            // Add API key
+            .with_headers([("authorization", format!("Bearer {}", api_key.into()))])
     }
 
     // Getters
 
-    pub fn region(&self) -> &str {
-        &self.region
+    pub fn region(&self) -> Option<&str> {
+        self.region.as_deref()
     }
 
     pub fn host(&self) -> &str {
@@ -63,7 +76,16 @@ impl ClientConfig {
         &self.retry_config
     }
 
+    pub fn interceptor(&self) -> Option<&Arc<dyn AsyncInterceptor>> {
+        self.interceptor.as_ref()
+    }
+
     // Setters
+
+    pub fn with_region(mut self, region: impl Into<String>) -> Self {
+        self.region = Some(region.into());
+        self
+    }
 
     pub fn with_host(mut self, host: impl Into<String>) -> Self {
         self.host = host.into();
@@ -89,12 +111,25 @@ impl ClientConfig {
         self
     }
 
+    pub fn with_interceptor(mut self, interceptor: Arc<dyn AsyncInterceptor>) -> Self {
+        self.interceptor = Some(interceptor);
+        self
+    }
+
     /// Builds [`Endpoint`] from the client config.
     pub fn endpoint(&self) -> Result<Endpoint, Error> {
         let protocol = if self.https() { "https" } else { "http" };
         let uri = match self.region() {
-            "global" => format!("{}://api.{}", protocol, self.host()),
-            _ => format!("{}://{}.api.{}", protocol, self.region(), self.host()),
+            Some(region)
+                if region.is_empty()
+                    || !region
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-') =>
+            {
+                return Err(Error::InvalidArgument(format!("invalid region `{region}`")));
+            }
+            Some(region) => format!("{}://{}.api.{}", protocol, region, self.host()),
+            None => format!("{}://api.{}", protocol, self.host()),
         };
         let mut endpoint = Endpoint::from_str(&uri)?;
         if self.https() {

@@ -1,7 +1,11 @@
 use std::collections::HashMap;
 
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use topk_rs::proto::v1::control::FieldSpec as FieldSpecPb;
+use topk_rs::proto::v1::control::{
+    FieldSpec as FieldSpecPb, InvertedIndexType as InvertedIndexTypePb,
+    KeywordIndexType as KeywordIndexTypePb,
+};
 
 use crate::data::unknown::UNSUPPORTED;
 use crate::schema::{data_type::DataType, field_index::FieldIndex, field_spec::FieldSpec};
@@ -65,6 +69,7 @@ pub fn pymodule(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_wrapped(wrap_pyfunction!(binary_vector))?;
     m.add_wrapped(wrap_pyfunction!(self::bytes))?;
     m.add_wrapped(wrap_pyfunction!(timestamp))?;
+    m.add_wrapped(wrap_pyfunction!(image))?;
     m.add_wrapped(wrap_pyfunction!(f32_sparse_vector))?;
     m.add_wrapped(wrap_pyfunction!(u8_sparse_vector))?;
     m.add_wrapped(wrap_pyfunction!(list))?;
@@ -75,6 +80,7 @@ pub fn pymodule(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_wrapped(wrap_pyfunction!(vector_index))?;
     m.add_wrapped(wrap_pyfunction!(keyword_index))?;
     m.add_wrapped(wrap_pyfunction!(semantic_index))?;
+    m.add_wrapped(wrap_pyfunction!(ngram_index))?;
     m.add_wrapped(wrap_pyfunction!(multi_vector_index))?;
 
     Ok(())
@@ -151,6 +157,11 @@ pub fn timestamp() -> field_spec::FieldSpec {
 }
 
 #[pyfunction]
+pub fn image() -> field_spec::FieldSpec {
+    field_spec::FieldSpec::new(data_type::DataType::Image())
+}
+
+#[pyfunction]
 pub fn list(value_type: String) -> PyResult<field_spec::FieldSpec> {
     let value_type = match value_type.to_lowercase().as_str() {
         "text" => data_type::ListValueType::Text,
@@ -220,23 +231,31 @@ pub fn vector_index(metric: String) -> PyResult<field_index::FieldIndex> {
 #[pyfunction]
 #[pyo3(signature = (r#type="text".into()))]
 pub fn keyword_index(r#type: String) -> PyResult<field_index::FieldIndex> {
-    let index_type = match r#type.to_lowercase().as_str() {
-        "text" => field_index::KeywordIndexType::Text,
-        "exact" => field_index::KeywordIndexType::Exact,
-        _ => {
-            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
-                "Invalid keyword index type: {}. Supported index types are: text, exact.",
-                r#type
-            )))
-        }
-    };
+    let index_type = r#type
+        .parse::<KeywordIndexTypePb>()
+        .and_then(field_index::KeywordIndexType::try_from)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
     Ok(field_index::FieldIndex::KeywordIndex { index_type })
 }
 
 #[pyfunction]
-pub fn semantic_index() -> PyResult<field_index::FieldIndex> {
-    Ok(field_index::FieldIndex::SemanticIndex {})
+#[pyo3(signature = (inverted_index=None))]
+pub fn semantic_index(inverted_index: Option<String>) -> PyResult<field_index::FieldIndex> {
+    let inverted_index = inverted_index
+        .map(|s| {
+            s.parse::<InvertedIndexTypePb>()
+                .and_then(field_index::InvertedIndexType::try_from)
+        })
+        .transpose()
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+
+    Ok(field_index::FieldIndex::SemanticIndex { inverted_index })
+}
+
+#[pyfunction]
+pub fn ngram_index() -> PyResult<field_index::FieldIndex> {
+    Ok(field_index::FieldIndex::NGramIndex {})
 }
 
 #[pyfunction]

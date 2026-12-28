@@ -1,8 +1,13 @@
 use crate::expr::aggregate::AggregateExpr;
 use crate::expr::filter::FilterExprUnion;
-use crate::expr::logical::LogicalExpr;
+use crate::expr::logical::{LogicalExpr, LogicalExprUnion};
 use crate::expr::select::{SelectExpr, SelectExprUnion};
-use pyo3::{exceptions::PyTypeError, prelude::*, types::PyString};
+use crate::expr::sort::{SortExpr, SortExprsUnion, SortOrder};
+use pyo3::{
+    exceptions::{PyTypeError, PyValueError},
+    prelude::*,
+    types::PyString,
+};
 use std::collections::HashMap;
 
 use super::stage::Stage;
@@ -66,7 +71,7 @@ impl From<ConsistencyLevel> for topk_rs::proto::v1::data::ConsistencyLevel {
     }
 }
 
-#[pyclass]
+#[pyclass(from_py_object)]
 #[derive(Debug, Clone)]
 pub struct Query {
     pub stages: Vec<Stage>,
@@ -131,14 +136,19 @@ impl Query {
 
     #[deprecated(note = "Use .sort(expr, asc).limit(k) instead")]
     #[pyo3(signature = (expr, k, asc=false))]
-    pub fn topk(&self, expr: LogicalExpr, k: u64, asc: bool) -> PyResult<Self> {
+    pub fn topk(&self, expr: LogicalExprUnion, k: u64, asc: bool) -> PyResult<Self> {
         Ok(Self {
             stages: [
                 self.stages.clone(),
                 vec![
                     Stage::Sort {
-                        expr: expr.into(),
-                        asc,
+                        exprs: vec![SortExpr {
+                            expr: expr.into(),
+                            order: match asc {
+                                true => SortOrder::Asc,
+                                false => SortOrder::Desc,
+                            },
+                        }],
                     },
                     Stage::Limit { k },
                 ],
@@ -161,17 +171,33 @@ impl Query {
         })
     }
 
-    #[pyo3(signature = (expr, asc=true))]
-    pub fn sort(&self, expr: LogicalExpr, asc: bool) -> PyResult<Self> {
+    // `asc` defaults to `True`; it is `Option` only so that passing it alongside a
+    // list of sort expressions can be rejected.
+    #[pyo3(signature = (expr, asc=None))]
+    pub fn sort(&self, expr: SortExprsUnion, asc: Option<bool>) -> PyResult<Self> {
+        let exprs = match expr {
+            SortExprsUnion::Single(expr) => vec![SortExpr {
+                expr: expr.into(),
+                order: SortOrder::from(asc.unwrap_or(true)),
+            }],
+            SortExprsUnion::Many(exprs) => {
+                if asc.is_some() {
+                    return Err(PyValueError::new_err(
+                        "`asc` cannot be passed when sorting by a list of (expr, order) pairs",
+                    ));
+                }
+                exprs
+                    .into_iter()
+                    .map(|(expr, order)| SortExpr {
+                        expr: expr.into(),
+                        order,
+                    })
+                    .collect()
+            }
+        };
+
         Ok(Self {
-            stages: [
-                self.stages.clone(),
-                vec![Stage::Sort {
-                    expr: expr.into(),
-                    asc,
-                }],
-            ]
-            .concat(),
+            stages: [self.stages.clone(), vec![Stage::Sort { exprs }]].concat(),
         })
     }
 
@@ -183,9 +209,11 @@ impl Query {
 
     pub fn group_by(
         &self,
-        keys: HashMap<String, LogicalExpr>,
+        keys: HashMap<String, LogicalExprUnion>,
         aggs: HashMap<String, AggregateExpr>,
     ) -> PyResult<Self> {
+        let keys = keys.into_iter().map(|(k, v)| (k, v.into())).collect();
+
         Ok(Self {
             stages: [self.stages.clone(), vec![Stage::GroupBy { keys, aggs }]].concat(),
         })

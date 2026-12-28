@@ -1,6 +1,11 @@
-import { field, fn, match, select } from "../lib/query";
-import { int, semanticIndex, text } from "../lib/schema";
+import { readFileSync } from "fs";
+import { join } from "path";
+import { image as dataImage } from "../lib/data";
+import { field, filter, fn, match, select } from "../lib/query";
+import { image, int, semanticIndex, text } from "../lib/schema";
 import { newProjectContext, ProjectContext } from "./setup";
+
+const IMAGES = join(__dirname, "../../assets/test/img");
 
 describe("Semantic Index", () => {
   const contexts: ProjectContext[] = [];
@@ -157,6 +162,52 @@ describe("Semantic Index", () => {
     expect(result.length).toBe(3);
   });
 
+  test("semantic index query with document similarity", async () => {
+    const ctx = getContext();
+    const collection = await ctx.createCollection("semantic", {
+      title: text()
+        .required()
+        .index(semanticIndex()),
+      summary: text()
+        .required()
+        .index(semanticIndex()),
+      published_year: int(),
+    });
+
+    await ctx.client.collection(collection.name).upsert([
+      {
+        _id: "catcher",
+        title: "The Catcher in the Rye",
+        summary: "A story about a young man",
+        published_year: 1951,
+      },
+      {
+        _id: "gatsby",
+        title: "The Great Gatsby",
+        summary: "A story about love and wealth",
+        published_year: 1925,
+      },
+      {
+        _id: "moby",
+        title: "Moby Dick",
+        summary: "A story about a whale",
+        published_year: 1851,
+      },
+    ]);
+
+    const result = await ctx.client
+      .collection(collection.name)
+      .query(
+        select({
+          sim: fn.documentSimilarity("summary", "A story about love"),
+        })
+          .sort(field("sim"), false)
+          .limit(3)
+      );
+
+    expect(result.length).toBe(3);
+  });
+
   test("semantic index query with text filter", async () => {
     const ctx = getContext();
     const collection = await ctx.createCollection("semantic", {
@@ -282,4 +333,82 @@ describe("Semantic Index", () => {
 
     expect(result.length).toBe(5);
   });
+
+  test("semantic index query image field", async () => {
+    const ctx = getContext();
+    const collection = await ctx.createCollection("semantic", {
+      title: text()
+        .required()
+        .index(semanticIndex()),
+      image: image().index(semanticIndex()),
+    });
+
+    const img = (name: string) => dataImage(readFileSync(join(IMAGES, name)));
+
+    await ctx.client.collection(collection.name).upsert([
+      { _id: "mockingbird", title: "To Kill a Mockingbird", image: img("cat.jpg") },
+      { _id: "1984", title: "1984", image: img("form.png") },
+      { _id: "pride", title: "Pride and Prejudice" },
+      { _id: "gatsby", title: "The Great Gatsby", image: img("skier.jpg") },
+      { _id: "hobbit", title: "The Hobbit", image: img("trafficjam.jpg") },
+      { _id: "alchemist", title: "The Alchemist", image: img("skier.jpg") },
+    ]);
+
+    const result = await ctx.client.collection(collection.name).query(
+      select({ image_sim: fn.semanticSimilarity("image", "doggo") })
+        .sort(field("image_sim"), false)
+        .limit(2)
+    );
+
+    expect(result.length).toBe(2);
+  });
+
+  test("semantic index query with image document similarity", async () => {
+    const ctx = getContext();
+    const collection = await ctx.createCollection("semantic", {
+      image: image().index(semanticIndex()),
+    });
+
+    const img = (name: string) => dataImage(readFileSync(join(IMAGES, name)));
+
+    await ctx.client.collection(collection.name).upsert([
+      { _id: "cat", image: img("cat.jpg") },
+      { _id: "form", image: img("form.png") },
+      { _id: "skier", image: img("skier.jpg") },
+      { _id: "none" },
+    ]);
+
+    const result = await ctx.client.collection(collection.name).query(
+      select({ sim: fn.documentSimilarity("image", img("cat.jpg")) })
+        .sort(field("sim"), false)
+        .limit(1)
+    );
+
+    expect(result.map((doc) => doc._id)).toEqual(["cat"]);
+  });
+
+  test.each([1, true, null, [1, 2], { a: "b" }, readFileSync(join(IMAGES, "cat.jpg"))])(
+    "document similarity rejects invalid doc %#",
+    (doc) => {
+      expect(() => fn.documentSimilarity("summary", doc as any)).toThrow(
+        /^Document must be a string or an image$/
+      );
+    }
+  );
+
+  test.each(["ngram", "none"] as const)(
+    "semantic index with %s inverted index rejects text query",
+    async (invertedIndex) => {
+      const ctx = getContext();
+      const collection = await ctx.createCollection("semantic", {
+        title: text().index(semanticIndex({ invertedIndex })),
+      });
+
+      await expect(
+        ctx.client
+          .collection(collection.name)
+          .query(filter(match("love", { field: "title" })).limit(10))
+      ).rejects.toThrow("invalid argument");
+    }
+  );
 });

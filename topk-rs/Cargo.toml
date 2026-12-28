@@ -1,6 +1,6 @@
 [package]
 name = "topk-rs"
-version = "0.14.0"
+version = "0.17.2"
 edition = "2021"
 description = "TopK Rust SDK"
 license = "MIT"
@@ -17,6 +17,8 @@ opentelemetry = { version = "0.30.0", optional = true }
 tracing-opentelemetry = { version = "0.31.0", optional = true }
 tonic = { version = "0.14.2", features = ["tls-ring", "tls-native-roots"] }
 h2 = { version = "0.4" }
+http = "1"
+tower = { version = "0.5", features = ["util"] }
 tokio = { version = "1.35", features = ["full"] }
 anyhow = { version = "1.0.77" }
 thiserror = { version = "1.0.65" }
@@ -37,12 +39,15 @@ futures = { version = "0.3" }
 infer = "0.16"
 mime_guess = "2.0.5"
 chrono = { version = "0.4.35" }
+base64 = { version = "0.23.1" }
 
 [dev-dependencies]
+tokio = { version = "1.35", features = ["test-util"] }
 test-context = { version = "0.3.0" }
 uuid = { version = "1.10.0", features = ["v4"] }
 assert_approx_eq = "1.1.0"
 rstest = { version = "0.23.0" }
+test-macros = { path = "../utils/test-macros" }
 
 [build-dependencies]
 tonic-prost-build = { version = "0.14.2" }

@@ -5,6 +5,7 @@ module.exports.filter = query.filter;
 module.exports.fn = {
   bm25Score: query_fn.bm25Score,
   semanticSimilarity: query_fn.semanticSimilarity,
+  documentSimilarity: query_fn.documentSimilarity,
   multiVectorDistance: query_fn.multiVectorDistance,
   vectorDistance: query_fn.vectorDistance,
 };
@@ -14,6 +15,8 @@ module.exports.agg = {
   min: query_agg.min,
   max: query_agg.max,
   avg: query_agg.avg,
+  quantile: query_agg.quantile,
+  countDistinct: query_agg.countDistinct,
 };
 module.exports.groupBy = query.groupBy;
 module.exports.literal = query.literal;

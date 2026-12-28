@@ -11,11 +11,17 @@
 
 **Retrieval Engine** — Store and query dense vectors, sparse vectors, multi-vector embeddings, and metadata in a single collection. Filter by metadata, rank with custom expressions, and run managed inference — all in a single API.
 
-**File Search** — Ingest files, search across your private documents, and get source-backed answers. Connect your data to agents with the SDKs, CLI or MCP server.
-
 ## Docs
 
 Start with the [documentation](https://docs.topk.io) for quickstart guides, API reference, and product documentation.
+
+## Building with a coding agent
+
+Using Claude Code, Cursor, Codex, or another coding agent? Install the [TopK skill](./skills/topk/) so the agent writes correct TopK code. It covers schema design, chunking, hybrid queries, multi-tenancy, and the common mistakes.
+
+```sh
+npx skills add topk-io/topk --skill topk
+```
 
 ## SDKs
 
@@ -27,7 +33,3 @@ Start with the [documentation](https://docs.topk.io) for quickstart guides, API 
 ## CLI
 
 - [TopK CLI](./topk-cli/) - CLI for TopK API
-
-## MCP
-
-- [TopK MCP](https://docs.topk.io/mcp-server) - Connect TopK to MCP-compatible AI agents

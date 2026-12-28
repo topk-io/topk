@@ -89,6 +89,17 @@ Statements use `<table>` as either a collection name or a collection plus partit
 > [!NOTE]
 > The `schema` prefix is accepted but ignored — all collections live in a single namespace per project.
 
+> [!NOTE]
+> Every `TABLE` keyword has a `COLLECTION` alias:
+>
+> | Statement | Alias |
+> | --- | --- |
+> | `CREATE TABLE` | `CREATE COLLECTION` |
+> | `DROP TABLE` | `DROP COLLECTION` |
+> | `DESCRIBE TABLE` | `DESCRIBE COLLECTION` |
+> | `SHOW TABLES` | `SHOW COLLECTIONS` |
+> | `SHOW PARTITIONS FROM TABLE` | `SHOW PARTITIONS FROM COLLECTION` |
+
 #### Partitions
 
 Partitions can be specified with `$` or the `PARTITION` keyword:
@@ -101,7 +112,10 @@ Partitions can be specified with `$` or the `PARTITION` keyword:
 | `schema.collection$partition` | `public.books$2024` |
 | `collection PARTITION name` | `books PARTITION 2024` |
 
-Partition syntax applies to `SELECT`, `INSERT`, `UPDATE`, and `DELETE` only. `CREATE TABLE` and `DROP TABLE` name collections without partitions; partitions are created implicitly on first write.
+> [!WARNING]
+> A `/` in a table name is not a partition separator.
+
+Partition syntax applies to `SELECT`, `INSERT`, `UPDATE`, and `DELETE` only. `CREATE TABLE`, `DROP TABLE`, `DESCRIBE` and `SHOW PARTITIONS` name collections without partitions; partitions are created implicitly on first write.
 
 
 ### SELECT
@@ -109,12 +123,40 @@ Partition syntax applies to `SELECT`, `INSERT`, `UPDATE`, and `DELETE` only. `CR
 The primary query interface. Compute search scores in the projection, filter by metadata or text predicates in `WHERE`, and rank results by any scoring expression in `ORDER BY`.
 
 ```sql
-SELECT <projection> FROM <table>
+SELECT <projection> FROM <table> [WITH (<option> = <value> [, ...])]
   [WHERE <filter>]
   [ORDER BY <expr> [ASC | DESC] LIMIT <n> [OFFSET <m>]]
 ```
 
 `OFFSET` requires a `LIMIT` — `OFFSET` alone is not supported.
+
+#### Read options
+
+To set read options for a `SELECT`, add `WITH (...)` after the table name.
+
+| Option | Values | Behavior |
+|--------|--------|----------|
+| `consistency` | `'indexed'`, `'strong'` | Read consistency mode. Omit it to use balanced consistency (the default). |
+| `required_lsn` | integer | Only returns results that are at least as recent as the write with this LSN. |
+
+> [!IMPORTANT]
+> There is no session-level setting. Read options must be set on each statement.
+
+```sql
+SELECT title FROM books WITH (consistency = 'strong') LIMIT 10;
+```
+
+For read-after-write consistency, get the LSN of a write with [`RETURNING _lsn`](#returning-_lsn) and pass it as `required_lsn` in subsequent queries:
+
+```sql
+INSERT INTO books (_id, title) VALUES ('book-1', 'Dune') RETURNING _lsn;
+-- returns _lsn = 1
+
+SELECT title FROM books WITH (required_lsn = 1) WHERE _id = 'book-1';
+```
+
+> [!IMPORTANT]
+> An unknown option or an invalid value returns an error.
 
 #### Projection
 
@@ -145,6 +187,7 @@ Wire-type casts (`::int4`, `::float8`, `::text`, …) control how the column is 
 | Arithmetic | `rating * 10 > 40` |
 | `CASE WHEN … THEN … ELSE … END` | `CASE WHEN rating > 4.0 THEN 'top' ELSE 'other' END AS tier` |
 | `contains(field, scalar)` | `contains(tags, 'classic')` |
+| `scalar = ANY(field)` | `'classic' = ANY(tags)` |
 | `match(query [, field [, weight [, all]]])` | `match('hobbit rings', title)` |
 | `match_tokens(tokens [, field [, all]])` | `match_tokens(ARRAY['love', 'classic'], tags)` |
 | `should(query [, field [, weight]])` | `should('rings', title)` |
@@ -262,6 +305,7 @@ LIMIT 10;
 | `vector_distance(field, query [, skip_refine])` | Dense or sparse ANN distance |
 | `multi_vector_distance(field, query [, candidates])` | Multi-vector MaxSim distance |
 | `semantic_similarity(field, query)` | Semantic embedding similarity |
+| `document_similarity(field, doc)` | Semantic similarity to a document; `doc` is a string or an image (`image()`, `image_png()`, `image_jpeg()`) and is embedded as a document, not a search query |
 | `bm25_score([b, k1])` | Keyword relevance score; requires `match(...)` or `match_tokens(...)` in `WHERE` |
 | `boost(score, condition, factor)` | Multiply score when condition is true |
 
@@ -285,6 +329,9 @@ LIMIT 10;
 | `match_all(field, query)` | Boolean predicate — all terms must match |
 | `match_any(field, query)` | Boolean predicate — any term must match |
 | `contains(field, scalar)` | List membership or string substring |
+
+> [!NOTE]
+> List membership can also be written `scalar = ANY(field)` or `array_contains(field, scalar)`.
 
 `should(...)` adds an optional BM25 scoring term without filtering documents from the result set — documents containing the term score higher, while documents that do not contain it remain eligible. On its own it matches the entire collection; combine it with `match(...)` using `AND` when some terms are required and others should only influence ranking:
 
@@ -416,6 +463,8 @@ Every item in the SELECT list of a GROUP BY query must be either a group key or 
 | `MIN(field)` | Minimum value of `field` in the group |
 | `MAX(field)` | Maximum value of `field` in the group |
 | `AVG(field)` | Average value of `field` in the group |
+| `APPROX_PERCENTILE(field, q)` | Approximate `q`-quantile of `field` in the group, with `q` a number in `[0, 1]` |
+| `APPROX_COUNT_DISTINCT(field)` | Approximate number of distinct non-null values of `field` in the group |
 
 `HAVING` filters on the grouped/aggregated output and requires a `GROUP BY` clause:
 
@@ -482,6 +531,17 @@ DELETE FROM <collection>$<partition>;
 ```
 
 
+### RETURNING _lsn
+
+`INSERT`, `UPDATE` and `DELETE` accept `RETURNING _lsn`, which returns the LSN of the write. Pass it as `required_lsn` in subsequent [queries](#read-options) to ensure read-after-write consistency. `_lsn` is the only column `RETURNING` supports.
+
+```sql
+INSERT INTO books (_id, title) VALUES ('book-1', 'Dune') RETURNING _lsn;
+UPDATE books SET title = 'Dune Messiah' WHERE _id = 'book-1' RETURNING _lsn;
+DELETE FROM books WHERE _id = 'book-1' RETURNING _lsn;
+```
+
+
 ### CREATE TABLE
 
 Schema is defined once at collection creation. Indexes are declared inline on each column using a TopK-specific `INDEX` clause — standalone `CREATE INDEX` statements are not supported.
@@ -501,11 +561,12 @@ CREATE TABLE [IF NOT EXISTS] <table> (
 | SQL type | TopK field type |
 |----------|-----------------|
 | `BOOLEAN` | `boolean` |
-| `INTEGER` / `BIGINT` / `INT` | `integer` |
+| `INTEGER` / `BIGINT` / `INT` / `INT8` | `integer` |
 | `SMALLINT` / `INT2` / `INT4` | `integer` |
 | `FLOAT` / `REAL` / `DOUBLE PRECISION` | `float` |
 | `TEXT` / `VARCHAR` | `text` |
 | `BYTEA` | `bytes` |
+| `IMAGE` | `image` |
 | `TIMESTAMP` | `timestamp` |
 | `TEXT[]` | `list<string>` |
 | `INTEGER[]` | `list<integer>` |
@@ -531,12 +592,16 @@ CREATE TABLE [IF NOT EXISTS] <table> (
 > [!NOTE]
 > `NOT NULL` marks a field as required. All columns are optional by default.
 
+> [!NOTE]
+> `IMAGE` columns can't be selected in queries. To fetch the raw document, use the [Get API](https://docs.topk.io/collections/get).
+
 #### Index types
 
 | Method | Applies to | Options |
 |--------|------------|---------|
 | `keyword_index()` | `TEXT`, `VARCHAR` | type: `text` (default) — tokenized before indexing<br/>`exact` — indexed as a single term |
-| `semantic_index()` | `TEXT`, `VARCHAR` | — |
+| `semantic_index()` | `TEXT`, `VARCHAR`, `IMAGE` | inverted_index (text only): `keyword` (default) — BM25 keyword search<br/>`ngram` — accelerates `contains` and `regexp_match`<br/>`none` — no inverted index |
+| `ngram_index()` | `TEXT`, `VARCHAR` | — |
 | `vector_index()` | `*_vector(n)`, `*_sparse_vector` | metric: `cosine`, `dot_product`, `euclidean`, `hamming` |
 | `multi_vector_index()` | `*_matrix(n)` | metric: `maxsim`<br/>quantization: `1bit`, `2bit`, `scalar`<br/>width, top_k |
 
@@ -571,6 +636,47 @@ DROP TABLE [IF EXISTS] <table>;
 
 > [!NOTE]
 > `IF EXISTS` suppresses the error if the collection does not exist.
+
+> [!WARNING]
+> Wait at least 60 seconds after `DROP TABLE` before you run `CREATE TABLE` with the same name. Writes sent sooner can be lost. See [Re-creating a collection with the same name](/collections/manage#delete).
+
+
+### SHOW TABLES
+
+Lists the project's collections, one row per collection with its `table_name` and `created_at`. `STARTS WITH` keeps only collections whose name starts with the given prefix, and `LIMIT` caps the number of rows.
+
+```sql
+SHOW TABLES [STARTS WITH '<prefix>'] [LIMIT <n>];
+```
+
+
+### DESCRIBE
+
+Lists a collection's fields, one row per field.
+
+```sql
+DESCRIBE [TABLE] <collection>;
+```
+
+```text
+ column_name | data_type     | nullable | index
+-------------+---------------+----------+----------------------------------
+ _id         | TEXT          | f        |
+ embedding   | f32_vector(4) | t        | vector_index(metric = 'cosine')
+ title       | TEXT          | f        | keyword_index()
+```
+
+> [!IMPORTANT]
+> `DESC` is an alias for `DESCRIBE`.
+
+
+### SHOW PARTITIONS
+
+Lists a collection's partitions, one row per partition with its `partition_name` and `created_at`. `STARTS WITH` keeps only partitions whose name starts with the given prefix, and `LIMIT` caps the number of rows.
+
+```sql
+SHOW PARTITIONS FROM TABLE <collection> [STARTS WITH '<prefix>'] [LIMIT <n>];
+```
 
 
 ### information_schema
@@ -624,7 +730,7 @@ WHERE table_name = 'books';
 | `integer` | `bigint` |
 | `float` | `double precision` |
 | `boolean` | `boolean` |
-| `bytes` | `bytea` |
+| `bytes`, `image` | `bytea` |
 | `*_vector(n)` (all dense variants) | `real[]` |
 | `*_sparse_vector` (all variants) | `jsonb` |
 | `list`, `struct`, `*_matrix` | `jsonb` |
@@ -642,14 +748,9 @@ EXPLAIN VERBOSE <statement>;
 
 ### Session commands
 
-| Command | Behavior |
-|---------|----------|
-| `SET consistency_level = 'indexed'` | Indexed consistency for subsequent reads |
-| `SET consistency_level = 'strong'` | Strong consistency for subsequent reads |
-| `SET consistency_level = 'default'` | Clears the session override (router default) |
-| `SHOW consistency_level` | Returns the current consistency level |
+Session variables are not supported — `SET <variable>` and `SHOW <variable>` return an error.
 
-`SET`/`SHOW` only recognize `consistency_level`; all other variable names return an error.
+To set read consistency, use [read options](#read-options) on each statement.
 
 The following commands are accepted and silently succeed:
 
@@ -684,7 +785,7 @@ TopK speaks the PostgreSQL wire protocol but is purpose-built for search — not
 
 ### Writes
 
-**Upsert-only `INSERT`** — `INSERT` always replaces a document when `_id` already exists, so `ON CONFLICT` is built-in and not needed. `INSERT … SELECT` and `RETURNING` are not supported.
+**Upsert-only `INSERT`** — `INSERT` always replaces a document when `_id` already exists, so `ON CONFLICT` is built-in and not needed. `INSERT … SELECT` is not supported, and `RETURNING` only supports [`RETURNING _lsn`](#returning-_lsn).
 
 **`::topk_type` casts in `VALUES`** — Standard PostgreSQL casts (`::float8`, `CAST(… AS text)`) aren't supported inside `INSERT`/`UPDATE` values. Use TopK-native casts (`::f32_vector`, `::f32_sparse_vector`, …) instead — see [Type System](#type-system).
 
@@ -732,6 +833,10 @@ PostgreSQL wire-type casts (`::float8`, …) apply only in `SELECT` projection.
 | `u8_matrix(…)` | (same pattern) |
 | `i8_matrix(…)` | (same pattern) |
 | `bytes('hexstring')` | `bytes('deadbeef')` |
+| `X'hexstring'` | `X'deadbeef'` (bytes) |
+| `image('data URI')` | `image('data:image/png;base64,iVBORw0KGgo…')` (PNG or JPEG) |
+| `image_png('hexstring')` | `image_png('89504e470d0a1a0a…')` |
+| `image_jpeg('hexstring')` | `image_jpeg('ffd8ffe0…')` |
 | `struct(key1, val1, …)` | `struct('publisher', 'Penguin', 'pages', 320)` |
 | `ARRAY[elem, …]` | `ARRAY['classic', 'fiction']` (list) |
 

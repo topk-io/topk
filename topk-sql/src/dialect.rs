@@ -1,11 +1,13 @@
 use sqlparser::ast::helpers::attached_token::AttachedToken;
 use sqlparser::ast::{
-    CheckConstraint, ColumnOption, Expr as SqlExpr, Statement as SqlStatement, Update,
-    UpdateTableFromKind,
+    CheckConstraint, ColumnOption, DescribeAlias, Expr as SqlExpr, ObjectType, ShowObjects,
+    ShowStatementIn, ShowStatementInClause, ShowStatementInParentType, ShowStatementOptions,
+    Statement as SqlStatement, Update, UpdateTableFromKind, Value,
 };
 use sqlparser::dialect::{Dialect, PostgreSqlDialect, Precedence};
 use sqlparser::keywords::Keyword;
 use sqlparser::parser::{Parser, ParserError};
+use sqlparser::tokenizer::Token;
 
 #[derive(Debug)]
 pub struct TopKDialect {
@@ -85,6 +87,38 @@ impl Dialect for TopKDialect {
         if parser.parse_keyword(Keyword::UPDATE) {
             return Some(parse_update_statement(parser));
         }
+        if parser.parse_keywords(&[Keyword::CREATE, Keyword::COLLECTION]) {
+            return Some(
+                parser
+                    .parse_create_table(false, false, None, false)
+                    .map(Into::into),
+            );
+        }
+        if parser.parse_keywords(&[Keyword::DROP, Keyword::COLLECTION]) {
+            return Some(parse_drop_collection(parser));
+        }
+        if let Some(keyword) = parser.parse_one_of_keywords(&[Keyword::DESCRIBE, Keyword::DESC]) {
+            return Some(parse_describe(parser, keyword));
+        }
+        if parser.parse_keyword(Keyword::SHOW) {
+            match parser.next_token().token {
+                Token::Word(w) if w.keyword == Keyword::PARTITIONS => {
+                    return Some(parse_show_partitions(parser));
+                }
+                // Parsed here, not by sqlparser's own `SHOW TABLES`, to accept only `STARTS WITH` and `LIMIT`
+                Token::Word(w)
+                    if w.keyword == Keyword::TABLES
+                        || (w.quote_style.is_none()
+                            && w.value.eq_ignore_ascii_case("COLLECTIONS")) =>
+                {
+                    return Some(parse_show_objects(parser, None));
+                }
+                _ => {
+                    parser.prev_token();
+                    parser.prev_token();
+                }
+            }
+        }
 
         self.postgres.parse_statement(parser)
     }
@@ -143,5 +177,90 @@ fn parse_update_statement(parser: &mut Parser) -> Result<SqlStatement, ParserErr
         returning,
         or: None,
         limit: None,
+    }))
+}
+
+// `SHOW PARTITIONS FROM TABLE <collection> [STARTS WITH '<prefix>'] [LIMIT <n>]`, after
+// CockroachDB, with Snowflake's `SHOW` filters. sqlparser has no such statement; `SHOW OBJECTS` is
+// the one whose options carry a `FROM TABLE <name>`, a `STARTS WITH` and a `LIMIT`, so it stands
+// in for it. Only this parser produces it: postgres has no `SHOW OBJECTS`.
+fn parse_show_partitions(parser: &mut Parser) -> Result<SqlStatement, ParserError> {
+    parser.expect_keyword(Keyword::FROM)?;
+    if parser
+        .parse_one_of_keywords(&[Keyword::TABLE, Keyword::COLLECTION])
+        .is_none()
+    {
+        return parser.expected("TABLE or COLLECTION", parser.peek_token());
+    }
+    let name = parser.parse_object_name(false)?;
+
+    parse_show_objects(
+        parser,
+        Some(ShowStatementIn {
+            clause: ShowStatementInClause::FROM,
+            parent_type: Some(ShowStatementInParentType::Table),
+            parent_name: Some(name),
+        }),
+    )
+}
+
+// `DESCRIBE [TABLE | COLLECTION] <name>`
+fn parse_describe(parser: &mut Parser, keyword: Keyword) -> Result<SqlStatement, ParserError> {
+    Ok(SqlStatement::ExplainTable {
+        describe_alias: match keyword {
+            Keyword::DESC => DescribeAlias::Desc,
+            _ => DescribeAlias::Describe,
+        },
+        hive_format: None,
+        has_table_keyword: parser
+            .parse_one_of_keywords(&[Keyword::TABLE, Keyword::COLLECTION])
+            .is_some(),
+        table_name: parser.parse_object_name(false)?,
+    })
+}
+
+// `DROP COLLECTION [IF EXISTS] <name>`
+fn parse_drop_collection(parser: &mut Parser) -> Result<SqlStatement, ParserError> {
+    Ok(SqlStatement::Drop {
+        object_type: ObjectType::Table,
+        if_exists: parser.parse_keywords(&[Keyword::IF, Keyword::EXISTS]),
+        names: parser.parse_comma_separated(|p| p.parse_object_name(false))?,
+        cascade: false,
+        restrict: false,
+        purge: false,
+        temporary: false,
+        table: None,
+    })
+}
+
+fn parse_show_objects(
+    parser: &mut Parser,
+    show_in: Option<ShowStatementIn>,
+) -> Result<SqlStatement, ParserError> {
+    let starts_with = match parser.parse_keywords(&[Keyword::STARTS, Keyword::WITH]) {
+        true => match parser.parse_value()?.value {
+            prefix @ (Value::SingleQuotedString(_) | Value::Placeholder(_)) => Some(prefix),
+            other => {
+                return Err(ParserError::ParserError(format!(
+                    "STARTS WITH expects a quoted string or a parameter, found: {other}"
+                )))
+            }
+        },
+        false => None,
+    };
+    let limit = parser
+        .parse_keyword(Keyword::LIMIT)
+        .then(|| parser.parse_expr())
+        .transpose()?;
+
+    Ok(SqlStatement::ShowObjects(ShowObjects {
+        terse: false,
+        show_options: ShowStatementOptions {
+            show_in,
+            starts_with,
+            limit,
+            limit_from: None,
+            filter_position: None,
+        },
     }))
 }

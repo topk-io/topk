@@ -6,7 +6,7 @@ use pyo3::{pyclass, pymethods, Bound, PyErr, PyResult};
 
 use crate::error::InvalidArgumentError;
 
-#[pyclass]
+#[pyclass(from_py_object)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct List {
     pub(crate) values: Values,

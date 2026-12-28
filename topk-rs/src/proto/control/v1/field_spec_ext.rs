@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use crate::proto::control::v1::{
     field_type_list::ListValueType, field_type_matrix::MatrixValueType,
 };
@@ -54,6 +56,14 @@ impl FieldSpec {
     pub fn bytes(required: bool) -> FieldSpec {
         FieldSpec {
             data_type: Some(FieldType::bytes()),
+            required,
+            index: None,
+        }
+    }
+
+    pub fn image(required: bool) -> FieldSpec {
+        FieldSpec {
+            data_type: Some(FieldType::image()),
             required,
             index: None,
         }
@@ -135,6 +145,27 @@ impl FieldSpec {
             data_type: Some(FieldType::r#struct(fields)),
             required,
             index: None,
+        }
+    }
+
+    pub fn as_struct(&self) -> Option<&HashMap<String, FieldSpec>> {
+        match self.data_type.as_ref()?.data_type.as_ref()? {
+            field_type::DataType::Struct(s) => Some(&s.fields),
+            _ => None,
+        }
+    }
+
+    pub fn as_image(&self) -> Option<&FieldTypeImage> {
+        match self.data_type.as_ref()?.data_type.as_ref()? {
+            field_type::DataType::Image(i) => Some(i),
+            _ => None,
+        }
+    }
+
+    pub fn as_matrix(&self) -> Option<&FieldTypeMatrix> {
+        match self.data_type.as_ref()?.data_type.as_ref()? {
+            field_type::DataType::Matrix(m) => Some(m),
+            _ => None,
         }
     }
 }

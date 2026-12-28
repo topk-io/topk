@@ -1,21 +1,23 @@
 # TopK Documentation
 
-> Hybrid search, multi-vector search, document parsing, question answering, and more in one API.
+> Hybrid retrieval engine: semantic, keyword (BM25), dense, sparse, and multi-vector search with filtering, custom ranking, and managed inference in one API.
+
+Coding agents (Claude Code, Cursor, Codex, and others): install the TopK skill for correct API usage and the common mistakes to avoid: `npx skills add topk-io/topk --skill topk`.
 
 ## Overview
 
 - [Introduction](https://docs.topk.io/introduction)
 - [Architecture](https://docs.topk.io/architecture)
 - [Concepts](https://docs.topk.io/concepts)
-- [Limits](https://docs.topk.io/limits): Production limits for collections and datasets.
+- [Limits](https://docs.topk.io/limits): Production limits for collections.
 - [Regions](https://docs.topk.io/regions)
 - [Changelog](https://docs.topk.io/changelog)
 
-## Dataset API
+## Agents
 
-- [Ingest Files](https://docs.topk.io/datasets/ingest): Upload your document files to a dataset.
-- [Ask](https://docs.topk.io/datasets/ask): Get grounded, evidence-backed answers from your documents.
-- [Search](https://docs.topk.io/datasets/search): Retrieve the most relevant passages from your documents.
+- [TopK for coding agents](https://docs.topk.io/agents): Start here if you are an AI coding agent: what TopK is, how to access it, and which agent pages to follow for each task.
+- [Agent quickstart](https://docs.topk.io/agents/quickstart): Step-by-step instructions for AI coding agents to set a user up with TopK using only the CLI: sign up, create a collection, and run a semantic search.
+- [Agent: migrate from Chroma](https://docs.topk.io/agents/migrate-from-chroma): Step-by-step instructions for AI coding agents to move a user's Chroma collections to TopK with the CLI: inventory, export, import and verify.
 
 ## Collection API
 
@@ -25,8 +27,8 @@
 
 ## Management API
 
-- [Datasets](https://docs.topk.io/datasets/manage): Create, list, get, update, and delete datasets.
 - [Collections](https://docs.topk.io/collections/manage): Create, list, get, and delete collections.
+- [Audit log](https://docs.topk.io/audit-log): Events recorded when resources or access change in your organization.
 
 ## Guides
 
@@ -36,6 +38,14 @@
 - [Sparse vector search](https://docs.topk.io/guides/sparse-vector-search): Exact retrieval over high-dimensional sparse representations with 100% recall and support for learned sparse models like SPLADE.
 - [Keyword search (BM25)](https://docs.topk.io/guides/keyword-search): Full-text keyword search using the BM25 ranking function for term-frequency-based document retrieval.
 - [True Hybrid search](https://docs.topk.io/guides/true-hybrid-search): Combine vector, multi-vector, keyword search, and metadata filtering in a single query for best-of-all-worlds retrieval.
+
+## Migrate to TopK
+
+- [Migrate from Chroma](https://docs.topk.io/migrate/from-chroma): Move every Chroma collection to TopK with its embeddings, metadata and distance metric, then check that results match before you cut over.
+
+## CLI
+
+- [CLI](https://docs.topk.io/cli): The command-line interface for TopK.
 
 ## Python SDK Reference
 

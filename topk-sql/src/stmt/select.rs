@@ -1,24 +1,78 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 
 use sqlparser::ast::{
-    Expr as SqlExpr, Function as SqlFunction, FunctionArg, FunctionArgExpr, GroupByExpr,
-    LimitClause, OrderByKind, Query as SqlQuery, SelectItem, SetExpr, TableFactor,
-    Value as SqlValue, visit_expressions,
+    visit_expressions, BinaryOperator, Expr as SqlExpr, Function as SqlFunction, FunctionArg,
+    FunctionArgExpr, GroupByExpr, LimitClause, OrderByKind, Query as SqlQuery, SelectItem, SetExpr,
+    TableFactor, Value as SqlValue,
 };
 use topk_rs::proto::v1::data::stage::sort_stage::SortOrder;
 use topk_rs::proto::v1::data::stage::{filter_stage::FilterExpr, select_stage::SelectExpr};
-use topk_rs::proto::v1::data::{AggregateExpr, LogicalExpr, Query, Stage};
+use topk_rs::proto::v1::data::{AggregateExpr, ConsistencyLevel, LogicalExpr, Query, Stage};
 
 use crate::{
-    Error, FromSql, SelectItemExt, SqlExprExt, SqlFunctionExt, Table, sql_invalid, sql_unsupported,
-    stmt::Statement,
+    sql_invalid, sql_unsupported, stmt::Statement, Error, FromSql, SelectItemExt, SqlExprExt,
+    SqlFunctionExt, Table,
 };
+
+#[derive(Default)]
+pub struct ReadOptions {
+    pub required_lsn: Option<String>,
+    pub consistency: Option<ConsistencyLevel>,
+}
+
+// `FROM <table> WITH (option = value, …)` — the read options TopK accepts.
+fn read_options(hints: Vec<SqlExpr>) -> Result<ReadOptions, Error> {
+    let mut options = ReadOptions::default();
+
+    for hint in hints {
+        let (option, value) = match hint {
+            SqlExpr::BinaryOp {
+                left,
+                op: BinaryOperator::Eq,
+                right,
+            } => (left.to_string().to_ascii_lowercase(), *right),
+            other => sql_invalid!("WITH expects `option = value`, got {other}"),
+        };
+
+        match option.as_str() {
+            "required_lsn" => match value {
+                SqlExpr::Value(v) => match v.value {
+                    SqlValue::Number(n, _) | SqlValue::SingleQuotedString(n)
+                        if n.parse::<u64>().is_ok() =>
+                    {
+                        options.required_lsn = Some(n)
+                    }
+                    other => sql_invalid!("required_lsn must be an integer, got {other}"),
+                },
+                other => sql_invalid!("required_lsn must be a literal, got {other}"),
+            },
+            "consistency" => match value {
+                SqlExpr::Value(v) => match v.value {
+                    SqlValue::SingleQuotedString(level) => {
+                        options.consistency = Some(match level.to_ascii_lowercase().as_str() {
+                            "indexed" => ConsistencyLevel::Indexed,
+                            "strong" => ConsistencyLevel::Strong,
+                            other => sql_invalid!(
+                                "consistency must be 'indexed' or 'strong', got '{other}'"
+                            ),
+                        })
+                    }
+                    other => sql_invalid!("consistency must be a string, got {other}"),
+                },
+                other => sql_invalid!("consistency must be a literal, got {other}"),
+            },
+            other => sql_invalid!("unknown option: {other}"),
+        }
+    }
+
+    Ok(options)
+}
 
 fn is_aggregate_fn(func: &SqlFunction) -> bool {
     matches!(
         func.name().to_ascii_lowercase().as_str(),
-        "count" | "sum" | "min" | "max" | "avg"
+        "count" | "sum" | "min" | "max" | "avg" | "approx_percentile" | "approx_count_distinct"
     )
 }
 
@@ -79,7 +133,8 @@ fn lower_group_by(
                 sql_unsupported!(
                     !group_keys.iter().any(|(_, key)| key == &logical),
                     "`{out_name}` in a GROUP BY query must be a group key or an \
-                     aggregate function call (COUNT/SUM/MIN/MAX/AVG)"
+                     aggregate function call \
+                     (COUNT/SUM/MIN/MAX/AVG/APPROX_PERCENTILE/APPROX_COUNT_DISTINCT)"
                 );
                 if !keys.iter().any(|(name, _)| name == &out_name) {
                     keys.push((out_name.clone(), logical));
@@ -133,7 +188,10 @@ impl TryFrom<SqlQuery> for Statement {
             SetExpr::Merge(_) => sql_unsupported!("SELECT ... MERGE ..."),
         };
 
-        sql_unsupported!(select.distinct.is_some(), "SELECT DISTINCT");
+        sql_unsupported!(
+            select.distinct.is_some(),
+            "SELECT DISTINCT; use GROUP BY with an aggregate"
+        );
 
         let group_by_exprs: Vec<SqlExpr> = match select.group_by {
             GroupByExpr::Expressions(exprs, modifiers) if modifiers.is_empty() => exprs,
@@ -159,12 +217,17 @@ impl TryFrom<SqlQuery> for Statement {
         let first = select.from.swap_remove(0);
         sql_unsupported!(!first.joins.is_empty(), "JOIN");
 
-        let table = match first.relation {
-            TableFactor::Table { name, args, .. } => {
+        let (table, options) = match first.relation {
+            TableFactor::Table {
+                name,
+                args,
+                with_hints,
+                ..
+            } => {
                 sql_unsupported!(args.is_some(), "table-valued function in FROM");
-                Table::new(name)?
+                (Table::new(name)?, read_options(with_hints)?)
             }
-            other => sql_unsupported!("FROM clause: {other:?}"),
+            other => sql_unsupported!("FROM clause: {other}"),
         };
 
         // parse WHERE
@@ -174,6 +237,17 @@ impl TryFrom<SqlQuery> for Statement {
                     .into_iter()
                     .map(Stage::filter),
             );
+        }
+
+        // reject duplicate selection
+        let mut names = HashSet::new();
+        if let Some(name) = select
+            .projection
+            .iter()
+            .filter_map(|item| item.projection_name().ok())
+            .find(|name| !names.insert(name.clone()))
+        {
+            sql_unsupported!("field `{name}` selected more than once: use an alias");
         }
 
         let mut post_group_projection = None;
@@ -190,6 +264,9 @@ impl TryFrom<SqlQuery> for Statement {
                     ),
                     "non-COUNT(*) aggregate functions without GROUP BY"
                 );
+                if let Some(SqlExpr::Function(func)) = select.projection[0].expr() {
+                    AggregateExpr::from_sql(func.clone())?;
+                }
                 sql_unsupported!(query.order_by.is_some(), "SELECT COUNT(*) ... ORDER BY ...");
                 sql_unsupported!(
                     query.limit_clause.is_some(),
@@ -201,13 +278,19 @@ impl TryFrom<SqlQuery> for Statement {
                 return Ok(Statement::Count {
                     table,
                     query: Query { stages },
+                    required_lsn: options.required_lsn,
+                    consistency: options.consistency,
                 });
             }
 
             let mut projection = Vec::with_capacity(select.projection.len());
             for item in select.projection {
-                if item.is_wildcard() {
-                    sql_unsupported!("SELECT *");
+                match &item {
+                    SelectItem::QualifiedWildcard(kind, _) => {
+                        sql_unsupported!("SELECT {kind}: use `SELECT *`")
+                    }
+                    SelectItem::Wildcard(_) => sql_unsupported!("SELECT *"),
+                    _ => {}
                 }
                 let expr = item
                     .expr()
@@ -225,26 +308,29 @@ impl TryFrom<SqlQuery> for Statement {
         let sort = query
             .order_by
             .map(|order_by| match order_by.kind {
-                OrderByKind::Expressions(ref exprs) if exprs.is_empty() => {
-                    Result::<_, Error>::Ok(None)
-                }
-                OrderByKind::Expressions(mut exprs) if exprs.len() == 1 => {
-                    let entry = exprs.pop().unwrap();
+                OrderByKind::Expressions(exprs) => {
+                    let mut sort_exprs = Vec::with_capacity(exprs.len());
+                    for entry in exprs {
+                        sql_unsupported!(
+                            entry.options.nulls_first.is_some(),
+                            "ORDER BY … NULLS FIRST/LAST"
+                        );
+                        sql_unsupported!(
+                            matches!(&entry.expr, SqlExpr::Value(v) if matches!(v.value, SqlValue::Number(_, _))),
+                            "ORDER BY with ordinal position is not supported"
+                        );
 
-                    sql_unsupported!(
-                        entry.options.nulls_first.is_some(),
-                        "ORDER BY … NULLS FIRST/LAST"
-                    );
-                    sql_unsupported!(
-                        matches!(&entry.expr, SqlExpr::Value(v) if matches!(v.value, SqlValue::Number(_, _))),
-                        "ORDER BY with ordinal position is not supported"
-                    );
+                        let order = if entry.options.asc.unwrap_or(true) {
+                            SortOrder::Asc
+                        } else {
+                            SortOrder::Desc
+                        };
 
-                    let converted = LogicalExpr::from_sql(entry.expr)?;
-                    let asc = entry.options.asc.unwrap_or(true);
-                    Ok(Some((converted, asc)))
+                        sort_exprs.push((LogicalExpr::from_sql(entry.expr)?, order));
+                    }
+                    Result::<_, Error>::Ok((!sort_exprs.is_empty()).then_some(sort_exprs))
                 }
-                _ => sql_unsupported!("ORDER BY with multiple keys is not supported"),
+                OrderByKind::All(_) => sql_unsupported!("ORDER BY ALL"),
             })
             .transpose()?
             .flatten();
@@ -274,11 +360,8 @@ impl TryFrom<SqlQuery> for Statement {
         };
 
         match (sort, limit) {
-            (Some((expr, asc)), Some(k)) => {
-                stages.push(Stage::sort((
-                    expr,
-                    asc.then_some(SortOrder::Asc).unwrap_or(SortOrder::Desc),
-                )));
+            (Some(exprs), Some(k)) => {
+                stages.push(Stage::sort(exprs));
                 stages.push(Stage::limit(k));
             }
             (Some(_), None) => sql_invalid!("ORDER BY without LIMIT is not supported"),
@@ -301,6 +384,8 @@ impl TryFrom<SqlQuery> for Statement {
         Ok(Statement::Select {
             table,
             query: Query { stages },
+            required_lsn: options.required_lsn,
+            consistency: options.consistency,
         })
     }
 }

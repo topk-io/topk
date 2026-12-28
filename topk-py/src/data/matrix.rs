@@ -15,7 +15,7 @@ use crate::error::InvalidArgumentError;
 /// @hideconstructor
 /// Instances of the `Matrix` class are used to represent matrices in TopK.
 /// Usually created using data constructors such as [`matrix()`](#matrix).
-#[pyclass(frozen)]
+#[pyclass(frozen, from_py_object)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Matrix {
     pub(crate) num_cols: u32,

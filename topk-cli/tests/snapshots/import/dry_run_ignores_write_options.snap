@@ -1,0 +1,20 @@
+---
+source: tests/import/cli.rs
+expression: ctx.shown(& run)
+---
+code: 0
+stdout:
+Import into <collection>
+  Project    <project>
+  Region     <region>
+  Source     <dir>/0.parquet
+  ID         _id
+
+  Field           Type
+  author          text
+  in_print        bool
+  published_year  int
+  rating          float
+  title           text
+
+stderr:

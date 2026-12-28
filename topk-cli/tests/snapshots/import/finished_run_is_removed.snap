@@ -1,0 +1,9 @@
+---
+source: tests/import/cli.rs
+expression: ctx.shown(& resumed)
+---
+code: 0
+stdout:
+
+stderr:
+run <run>: c already imported

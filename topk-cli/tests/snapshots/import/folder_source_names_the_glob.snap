@@ -1,0 +1,9 @@
+---
+source: tests/import/cli.rs
+expression: ctx.shown(& run)
+---
+code: 1
+stdout:
+
+stderr:
+error: cannot tell the file type of "<dir>/events": expected a json, jsonl, ndjson, parquet, arrow or avro extension. A source is one file or one glob. Use '<dir>/events/*.parquet' for parquet files, or '<dir>/events/**/*.parquet' to include subfolders

@@ -5,7 +5,7 @@ description: "Get started with TopK using Python SDK."
 
 [![PyPI version](https://img.shields.io/pypi/v/topk-sdk.svg)](https://pypi.org/project/topk-sdk/)
 
-The TopK Python library provides convenient access to the TopK API from any Python 3.9+ application. The library includes type definitions for all request params and response fields, and features both synchronous and asynchronous clients.
+The TopK Python library provides convenient access to the TopK API from any Python 3.10+ application. The library includes type definitions for all request params and response fields, and features both synchronous and asynchronous clients.
 ## Installation
 
 ```sh
@@ -14,6 +14,14 @@ pip install topk-sdk
 # or
 
 uv add topk-sdk
+```
+
+## Building with a coding agent
+
+Using Claude Code, Cursor, Codex, or another coding agent? Install the [TopK skill](https://github.com/topk-io/topk/tree/main/skills/topk) so the agent writes correct TopK code. It covers schema design, chunking, hybrid queries, multi-tenancy, and the common mistakes.
+
+```sh
+npx skills add topk-io/topk --skill topk
 ```
 
 ## Prerequisites
@@ -123,38 +131,6 @@ results = client.collection("books").query(
 )
 ```
 
-### File Search
-
-```python
-import os
-from topk_sdk import Client
-
-client = Client(
-    api_key=os.environ.get("TOPK_API_KEY"),
-    region="aws-us-east-1-elastica",
-)
-
-# Create a dataset
-client.datasets().create("my-dataset")
-
-# Upload a file
-handle = client.dataset("my-dataset").upsert_file(
-    "doc-1",                                               # document ID
-    input="/path/to/document.pdf",                         # path to file
-    metadata={"kind": "report", "department": "finance"},  # optional metadata
-)
-
-# Wait for the file to process (optional)
-client.dataset("my-dataset").wait_for_handle(handle)
-
-# Ask a question
-for message in client.ask(
-    "What was the total net income of Bank of America in 2024?",
-    datasets=["my-dataset"],
-):
-    print(message)
-```
-
 ## Async usage
 
 Simply import `AsyncClient` instead of `Client` and use `async for` / `await` with each API call:
@@ -201,22 +177,6 @@ async def main() -> None:
         .limit(10)
     )
 
-    # Document search
-    await client.datasets().create("my-dataset")
-
-    handle = await client.dataset("my-dataset").upsert_file(
-        "doc-1",
-        input="/path/to/document.pdf",
-        metadata={"kind": "report", "department": "finance"},
-    )
-    await client.dataset("my-dataset").wait_for_handle(handle)
-
-    async for message in client.ask(
-        "What was the total net income of Bank of America in 2024?",
-        datasets=["my-dataset"],
-    ):
-        print(message)
-
 asyncio.run(main())
 ```
 
@@ -224,26 +184,22 @@ asyncio.run(main())
 
 ```python
 from topk_sdk.error import (
-    DatasetNotFoundError,
+    CollectionNotFoundError,
     PermissionDeniedError,
     QuotaExceededError,
     SlowDownError,
 )
 
 try:
-    for message in client.ask(
-        "What was the total net income of Bank of America in 2024?",
-        datasets=["my-dataset"],
-    ):
-        print(message)
-except DatasetNotFoundError:
-    print("Dataset does not exist")
+    client.collections().get("books")
+except CollectionNotFoundError:
+    print("Collection does not exist")
 except PermissionDeniedError:
     print("Check your API key")
 except QuotaExceededError:
     print("Usage quota exceeded")
 except SlowDownError:
-    print("Rate limited — the client will retry automatically")
+    print("Rate limited — back off and retry")
 ```
 
 | Error | Description |
@@ -252,20 +208,19 @@ except SlowDownError:
 | `PartitionNotFoundError`  | Partition does not exist  |
 | `CollectionAlreadyExistsError` | Collection with this name already exists |
 | `CollectionValidationError` | Invalid collection name or schema |
-| `DatasetNotFoundError` | Dataset does not exist |
-| `DatasetAlreadyExistsError` | Dataset with this name already exists |
 | `DocumentValidationError` | Invalid document |
 | `SchemaValidationError` | Invalid schema |
 | `PermissionDeniedError` | Invalid or missing API key |
 | `QuotaExceededError` | Usage quota exceeded |
 | `RequestTooLargeError` | Request payload too large |
-| `SlowDownError` | Rate limited by the server (retried automatically) |
+| `SlowDownError` | Rate limited by the server |
 | `QueryLsnTimeoutError` | Timed out waiting for write consistency |
 
 ### Retries
 
-The client automatically retries on `SlowDownError` and on LSN consistency
-timeouts. Retry behaviour can be configured via `RetryConfig`:
+The client automatically retries transient errors (server unavailable,
+network failures) and LSN consistency timeouts.
+Retry behaviour can be configured via `RetryConfig`:
 
 ```python
 from topk_sdk import Client, RetryConfig, BackoffConfig
@@ -275,7 +230,7 @@ client = Client(
     region="aws-us-east-1-elastica",
     retry_config=RetryConfig(
         max_retries=5,        # default: 3
-        timeout=60_000,       # total retry chain timeout in ms, default: 30,000
+        timeout=60_000,       # total retry chain timeout in ms, default: 180,000
         backoff=BackoffConfig(
             init_backoff=200, # default: 100 ms
             max_backoff=5_000, # default: 10,000 ms
@@ -286,4 +241,4 @@ client = Client(
 
 ## Requirements
 
-Python 3.9 or higher.
+Python 3.10 or higher.

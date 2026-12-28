@@ -1,4 +1,6 @@
+use rstest::rstest;
 use test_context::test_context;
+use tonic::{Code, Status};
 use topk_rs::proto::v1::data::stage::sort_stage::SortOrder;
 use topk_rs::query::{field, filter, r#match};
 use topk_rs::{Client, ClientConfig, Error};
@@ -20,11 +22,29 @@ async fn test_invalid_api_key() {
 
     let response = client
         .collections()
-        .list()
+        .list(None)
         .await
-        .expect_err("should not be able to list collections");
+        .err()
+        .expect("should not be able to list collections");
 
     assert!(matches!(response, Error::Unauthenticated(_)));
+}
+
+#[rstest]
+#[case::authority_end("127.0.0.1:18080/")]
+#[case::port("evil.example:443")]
+#[case::userinfo("user@evil.example")]
+#[case::dot("evil.example")]
+#[case::query("elastica?")]
+#[case::fragment("elastica#")]
+#[case::whitespace("elastica ")]
+#[case::empty("")]
+fn test_invalid_region_is_rejected(#[case] region: &str) {
+    let err = ClientConfig::new("api-key", region)
+        .endpoint()
+        .expect_err("region should be rejected");
+
+    assert!(matches!(err, Error::InvalidArgument(_)), "{err}");
 }
 
 #[test_context(ProjectTestContext)]
@@ -54,4 +74,12 @@ async fn test_protobuf_recursion_limit_returns_invalid_argument(ctx: &mut Projec
         "Expected InvalidArgument error with 'failed to decode Protobuf message', but got: {}",
         err
     );
+}
+
+#[rstest]
+#[case::aborted(Code::Aborted, true)]
+#[case::unknown_without_transport(Code::Unknown, false)]
+fn status_retry_class(#[case] code: Code, #[case] retryable: bool) {
+    let error = Error::from(Status::new(code, "test"));
+    assert_eq!(error.is_retryable(), retryable, "{error:?}");
 }

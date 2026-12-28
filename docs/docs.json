@@ -13,16 +13,16 @@
   },
   "redirects": [
     {
+      "source": "/start",
+      "destination": "/agents/quickstart"
+    },
+    {
+      "source": "/migrate-chroma",
+      "destination": "/agents/migrate-from-chroma"
+    },
+    {
       "source": "/installation",
       "destination": "/introduction"
-    },
-    {
-      "source": "/quickstart",
-      "destination": "/introduction"
-    },
-    {
-      "source": "/mcp",
-      "destination": "/mcp-server"
     },
     {
       "source": "/concepts/semantic-search",
@@ -94,20 +94,13 @@
           {
             "group": "Overview",
             "pages": [
+              "quickstart",
               "introduction",
               "architecture",
               "concepts",
               "limits",
               "regions",
               "changelog"
-            ]
-          },
-          {
-            "group": "Dataset API",
-            "pages": [
-              "datasets/ingest",
-              "datasets/ask",
-              "datasets/search"
             ]
           },
           {
@@ -121,9 +114,25 @@
           {
             "group": "Management API",
             "pages": [
-              "datasets/manage",
               "collections/manage",
-              "usage"
+              "usage",
+              "audit-log"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Agents",
+        "icon": "bot",
+        "hidden": true,
+        "searchable": true,
+        "pages": [
+          {
+            "group": "Agents",
+            "pages": [
+              "agents/index",
+              "agents/quickstart",
+              "agents/migrate-from-chroma"
             ]
           }
         ]
@@ -142,6 +151,12 @@
               "guides/keyword-search",
               "guides/true-hybrid-search"
             ]
+          },
+          {
+            "group": "Migrate to TopK",
+            "pages": [
+              "migrate/from-chroma"
+            ]
           }
         ]
       },
@@ -150,13 +165,6 @@
         "icon": "terminal",
         "pages": [
           "cli"
-        ]
-      },
-      {
-        "tab": "MCP",
-        "icon": "network",
-        "pages": [
-          "mcp-server"
         ]
       },
       {

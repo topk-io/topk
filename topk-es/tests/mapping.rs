@@ -3,9 +3,13 @@ mod common;
 use common::TestScope;
 use elasticsearch::{
     http::StatusCode,
-    indices::{IndicesCreateParts, IndicesExistsParts, IndicesGetMappingParts, IndicesGetParts},
+    indices::{
+        IndicesCreateParts, IndicesDeleteParts, IndicesExistsParts, IndicesGetMappingParts,
+        IndicesGetParts,
+    },
     BulkOperation, BulkOperations,
 };
+use rstest::rstest;
 use serde_json::{json, Value};
 use test_context::test_context;
 use test_macros::rstest_ctx;
@@ -48,7 +52,6 @@ async fn test_mapped_fields_queryable(scope: &TestScope, #[case] query: Value) {
 }
 
 #[rstest_ctx(TestScope)]
-#[case::dev_unsupported_type(json!({ "mappings": { "properties": { "created": { "type": "date" } } } }))]
 #[case::dev_unknown_field_option(json!({ "mappings": { "properties": { "title": { "type": "text", "analyzer": "standard" } } } }))]
 #[case::dev_missing_dims(json!({ "mappings": { "properties": { "v": { "type": "dense_vector" } } } }))]
 #[case::dev_bad_mappings_option(json!({ "mappings": { "dynamic": false, "properties": {} } }))]
@@ -71,6 +74,19 @@ async fn test_create_rejected(scope: &TestScope, #[case] body: Value) {
         .await
         .expect("exists check");
     assert_eq!(res.status_code(), StatusCode::NOT_FOUND);
+}
+
+#[test_context(TestScope)]
+#[tokio::test]
+async fn dev_unsupported_mapping_type_error_type(scope: &TestScope) {
+    let err = scope
+        .create_with_body(Some(
+            json!({ "mappings": { "properties": { "location": { "type": "geo_point" } } } }),
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
+    assert_eq!(err.error_type(), "action_request_validation_exception");
 }
 
 #[rstest_ctx(TestScope)]
@@ -107,7 +123,19 @@ async fn test_create_rejected(scope: &TestScope, #[case] body: Value) {
 #[case::dense_vector_index_false(
     json!({ "v": { "type": "dense_vector", "dims": 4, "index": false } })
 )]
+#[case::sparse_vector(json!({ "v": { "type": "sparse_vector" } }))]
 #[case::object_without_properties(json!({ "meta": { "type": "object" } }))]
+#[case::keyword_ignore_above(json!({ "sku": { "type": "keyword", "ignore_above": 256 } }))]
+#[case::dense_vector_index_options(json!({
+    "v": {
+        "type": "dense_vector", "dims": 4, "index": true, "similarity": "cosine",
+        "index_options": { "type": "int8_hnsw", "m": 16, "ef_construction": 100 }
+    }
+}))]
+#[case::date(json!({ "created": { "type": "date" } }))]
+#[case::date_nanos_alias(json!({ "created": { "type": "date_nanos" } }))]
+#[case::date_with_format(json!({ "created": { "type": "date", "format": "strict_date_optional_time" } }))]
+#[case::sparse_vector_index_options(json!({ "v": { "type": "sparse_vector", "index_options": { "prune": true } } }))]
 async fn test_create_accepts_supported_mapping_variants(
     scope: &TestScope,
     #[case] properties: Value,
@@ -162,7 +190,8 @@ async fn ext_get_mapping_returns_reverse_translated_properties(scope: &TestScope
                 "top_k": 8,
                 "width": 4096
             },
-            "content": { "type": "semantic_text" }
+            "content": { "type": "semantic_text" },
+            "sparse": { "type": "sparse_vector" }
         }))
         .await;
 
@@ -244,6 +273,11 @@ async fn ext_get_mapping_returns_reverse_translated_properties(scope: &TestScope
     assert_eq!(
         properties["content"],
         json!({ "type": "semantic_text" }),
+        "{body}"
+    );
+    assert_eq!(
+        properties["sparse"],
+        json!({ "type": "sparse_vector" }),
         "{body}"
     );
     assert!(properties.get("_id").is_none());
@@ -471,9 +505,9 @@ async fn dev_rank_vectors_roundtrip(
 }
 
 #[tokio::test]
-async fn dev_create_index_invalid_name_rejected() {
+async fn test_create_index_invalid_name_rejected() {
     let client = common::Client::new();
-    for name in ["BadIndex", "1bad", "_bad", "-bad", "bad name"] {
+    for name in ["_bad", "-bad", "bad name", "bad*"] {
         let res = client
             .es()
             .indices()
@@ -481,6 +515,37 @@ async fn dev_create_index_invalid_name_rejected() {
             .send()
             .await
             .expect("create index");
+        assert_eq!(res.status_code(), StatusCode::BAD_REQUEST, "{name:?}");
+    }
+}
+
+#[tokio::test]
+#[rstest]
+#[case::dot_prefix(".Ddb-Es-Proxy-Test", false)]
+#[case::uppercase("Ddb-Es-Proxy-Test", true)]
+async fn dev_create_index_name_deviations(#[case] prefix: &str, #[case] created: bool) {
+    let client = common::Client::new();
+    let name = format!("{prefix}-{}", uuid::Uuid::new_v4());
+
+    let res = client
+        .es()
+        .indices()
+        .create(IndicesCreateParts::Index(&name))
+        .send()
+        .await
+        .expect("create index");
+
+    if created {
+        assert!(res.status_code().is_success(), "{name:?}");
+        let res = client
+            .es()
+            .indices()
+            .delete(IndicesDeleteParts::Index(&[&name]))
+            .send()
+            .await
+            .expect("delete index");
+        assert!(res.status_code().is_success());
+    } else {
         assert_eq!(res.status_code(), StatusCode::BAD_REQUEST, "{name:?}");
     }
 }

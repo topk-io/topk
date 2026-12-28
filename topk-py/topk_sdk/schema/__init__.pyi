@@ -5,7 +5,7 @@ class FieldIndex:
     """
     *Internal*
 
-    Instances of the `FieldIndex` class represents a field index created by [`vector_index`](#vector-index), [`keyword_index`](#keyword-index), [`semantic_index`](#semantic-index), or [`multi_vector_index`](#multi-vector-index) functions.
+    Instances of the `FieldIndex` class represents a field index created by [`vector_index`](#vector-index), [`keyword_index`](#keyword-index), [`semantic_index`](#semantic-index), [`ngram_index`](#ngram-index), or [`multi_vector_index`](#multi-vector-index) functions.
     """
 
     ...
@@ -14,7 +14,7 @@ class FieldSpec:
     """
     *Internal*
 
-    Instances of the `FieldSpec` class represents a field specification created by [`text`](#text), [`int`](#int), [`float`](#float), [`bool`](#bool), [`f32_vector`](#f32-vector), [`u8_vector`](#u8-vector), [`i8_vector`](#i8-vector), [`binary_vector`](#binary-vector), [`f32_sparse_vector`](#f32-sparse-vector), [`u8_sparse_vector`](#u8-sparse-vector), [`bytes`](#bytes), [`list`](#list), [`struct`](#struct), or [`matrix`](#matrix) functions.
+    Instances of the `FieldSpec` class represents a field specification created by [`text`](#text), [`int`](#int), [`float`](#float), [`bool`](#bool), [`f32_vector`](#f32-vector), [`u8_vector`](#u8-vector), [`i8_vector`](#i8-vector), [`binary_vector`](#binary-vector), [`f32_sparse_vector`](#f32-sparse-vector), [`u8_sparse_vector`](#u8-sparse-vector), [`bytes`](#bytes), [`timestamp`](#timestamp), [`image`](#image), [`list`](#list), [`struct`](#struct), or [`matrix`](#matrix) functions.
     """
 
     def required(self) -> FieldSpec:
@@ -277,6 +277,28 @@ def timestamp() -> FieldSpec:
     """
     ...
 
+def image() -> FieldSpec:
+    """
+    Create a [FieldSpec](https://docs.topk.io/sdk/topk-py/schema#FieldSpec) type for `image` values.
+
+    Images are stored as JPEG or PNG.
+
+    When upserting images, use:
+    - ``PIL.Image.Image`` — images decoded from JPEG are kept as JPEG, everything else is encoded as PNG
+    - [`image()`](https://docs.topk.io/sdk/topk-py/data#image) — encoded JPEG or PNG bytes
+
+    Example:
+
+    ```python
+    from topk_sdk.schema import image, semantic_index
+
+    client.collections().create("books", schema={
+        "cover": image().index(semantic_index())
+    })
+    ```
+    """
+    ...
+
 def list(value_type: typing.Literal["text", "integer", "float"]) -> FieldSpec:
     """
     Create a [FieldSpec](https://docs.topk.io/sdk/topk-py/schema#FieldSpec) type for `list` values.
@@ -316,11 +338,11 @@ def matrix(
     Create a [FieldSpec](https://docs.topk.io/sdk/topk-py/schema#FieldSpec) type for `matrix` values.
 
     Supported `value_type`s:
-        - `f32`
-        - `f16`
-        - `f8`
-        - `u8`
-        - `i8`
+    - `f32`
+    - `f16`
+    - `f8`
+    - `u8`
+    - `i8`
 
     Example:
 
@@ -339,13 +361,13 @@ def vector_index(
     metric: typing.Literal["cosine", "euclidean", "dot_product", "hamming"],
 ) -> FieldIndex:
     """
-    Create a [FieldIndex](https://docs.topk.io/sdk/topk-py/schema#FieldSpec) type for `vector_index` values.
+    Create a [FieldIndex](https://docs.topk.io/sdk/topk-py/schema#FieldIndex) type for `vector_index` values.
 
     Supported `metric`s:
-        - `euclidean` (only dense vectors)
-        - `cosine` (only dense vectors)
-        - `dot_product` (dense and sparse vectors)
-        - `hamming` (only binary vectors)
+    - `euclidean` (only dense vectors)
+    - `cosine` (only dense vectors)
+    - `dot_product` (dense and sparse vectors)
+    - `hamming` (only binary vectors)
 
     Example:
 
@@ -364,8 +386,8 @@ def keyword_index(type: typing.Literal["text", "exact"] = "text") -> FieldIndex:
     Create a [FieldIndex](https://docs.topk.io/sdk/topk-py/schema#FieldIndex) type for `keyword_index` values.
 
     Supported index `type`s:
-        - `text` (default) - text is tokenized before indexing
-        - `exact` - text is indexed as a single term
+    - `text` (default) - text is tokenized before indexing
+    - `exact` - text is indexed as a single term
 
     Example:
 
@@ -379,9 +401,16 @@ def keyword_index(type: typing.Literal["text", "exact"] = "text") -> FieldIndex:
     """
     ...
 
-def semantic_index() -> FieldIndex:
+def semantic_index(
+    inverted_index: typing.Optional[typing.Literal["keyword", "ngram", "none"]] = None,
+) -> FieldIndex:
     """
     Create a [FieldIndex](https://docs.topk.io/sdk/topk-py/schema#FieldIndex) type for `semantic_index` values.
+
+    On text fields, `semantic_index()` also builds an inverted index over the raw text:
+    - `keyword` (default) - supports BM25 keyword search
+    - `ngram` - accelerates `contains` and `regexp_match` filters
+    - `none` - no inverted index
 
     Example:
 
@@ -389,7 +418,24 @@ def semantic_index() -> FieldIndex:
     from topk_sdk.schema import text, semantic_index
 
     client.collections().create("books", schema={
-        "title": text().index(semantic_index())
+        "title": text().index(semantic_index()),
+        "body": text().index(semantic_index(inverted_index="ngram")),
+    })
+    ```
+    """
+    ...
+
+def ngram_index() -> FieldIndex:
+    """
+    Create a [FieldIndex](https://docs.topk.io/sdk/topk-py/schema#FieldIndex) type for `ngram_index` values.
+
+    Example:
+
+    ```python
+    from topk_sdk.schema import text, ngram_index
+
+    client.collections().create("books", schema={
+        "title": text().index(ngram_index())
     })
     ```
     """
@@ -405,7 +451,7 @@ def multi_vector_index(
     Create a [FieldIndex](https://docs.topk.io/sdk/topk-py/schema#FieldIndex) type for `multi_vector_index` values.
 
     Supported `metric`s:
-        - `maxsim`
+    - `maxsim`
 
     Example:
 

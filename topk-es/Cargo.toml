@@ -7,11 +7,14 @@ publish = false
 [dependencies]
 async-trait = { version = "0.1.83" }
 axum = { version = "0.7.9" }
+chrono = { version = "0.4.38" }
+chrono-tz = { version = "0.10" }
 http = { version = "1.4.0" }
 regex = { version = "1.12" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0" }
 serde_with = { version = "3.12.0" }
+strum = { version = "0.26", features = ["derive"] }
 thiserror = { version = "1.0.65" }
 topk-rs = { path = "../topk-rs", features = ["json", "trace"] }
 
@@ -22,5 +25,6 @@ futures = { version = "0.3.31" }
 rstest = { version = "0.23.0" }
 serde_json = { version = "1.0" }
 test-context = { version = "0.3.0" }
+tonic = { version = "0.14.2" }
 tokio = { version = "1.35", features = ["full"] }
 uuid = { version = "1.11.0", features = ["v4"] }

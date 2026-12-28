@@ -3,7 +3,9 @@ use crate::expr::aggregate::AggregateExpr;
 use crate::expr::filter::FilterExprUnion;
 use crate::expr::flexible::Ordered;
 use crate::expr::function::FunctionExpr;
-use crate::expr::logical::{BinaryOperator, LogicalExpr, NaryOperator, UnaryOperator};
+use crate::expr::logical::{
+    BinaryOperator, LogicalExpr, LogicalExprUnion, NaryOperator, UnaryOperator,
+};
 use crate::expr::select::SelectExprUnion;
 use crate::expr::text::{Term, TextExpr};
 use crate::module;
@@ -68,7 +70,7 @@ pub fn filter(expr: FilterExprUnion) -> PyResult<Query> {
 
 #[pyfunction]
 pub fn group_by(
-    keys: HashMap<String, LogicalExpr>,
+    keys: HashMap<String, LogicalExprUnion>,
     aggs: HashMap<String, AggregateExpr>,
 ) -> PyResult<Query> {
     Ok(Query::new().group_by(keys, aggs)?)
@@ -128,7 +130,7 @@ pub fn match_tokens(
                 field: field.clone(),
                 weight: 1.0,
             });
-        } else if let Ok(seq) = item.downcast::<pyo3::types::PySequence>() {
+        } else if let Ok(seq) = item.cast::<pyo3::types::PySequence>() {
             if seq.len()? == 2 {
                 let token: String = seq.get_item(0)?.extract()?;
                 let weight: f32 = seq.get_item(1)?.extract()?;
@@ -217,6 +219,7 @@ pub fn fn_pymodule(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_wrapped(wrap_pyfunction!(bm25_score))?;
     m.add_wrapped(wrap_pyfunction!(vector_distance))?;
     m.add_wrapped(wrap_pyfunction!(semantic_similarity))?;
+    m.add_wrapped(wrap_pyfunction!(document_similarity))?;
     m.add_wrapped(wrap_pyfunction!(multi_vector_distance))?;
 
     Ok(())
@@ -268,6 +271,16 @@ pub fn semantic_similarity(field: String, query: String) -> FunctionExpr {
 }
 
 #[pyfunction]
+pub fn document_similarity(field: String, doc: Value) -> PyResult<FunctionExpr> {
+    match doc {
+        Value::String(_) | Value::Image(_) => Ok(FunctionExpr::DocumentSimilarity { field, doc }),
+        _ => Err(PyValueError::new_err(
+            "Document must be a string or an image",
+        )),
+    }
+}
+
+#[pyfunction]
 #[pyo3(signature = (field, query, candidates=None))]
 pub fn multi_vector_distance(
     field: String,
@@ -294,6 +307,8 @@ pub fn agg_pymodule(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_wrapped(wrap_pyfunction!(min_agg))?;
     m.add_wrapped(wrap_pyfunction!(max_agg))?;
     m.add_wrapped(wrap_pyfunction!(avg))?;
+    m.add_wrapped(wrap_pyfunction!(quantile))?;
+    m.add_wrapped(wrap_pyfunction!(count_distinct))?;
 
     Ok(())
 }
@@ -324,4 +339,14 @@ pub fn max_agg(field: String) -> AggregateExpr {
 #[pyfunction]
 pub fn avg(field: String) -> AggregateExpr {
     AggregateExpr::Avg { field }
+}
+
+#[pyfunction]
+pub fn quantile(field: String, q: f64) -> AggregateExpr {
+    AggregateExpr::Quantile { field, q }
+}
+
+#[pyfunction]
+pub fn count_distinct(field: String) -> AggregateExpr {
+    AggregateExpr::CountDistinct { field }
 }

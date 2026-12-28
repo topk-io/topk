@@ -59,11 +59,12 @@ TopK is schemaless-by-default. Fields without types can store any value. When ty
 | Type | Use case |
 |------|----------|
 | [`text()`](/sdk/topk-py/schema#text) | Strings, descriptions, content, IDs |
-| [`bytes()`](/sdk/topk-py/schema#bytes) | Binary data, images, files |
+| [`bytes()`](/sdk/topk-py/schema#bytes) | Binary data, files |
 | [`int()`](/sdk/topk-py/schema#int) | Integers, counts, IDs |
 | [`float()`](/sdk/topk-py/schema#float) | Decimal numbers, prices |
 | [`bool()`](/sdk/topk-py/schema#bool) | true/false values |
 | [`timestamp()`](/sdk/topk-py/schema#timestamp) | Timestamps, stored as milliseconds since UNIX epoch |
+| [`image()`](/sdk/topk-py/schema#image) | JPEG and PNG images, searchable with a semantic index |
 | [`list(value_type)`](/sdk/topk-py/schema#list) | Arrays of text, integer, or float elements |
 | [`struct(fields)`](/sdk/topk-py/schema#struct) | Nested objects with named fields |
 | [`f8_vector(dim)`](/sdk/topk-py/schema#f8_vector) | 8-bit float embeddings |
@@ -307,36 +308,76 @@ CREATE TABLE books (
 
 </CodeGroup>
 
-See [semantic_index()](../sdk/topk-py/schema#semantic-index) for details.
+On text fields, `semantic_index()` also builds an inverted index over the raw text. The `inverted_index` option selects it:
 
-
-## List
-
-You can list all collections in a project by calling [`client.collections().list()`](/sdk/topk-py#list):
+- `keyword` (default) - supports BM25 keyword search, like [`keyword_index()`](#keyword-index)
+- `ngram` - accelerates `contains` and `regexp_match` filters, like [`ngram_index()`](#ngram-index)
+- `none` - no inverted index
 
 <CodeGroup>
 
 ```python Python
-collections = client.collections().list()
+schema = {
+    "title": text().index(semantic_index(inverted_index="ngram")),
+}
 ```
 
-
 ```typescript Javascript
-const collections = await client.collections().list();
+const schema = {
+  title: text().index(semanticIndex({ invertedIndex: "ngram" })),
+};
 ```
 
 ```sql SQL
-SELECT table_name FROM information_schema.tables;
+CREATE TABLE books (
+  title TEXT INDEX semantic_index(inverted_index = 'ngram')
+);
 ```
 
 </CodeGroup>
 
-The `list()` function returns a list of `Collection` objects:
+See [semantic_index()](../sdk/topk-py/schema#semantic-index) for details.
+
+#### NGram Index
+
+Accelerates substring and regular expression filters such as [`contains`](/collections/query#contains) and [`regexp_match`](/collections/query#regexp_match) on text fields. Enabled by [`ngram_index()`](/sdk/topk-py/schema#ngram_index).
 
 <CodeGroup>
 
 ```python Python
-for collection in collections:
+from topk_sdk.schema import ngram_index, text
+
+schema = {
+    "title": text().index(ngram_index()),
+}
+```
+
+```typescript Javascript
+import { ngramIndex, text } from "topk-js/schema";
+
+const schema = {
+  title: text().index(ngramIndex()),
+};
+```
+
+```sql SQL
+CREATE TABLE books (
+  title TEXT INDEX ngram_index()
+);
+```
+
+</CodeGroup>
+
+
+## List
+
+You can list all collections in a project by iterating over [`client.collections().list()`](/sdk/topk-py#list).
+Collections are returned in name order:
+
+<CodeGroup>
+
+```python Python
+for collection in client.collections().list():
     print(f"Collection name: {collection.name}")
     print(f"Organization ID: {collection.org_id}")
     print(f"Project ID: {collection.project_id}")
@@ -345,14 +386,38 @@ for collection in collections:
 ```
 
 
-```js Javascript
-for (const collection of collections) {
+```typescript Javascript
+for await (const collection of client.collections().list()) {
   console.log(`Collection name: ${collection.name}`);
   console.log(`Organization ID: ${collection.orgId}`);
   console.log(`Project ID: ${collection.projectId}`);
   console.log(`Region: ${collection.region}`);
   console.log(`Schema: ${collection.schema}`);
 }
+```
+
+```sql SQL
+SHOW TABLES;
+```
+
+</CodeGroup>
+
+To list only collections whose name starts with a given string, pass it as `prefix`:
+
+<CodeGroup>
+
+```python Python
+collections = client.collections().list(prefix="books")
+```
+
+
+```typescript Javascript
+const collections = client.collections().list({ prefix: "books" });
+```
+
+
+```sql SQL
+SHOW TABLES STARTS WITH 'books';
 ```
 
 </CodeGroup>
@@ -428,4 +493,8 @@ If your collection is too large it can take a moment to delete it. You can check
 
 <Warning>
   This operation is irreversible and will permanently delete all data in the collection.
+</Warning>
+
+<Warning>
+  **Re-creating a collection with the same name:** for about 60 seconds after a delete, writes to a new collection with the same name can be lost (a `count()` may show the old documents, then drop to 0). To avoid this, wait 60 seconds before re-creating, use a new name such as `my-collection-v2`, or keep the collection and [delete its documents with a filter](/collections/write#delete-documents-by-filter-expression).
 </Warning>

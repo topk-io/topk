@@ -1,0 +1,20 @@
+---
+source: tests/import/cli.rs
+expression: ctx.shown(& stopped)
+---
+code: 1
+stdout:
+
+stderr:
+Import into <collection>
+  Project    <project>
+  Region     <region>
+  Source     0.parquet
+  ID         id
+
+  Field  Type
+  n      int
+
+error: doc "2" field "n": cannot coerce "not-a-number" to int
+Skip invalid rows and resume with:
+  topk import --resume <run> --continue-on-error

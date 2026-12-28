@@ -1,3 +1,4 @@
+use std::fmt::{self, Display};
 use std::str::FromStr;
 
 use crate::Error;
@@ -10,6 +11,12 @@ impl FieldIndex {
             index: Some(field_index::Index::KeywordIndex(KeywordIndex {
                 index_type: index_type.into(),
             })),
+        }
+    }
+
+    pub fn ngram() -> FieldIndex {
+        FieldIndex {
+            index: Some(field_index::Index::NgramIndex(NGramIndex {})),
         }
     }
 
@@ -38,18 +45,14 @@ impl FieldIndex {
                 top_k,
                 skip_smve: false,
                 encoding_version: 0,
+                prequantized: false,
             })),
         }
     }
 
     pub fn semantic() -> FieldIndex {
         FieldIndex {
-            index: Some(field_index::Index::SemanticIndex(SemanticIndex {
-                #[allow(deprecated)]
-                model: None,
-                #[allow(deprecated)]
-                embedding_type: None,
-            })),
+            index: Some(field_index::Index::SemanticIndex(SemanticIndex::default())),
         }
     }
 
@@ -59,6 +62,40 @@ impl FieldIndex {
             mvi.skip_smve = true;
         }
         self
+    }
+
+    /// Inverted index built over the raw text of a semantic index.
+    pub fn inverted_index(mut self, inverted_index: InvertedIndexType) -> Self {
+        if let Some(field_index::Index::SemanticIndex(si)) = self.index.as_mut() {
+            si.inverted_index = inverted_index.into();
+        }
+        self
+    }
+}
+
+impl FromStr for InvertedIndexType {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.to_ascii_lowercase().as_str() {
+            "keyword" => Ok(Self::Keyword),
+            "ngram" => Ok(Self::Ngram),
+            "none" => Ok(Self::None),
+            other => Err(Error::InvalidArgument(format!(
+                "invalid inverted index type `{other}`, expected: keyword | ngram | none"
+            ))),
+        }
+    }
+}
+
+impl Display for InvertedIndexType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Unspecified => "unspecified",
+            Self::Keyword => "keyword",
+            Self::Ngram => "ngram",
+            Self::None => "none",
+        })
     }
 }
 
@@ -117,5 +154,37 @@ impl FromStr for MultiVectorQuantization {
                 "invalid multi-vector quantization `{other}`, expected: 1bit | 2bit | scalar"
             ))),
         }
+    }
+}
+
+impl Display for VectorDistanceMetric {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Unspecified => "unspecified",
+            Self::Cosine => "cosine",
+            Self::Euclidean => "euclidean",
+            Self::DotProduct => "dot_product",
+            Self::Hamming => "hamming",
+        })
+    }
+}
+
+impl Display for MultiVectorDistanceMetric {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Unspecified => "unspecified",
+            Self::Maxsim => "maxsim",
+        })
+    }
+}
+
+impl Display for MultiVectorQuantization {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Unspecified => "unspecified",
+            Self::Binary1bit => "1bit",
+            Self::Binary2bit => "2bit",
+            Self::Scalar => "scalar",
+        })
     }
 }

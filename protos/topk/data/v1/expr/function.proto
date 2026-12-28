@@ -28,8 +28,14 @@ message FunctionExpr {
   message SemanticSimilarity {
     // Field with semantic index to compute similarity against.
     string field = 1;
-    // Query to embed and compute similarity with.
-    string query = 2;
+    // Query string (deprecated, use query field instead).
+    string query_str = 2 [deprecated = true];
+    // Query value
+    Value query = 4;
+    // Set to true if the provided query is a document.
+    // If set to true, semantic similarity represents the query as
+    // a document and computes doc <-> doc similarity.
+    bool doc = 3;
   }
 
   message MultiVectorDistance {

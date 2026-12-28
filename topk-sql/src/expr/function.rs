@@ -1,14 +1,14 @@
 use sqlparser::ast::{Expr as SqlExpr, Function as SqlFunction};
 
 use topk_rs::proto::v1::data::{
-    FunctionExpr, LogicalExpr, TextExpr, Value, list, text_expr::Term, value,
+    image, list, text_expr::Term, value, FunctionExpr, LogicalExpr, TextExpr, Value,
 };
 
-use super::typed::{ElemType, TypedValues, coerce_i64s};
-use crate::expr::Expr;
+use super::typed::{coerce_i64s, ElemType, TypedValues};
 use crate::expr::regexp;
+use crate::expr::Expr;
 use crate::ext::{SqlExprExt, SqlFunctionExt};
-use crate::{Error, FromSql, sql_invalid, sql_unsupported};
+use crate::{sql_invalid, sql_unsupported, Error, FromSql};
 
 impl TryFrom<SqlFunction> for Expr {
     type Error = Error;
@@ -56,13 +56,9 @@ impl TryFrom<SqlFunction> for Expr {
                     }
                     n => sql_invalid!("{name}: expected 2..=3 args, got {n}"),
                 };
-                let pattern = pattern.as_string().ok_or_else(|| {
-                    Error::Invalid(format!("{name}: pattern must be a string literal"))
-                })?;
+                let pattern = pattern.string_literal(&format!("{name}: pattern"))?;
                 let pg_flags = match pg_flags {
-                    Some(flags) => flags.as_string().ok_or_else(|| {
-                        Error::Invalid(format!("{name}: flags must be a string literal"))
-                    })?,
+                    Some(flags) => flags.string_literal(&format!("{name}: flags"))?,
                     None => String::new(),
                 };
                 let (pattern, flags) = regexp::translate(&pattern, &pg_flags)?;
@@ -73,16 +69,12 @@ impl TryFrom<SqlFunction> for Expr {
             "should" => Self::Text(text_should(args, &name)?),
             "date_part" => {
                 let [part, expr]: [SqlExpr; 2] = exact(args, &name)?;
-                let part = part.as_string().ok_or_else(|| {
-                    Error::Invalid(format!("{name}: part must be a string literal"))
-                })?;
+                let part = part.string_literal(&format!("{name}: part"))?;
                 Self::Logical(LogicalExpr::from_sql(expr)?.date_part(part))
             }
             "elapsed" => {
                 let [start, end, interval]: [SqlExpr; 3] = exact(args, &name)?;
-                let interval = interval.as_string().ok_or_else(|| {
-                    Error::Invalid(format!("{name}: interval must be a string literal"))
-                })?;
+                let interval = interval.string_literal(&format!("{name}: interval"))?;
                 Self::Logical(
                     LogicalExpr::from_sql(start)?.elapsed(LogicalExpr::from_sql(end)?, interval),
                 )
@@ -115,27 +107,16 @@ impl TryFrom<SqlFunction> for Expr {
             "f8_matrix" => Self::Literal(matrix_ctor(args, &name, ElemType::F8Vector)?),
             "u8_matrix" => Self::Literal(matrix_ctor(args, &name, ElemType::U8Vector)?),
             "i8_matrix" => Self::Literal(matrix_ctor(args, &name, ElemType::I8Vector)?),
-            "bytes" => {
+            "bytes" => Self::Literal(Value::bytes(bytes(args, &name)?)),
+            "image_png" => Self::Literal(Value::png(bytes(args, &name)?)),
+            "image_jpeg" => Self::Literal(Value::jpeg(bytes(args, &name)?)),
+            "image" => {
                 let [arg]: [SqlExpr; 1] = exact(args, &name)?;
-                let s = arg.as_string().ok_or_else(|| {
-                    Error::Invalid(format!("{name}: argument must be a hex string"))
-                })?;
-                let cleaned: String = s.chars().filter(|c| !c.is_whitespace()).collect();
-                if !cleaned.len().is_multiple_of(2) {
-                    return Err(Error::Invalid("bytes: hex string has odd length".into()));
-                }
-                let bytes = (0..cleaned.len())
-                    .step_by(2)
-                    .map(|i| {
-                        u8::from_str_radix(&cleaned[i..i + 2], 16).map_err(|e| {
-                            Error::Invalid(format!(
-                                "bytes: invalid hex `{}`: {e}",
-                                &cleaned[i..i + 2]
-                            ))
-                        })
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                Self::Literal(Value::bytes(bytes))
+                let uri = match Value::from_sql(arg)?.value {
+                    Some(value::Value::String(uri)) => uri,
+                    _ => sql_invalid!("{name}: argument must be a data URI string"),
+                };
+                Self::Literal(Value::image(image::Data::try_from(uri)?))
             }
             "struct" => {
                 if !args.len().is_multiple_of(2) {
@@ -147,14 +128,12 @@ impl TryFrom<SqlFunction> for Expr {
                 let mut it = args.into_iter();
                 while let Some(k_expr) = it.next() {
                     let v_expr = it.next().unwrap();
-                    let k = k_expr.as_string().ok_or_else(|| {
-                        Error::Invalid(format!("{name}: field name must be a string literal"))
-                    })?;
+                    let k = k_expr.string_literal(&format!("{name}: field name"))?;
                     fields.push((k, Value::from_sql(v_expr)?));
                 }
                 Self::Literal(Value::r#struct(fields))
             }
-            "contains" => {
+            "contains" | "array_contains" => {
                 let [field, value]: [SqlExpr; 2] = exact(args, &name)?;
                 let field = LogicalExpr::from_sql(field)?;
                 let value = Value::from_sql(value)?;
@@ -224,16 +203,38 @@ impl TryFrom<SqlFunction> for Expr {
             },
             "semantic_similarity" => {
                 let [field, query]: [SqlExpr; 2] = exact(args, &name)?;
-                let query = query.as_string().ok_or_else(|| {
-                    Error::Invalid(format!("{name}: query must be a string literal"))
-                })?;
+                let query = query.string_literal(&format!("{name}: query"))?;
                 let field = field.as_ident().ok_or_else(|| {
                     Error::Invalid(format!("{name}: field must be an identifier"))
                 })?;
                 Self::Function(FunctionExpr::semantic_similarity(field, query))
             }
+            "document_similarity" => {
+                let [field, doc]: [SqlExpr; 2] = exact(args, &name)?;
+                let doc = Value::from_sql(doc)?;
+                sql_invalid!(
+                    !matches!(
+                        doc.value,
+                        Some(value::Value::String(_) | value::Value::Image(_))
+                    ),
+                    "{name}: doc must be a string literal or an image"
+                );
+                let field = field.as_ident().ok_or_else(|| {
+                    Error::Invalid(format!("{name}: field must be an identifier"))
+                })?;
+                Self::Function(FunctionExpr::document_similarity(field, doc))
+            }
             _ => return Err(Error::UnknownFunction(name)),
         })
+    }
+}
+
+fn bytes(args: Vec<SqlExpr>, name: &str) -> Result<Vec<u8>, Error> {
+    let [arg]: [SqlExpr; 1] = exact(args, name)?;
+    match Value::from_sql(arg)?.value {
+        Some(value::Value::Binary(b)) => Ok(b.to_vec()),
+        Some(value::Value::String(hex)) => Ok(hex::decode(hex)?),
+        _ => sql_invalid!("{name}: argument must be a hex string or bytes"),
     }
 }
 
@@ -281,9 +282,7 @@ fn text_match(args: Vec<SqlExpr>, name: &str) -> Result<TextExpr, Error> {
         n => sql_invalid!("{name}: expected 1..=4 args, got {n}"),
     };
 
-    let token = query
-        .as_string()
-        .ok_or_else(|| Error::Invalid(format!("{name}: query must be a string literal")))?;
+    let token = query.string_literal(&format!("{name}: query"))?;
 
     Ok(TextExpr::terms(
         all,
@@ -312,9 +311,7 @@ fn text_should(args: Vec<SqlExpr>, name: &str) -> Result<TextExpr, Error> {
         n => sql_invalid!("{name}: expected 1..=3 args, got {n}"),
     };
 
-    let token = query
-        .as_string()
-        .ok_or_else(|| Error::Invalid(format!("{name}: query must be a string literal")))?;
+    let token = query.string_literal(&format!("{name}: query"))?;
 
     Ok(TextExpr::should(vec![Term {
         token,
@@ -420,10 +417,7 @@ impl FromSql<SqlFunction> for LogicalExpr {
                 "`{name}` is a text filter function — only valid in WHERE (e.g. \
                  `WHERE {name}('query', field)`)"
             ),
-            Expr::Function(_) => sql_unsupported!(
-                "`{name}` is a search function — only valid at the top of a SELECT projection \
-                 item (e.g. `SELECT {name}(…) AS s FROM c ORDER BY s LIMIT k`)"
-            ),
+            Expr::Function(func) => Ok(LogicalExpr::function(func)),
         }
     }
 }
@@ -462,7 +456,7 @@ fn matrix_ctor(args: Vec<SqlExpr>, name: &str, elem_type: ElemType) -> Result<Va
             SqlExpr::Array(arr) => arr.elem,
             other => {
                 return Err(Error::Invalid(format!(
-                    "{name}: expected ARRAY of ARRAY, got {other:?}"
+                    "{name}: expected ARRAY of ARRAY, got {other}"
                 )));
             }
         };
@@ -510,7 +504,7 @@ fn array_elems(expr: SqlExpr, sig: &str) -> Result<Vec<SqlExpr>, Error> {
     match expr {
         SqlExpr::Array(a) => Ok(a.elem),
         other => Err(Error::Invalid(format!(
-            "{sig}: expected an ARRAY[…] literal, got {other:?}"
+            "{sig}: expected an ARRAY[…] literal, got {other}"
         ))),
     }
 }

@@ -1,0 +1,83 @@
+# Backends for the import source tests (`cargo test`).
+# Dedicated ports that don't collide with the emulator's own services.
+# Bring up with: docker compose -f docker-compose.import.yaml up -d --wait
+services:
+  postgres:
+    image: postgres:16
+    ports:
+      - "5433:5432"
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: demo
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  mysql:
+    image: mysql:8
+    ports:
+      - "3307:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: demo
+    healthcheck:
+      # 127.0.0.1, not localhost: localhost means the unix socket to mysql, and
+      # the socket path differs under docker-in-docker while TCP always works
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-proot"]
+      interval: 2s
+      timeout: 2s
+      # mysql's cold first boot (schema init, key generation) can take minutes
+      # on a loaded CI runner; 30 retries only ever worked on warm local volumes
+      retries: 120
+
+  mongo:
+    image: mongo:7
+    ports:
+      - "27017:27017"
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.15.0
+    ports:
+      - "19200:9200"
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: "-Xms512m -Xmx512m"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health || exit 1"]
+      interval: 5s
+      timeout: 2s
+      retries: 30
+
+  rustfs:
+    image: rustfs/rustfs:1.0.0
+    ports:
+      - "9100:9000"
+    environment:
+      RUSTFS_ACCESS_KEY: rustfsadmin
+      RUSTFS_SECRET_KEY: rustfsadmin
+    healthcheck:
+      # Healthy once the bucket the S3 tests write to exists and anyone can read it, which the
+      # anonymous http test needs. `up --wait` fails on a one-shot service, so the setup is here.
+      test:
+        - CMD-SHELL
+        - |
+          curl -sf http://localhost:9000/health || exit 1
+          test -f /tmp/bucket && exit 0
+          curl -sS -o /dev/null -X PUT http://localhost:9000/topk-it \
+            --aws-sigv4 aws:amz:us-east-1:s3 --user rustfsadmin:rustfsadmin
+          curl -sSf -X PUT 'http://localhost:9000/topk-it/?policy' \
+            --aws-sigv4 aws:amz:us-east-1:s3 --user rustfsadmin:rustfsadmin \
+            -d '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":["*"]},"Action":["s3:GetObject"],"Resource":["arn:aws:s3:::topk-it/*"]}]}' \
+            && touch /tmp/bucket
+      interval: 5s
+      timeout: 5s
+      retries: 30

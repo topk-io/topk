@@ -1,5 +1,8 @@
-use serde::{de::DeserializeOwned, Serialize};
+use std::error::Error as StdError;
+use std::sync::Arc;
 use std::time::Duration;
+
+use serde::{de::DeserializeOwned, Serialize};
 use tonic::Status;
 use tracing::error;
 
@@ -7,10 +10,12 @@ pub const MAX_VECTOR_DIMENSION: u32 = 16_384; // Double the size of `8192` which
 pub const MAX_MATRIX_DIMENSION: u32 = 1024; // 8 * 128 which is the commonly used multi-vector dimension.
 
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     #[error("lsn timeout")]
     QueryLsnTimeout,
 
+    /// The retry budget ran out before any reply arrived.
     #[error("retry timeout")]
     RetryTimeout,
 
@@ -23,14 +28,11 @@ pub enum Error {
     #[error("partition not found")]
     PartitionNotFound,
 
-    #[error("dataset already exists")]
-    DatasetAlreadyExists,
-
-    #[error("dataset not found")]
-    DatasetNotFound,
-
     #[error("not found")]
     NotFound,
+
+    #[error("{0}")]
+    DocumentNotFound(String),
 
     #[error("invalid collection schema: {0:?}")]
     SchemaValidationError(ValidationErrorBag<SchemaValidationError>),
@@ -53,31 +55,31 @@ pub enum Error {
     #[error("request too large: {0}")]
     RequestTooLarge(String),
 
-    #[error("input error: {0}")]
-    Input(anyhow::Error),
+    #[error("invalid header: {0}")]
+    InvalidHeader(#[from] http::Error),
 
-    #[error("io error: {0}")]
-    IoError(#[from] std::io::Error),
+    #[error("request interceptor failed: {0:#}")]
+    Interceptor(#[source] Arc<anyhow::Error>),
 
-    #[error("internal error: {0}")]
-    Internal(String),
+    #[error("internal error: {}", with_request_id(.0))]
+    Internal(#[source] Status),
 
-    #[error("unavailable: {0}")]
-    Unavailable(String),
+    #[error("unavailable: {}", with_request_id(.0))]
+    Unavailable(#[source] Status),
 
-    #[error("deadline exceeded: {0}")]
-    DeadlineExceeded(String),
+    #[error("deadline exceeded: {}", with_request_id(.0))]
+    DeadlineExceeded(#[source] Status),
 
-    #[error("unauthenticated: {0}")]
-    Unauthenticated(String),
+    #[error("unauthenticated: {}", with_request_id(.0))]
+    Unauthenticated(#[source] Status),
 
-    #[error("unexpected error: {0}")]
-    Unexpected(String),
+    #[error("unexpected error: {:?}: {}", .0.code(), with_request_id(.0))]
+    Unexpected(#[source] Status),
 
     #[error("slow down: {0}")]
     SlowDown(String),
 
-    #[error("transport error: {0}")]
+    #[error("transport error: {}", sources(.0))]
     TransportError(#[from] tonic::transport::Error),
 
     #[error("malformed response: {0}")]
@@ -85,6 +87,23 @@ pub enum Error {
 
     #[error("invalid proto")]
     InvalidProto,
+}
+
+/// tonic's Display is the bare "transport error"; the cause (connection refused,
+/// bad certificate) is down the source chain.
+fn sources(e: &dyn std::error::Error) -> String {
+    let mut chain: Vec<String> = Vec::new();
+    for cause in std::iter::successors(e.source(), |e| (*e).source()) {
+        let cause = cause.to_string();
+        // hyper repeats a layer's text in its wrapper; say it once.
+        if !chain.last().is_some_and(|prev| prev.contains(&cause)) {
+            chain.push(cause);
+        }
+    }
+    match chain.is_empty() {
+        true => e.to_string(),
+        false => chain.join(": "),
+    }
 }
 
 impl Error {
@@ -100,9 +119,8 @@ impl Error {
             Error::CollectionAlreadyExists => false,
             Error::CollectionNotFound => false,
             Error::PartitionNotFound => false,
-            Error::DatasetAlreadyExists => false,
-            Error::DatasetNotFound => false,
             Error::NotFound => false,
+            Error::DocumentNotFound(_) => false,
             Error::SchemaValidationError(_) => false,
             Error::DocumentValidationError(_) => false,
             Error::CollectionValidationError(_) => false,
@@ -115,8 +133,8 @@ impl Error {
             Error::MalformedResponse(_) => false,
             Error::Unexpected(_) => false,
             Error::Internal(_) => false,
-            Error::Input(_) => false,
-            Error::IoError(_) => false,
+            Error::InvalidHeader(_) => false,
+            Error::Interceptor(_) => false,
             Error::InvalidProto => false,
         }
     }
@@ -132,23 +150,25 @@ impl Error {
             _ => None,
         }
     }
+
+    /// How many times wider this error's backoff range is than the configured one.
+    pub fn backoff_scale(&self) -> u32 {
+        match self {
+            Error::SlowDown(_) => 10,
+            _ => 1,
+        }
+    }
 }
 
 impl From<Status> for Error {
     fn from(status: Status) -> Self {
-        let request_id = status
-            .metadata()
-            .get("x-request-id")
-            .and_then(|v| v.to_str().ok())
-            .map(|v| v.to_string());
-
-        let append_request_id = |message: &str| {
-            if let Some(request_id) = request_id {
-                format!("{message} (x-request-id: {request_id})")
-            } else {
-                message.to_string()
+        // Tonic searches nested error sources for a Status.
+        // Preserve interceptor failures so they aren't retried as RPC failures.
+        for cause in std::iter::successors(status.source(), |e| (*e).source()) {
+            if let Some(Error::Interceptor(source)) = cause.downcast_ref::<Error>() {
+                return Error::Interceptor(source.clone());
             }
-        };
+        }
 
         match CustomError::try_from(status) {
             // Custom error
@@ -156,9 +176,16 @@ impl From<Status> for Error {
                 CustomErrorCode::RequiredLsnGreaterThanManifestMaxLsn => Error::QueryLsnTimeout,
                 CustomErrorCode::SlowDown => Error::SlowDown(error.message),
                 CustomErrorCode::PartitionNotFound => Error::PartitionNotFound,
+                CustomErrorCode::DocumentNotFound => Error::DocumentNotFound(error.message),
             },
             Err(e) => match e.code() {
                 tonic::Code::NotFound => Error::NotFound,
+                tonic::Code::ResourceExhausted
+                    if h2_source(&e).and_then(h2::Error::reason)
+                        == Some(h2::Reason::ENHANCE_YOUR_CALM) =>
+                {
+                    Error::SlowDown(e.message().into())
+                }
                 tonic::Code::ResourceExhausted => Error::QuotaExceeded(e.message().into()),
                 tonic::Code::InvalidArgument => match ValidationErrorBag::try_from(e.clone()) {
                     Ok(errors) => Error::DocumentValidationError(errors),
@@ -172,20 +199,20 @@ impl From<Status> for Error {
                 },
                 tonic::Code::OutOfRange => Error::RequestTooLarge(e.message().into()),
                 tonic::Code::PermissionDenied => Error::PermissionDenied,
-                tonic::Code::Internal => match has_h2_source(&e) {
-                    true => Error::Unavailable(append_request_id(e.message())),
-                    false => Error::Internal(append_request_id(e.message())),
-                },
-                tonic::Code::Unavailable | tonic::Code::Cancelled => {
-                    Error::Unavailable(append_request_id(e.message()))
+                tonic::Code::Internal if h2_source(&e).is_some() => Error::Unavailable(e),
+                tonic::Code::Internal => Error::Internal(e),
+                tonic::Code::Unavailable | tonic::Code::Cancelled | tonic::Code::Aborted => {
+                    Error::Unavailable(e)
                 }
-                tonic::Code::DeadlineExceeded => {
-                    Error::DeadlineExceeded(append_request_id(e.message()))
+                tonic::Code::DeadlineExceeded => Error::DeadlineExceeded(e),
+                tonic::Code::Unauthenticated => Error::Unauthenticated(e),
+                tonic::Code::Unknown
+                    if std::iter::successors(e.source(), |s| (*s).source())
+                        .any(|s| s.is::<tonic::transport::Error>()) =>
+                {
+                    Error::Unavailable(e)
                 }
-                tonic::Code::Unauthenticated => {
-                    Error::Unauthenticated(append_request_id(e.message()))
-                }
-                _ => Error::Unexpected(append_request_id(&format!("{:?}", e))),
+                _ => Error::Unexpected(e),
             },
         }
     }
@@ -198,6 +225,9 @@ pub enum SchemaValidationError {
 
     #[error("field name `{field}` cannot start with an underscore")]
     ReservedFieldName { field: String },
+
+    #[error("field name cannot be empty")]
+    EmptyFieldName,
 
     #[error("Missing index spec for field `{field}`")]
     MissingIndexSpec { field: String },
@@ -239,6 +269,12 @@ pub enum SchemaValidationError {
 
     #[error("struct field `{field}` exceeds maximum nesting depth of {max_depth}")]
     StructTooDeep { field: String, max_depth: usize },
+
+    #[error("field `{field}` is nested under `{parent}`, which is not a struct")]
+    NestedFieldUnderScalar { field: String, parent: String },
+
+    #[error("field `{field}` conflicts with an inline struct path")]
+    ConflictingFieldPath { field: String },
 }
 
 #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize, Clone)]
@@ -316,6 +352,12 @@ pub enum DocumentValidationError {
 
     DocumentNotFound {
         doc_id: String,
+    },
+
+    InvalidImage {
+        doc_id: String,
+        field: String,
+        reason: String,
     },
 
     TextTooLong {
@@ -444,6 +486,7 @@ pub enum CustomErrorCode {
     RequiredLsnGreaterThanManifestMaxLsn,
     SlowDown,
     PartitionNotFound,
+    DocumentNotFound,
 }
 
 impl Into<u32> for CustomErrorCode {
@@ -452,6 +495,7 @@ impl Into<u32> for CustomErrorCode {
             CustomErrorCode::RequiredLsnGreaterThanManifestMaxLsn => 1000,
             CustomErrorCode::SlowDown => 1429,
             CustomErrorCode::PartitionNotFound => 1404,
+            CustomErrorCode::DocumentNotFound => 1405,
         }
     }
 }
@@ -464,6 +508,7 @@ impl TryFrom<u32> for CustomErrorCode {
             1000 => Ok(CustomErrorCode::RequiredLsnGreaterThanManifestMaxLsn),
             1429 => Ok(CustomErrorCode::SlowDown),
             1404 => Ok(CustomErrorCode::PartitionNotFound),
+            1405 => Ok(CustomErrorCode::DocumentNotFound),
             code => Err(anyhow::anyhow!("unknown internal error code: {code}")),
         }
     }
@@ -477,6 +522,7 @@ impl From<CustomError> for Status {
             }
             CustomErrorCode::SlowDown => Status::resource_exhausted(error.message),
             CustomErrorCode::PartitionNotFound => Status::not_found(error.message),
+            CustomErrorCode::DocumentNotFound => Status::not_found(error.message),
         };
 
         let error_code: u32 = error.code.into();
@@ -488,17 +534,18 @@ impl From<CustomError> for Status {
     }
 }
 
-/// Walk the error source chain looking for an `h2::Error`.
-///
-/// An h2 error under a tonic `Internal` status means the connection
-/// was torn down (GOAWAY, connection resets, etc.). Retryable.
-fn has_h2_source(err: &(dyn std::error::Error + 'static)) -> bool {
-    let mut source = err.source();
-    while let Some(e) = source {
-        if e.is::<h2::Error>() {
-            return true;
-        }
-        source = e.source();
+fn with_request_id(status: &Status) -> String {
+    match status
+        .metadata()
+        .get("x-request-id")
+        .and_then(|v| v.to_str().ok())
+    {
+        Some(request_id) => format!("{} (x-request-id: {request_id})", status.message()),
+        None => status.message().to_string(),
     }
-    false
+}
+
+fn h2_source(status: &Status) -> Option<&h2::Error> {
+    std::iter::successors(status.source(), |e| (*e).source())
+        .find_map(|e| e.downcast_ref::<h2::Error>())
 }

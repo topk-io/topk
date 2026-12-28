@@ -25,14 +25,11 @@ impl From<TopkError> for napi::Error {
             topk_rs::Error::CollectionNotFound => {
                 napi::Error::new(napi::Status::GenericFailure, "collection not found")
             }
-            topk_rs::Error::DatasetAlreadyExists => {
-                napi::Error::new(napi::Status::GenericFailure, "dataset already exists")
-            }
-            topk_rs::Error::DatasetNotFound => {
-                napi::Error::new(napi::Status::GenericFailure, "dataset not found")
-            }
             topk_rs::Error::PartitionNotFound => {
                 napi::Error::new(napi::Status::GenericFailure, "partition not found")
+            }
+            topk_rs::Error::DocumentNotFound(_) => {
+                napi::Error::new(napi::Status::GenericFailure, format!("{}", error.0))
             }
             // Validation errors
             topk_rs::Error::DocumentValidationError(_) => {
@@ -56,7 +53,7 @@ impl From<TopkError> for napi::Error {
                 napi::Error::new(napi::Status::GenericFailure, "permission denied")
             }
             // Other errors
-            _ => napi::Error::new(napi::Status::GenericFailure, format!("{:?}", error)),
+            _ => napi::Error::new(napi::Status::GenericFailure, error.0.to_string()),
         }
     }
 }
