@@ -17,10 +17,6 @@
       "destination": "/agents/quickstart"
     },
     {
-      "source": "/migrate-chroma",
-      "destination": "/agents/migrate-from-chroma"
-    },
-    {
       "source": "/installation",
       "destination": "/introduction"
     },
@@ -131,8 +127,7 @@
             "group": "Agents",
             "pages": [
               "agents/index",
-              "agents/quickstart",
-              "agents/migrate-from-chroma"
+              "agents/quickstart"
             ]
           }
         ]
@@ -150,12 +145,6 @@
               "guides/sparse-vector-search",
               "guides/keyword-search",
               "guides/true-hybrid-search"
-            ]
-          },
-          {
-            "group": "Migrate to TopK",
-            "pages": [
-              "migrate/from-chroma"
             ]
           }
         ]
