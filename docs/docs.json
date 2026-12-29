@@ -212,6 +212,18 @@
             ]
           }
         ]
+      },
+      {
+        "tab": "Elasticsearch",
+        "icon": "/icons/elasticsearch.svg",
+        "pages": [
+          {
+            "group": "Elasticsearch",
+            "pages": [
+              "sdk/topk-es/overview"
+            ]
+          }
+        ]
       }
     ]
   },

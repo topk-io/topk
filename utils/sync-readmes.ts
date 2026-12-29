@@ -38,6 +38,15 @@ const SOURCES: Source[] = [
     },
   },
   {
+    readme: path.join(ROOT, "topk-es", "README.md"),
+    output: path.join(ROOT, "docs", "sdk", "topk-es", "overview.mdx"),
+    frontmatter: {
+      title: "Elasticsearch API",
+      description:
+        "Use Elasticsearch clients with TopK. Explore supported endpoints, mappings, queries, and aggregations.",
+    },
+  },
+  {
     readme: path.join(ROOT, "topk-sql", "README.md"),
     output: path.join(ROOT, "docs", "sdk", "topk-sql", "overview.mdx"),
     frontmatter: {
