@@ -249,7 +249,7 @@ async fn test_semantic_query_nested_in_bool_filter(scope: &TestScope) {
             "query": {
                 "bool": {
                     "filter": [{ "term": { "category": "b" } }],
-                    "must": [{ "semantic": { "field": "content", "query": "kittens and cats" } }]
+                    "must": [{ "semantic": { "field": "content", "query": "Kittens love chasing toy mice around the living room floor." } }]
                 }
             }
         }))
