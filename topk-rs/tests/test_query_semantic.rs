@@ -188,7 +188,11 @@ async fn test_semantic_index_query_multiple_fields(ctx: &mut ProjectTestContext)
         .query(
             select([
                 ("title_sim", fns::semantic_similarity("title", "dummy")),
-                ("summary_sim", fns::semantic_similarity("summary", "query")),
+                (
+                    "summary_sim",
+                    fns::semantic_similarity("summary", "love")
+                        .with_objective("Find novels about romantic relationships."),
+                ),
             ])
             .sort((field("title_sim").add(field("summary_sim")), SortOrder::Asc))
             .limit(5),

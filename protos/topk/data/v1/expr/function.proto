@@ -36,6 +36,10 @@ message FunctionExpr {
     // If set to true, semantic similarity represents the query as
     // a document and computes doc <-> doc similarity.
     bool doc = 3;
+    // Optional context that clarifies what makes a document relevant to a text query.
+    // Describe what you want to find. Avoid exclusions and negative examples.
+    // The objective guides ranking and does not filter results.
+    optional string objective = 5;
   }
 
   message MultiVectorDistance {
