@@ -69,6 +69,7 @@ impl FunctionExpr {
                     query_str: String::new(),
                     query: Some(query.into()),
                     doc: false,
+                    objective: None,
                 },
             )),
         }
@@ -83,9 +84,18 @@ impl FunctionExpr {
                     query_str: String::new(),
                     query: Some(doc.into()),
                     doc: true,
+                    objective: None,
                 },
             )),
         }
+    }
+
+    /// Clarify what makes a document relevant to a `semantic_similarity` query.
+    pub fn with_objective(mut self, objective: impl Into<String>) -> Self {
+        if let Some(function_expr::Func::SemanticSimilarity(sim)) = &mut self.func {
+            sim.objective = Some(objective.into());
+        }
+        self
     }
 
     pub fn skip_refine(mut self, skip_refine: bool) -> Self {
@@ -146,3 +156,19 @@ lift!(
     choose(x: impl Into<LogicalExpr>, y: impl Into<LogicalExpr>),
     boost(condition: impl Into<LogicalExpr>, boost: impl Into<Value>),
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn semantic_similarity_with_objective() {
+        let expr =
+            FunctionExpr::semantic_similarity("body", "jaguar").with_objective("Find the animal.");
+        let Some(function_expr::Func::SemanticSimilarity(sim)) = expr.func else {
+            panic!("expected semantic similarity");
+        };
+        assert_eq!(sim.query, Some("jaguar".into()));
+        assert_eq!(sim.objective.as_deref(), Some("Find the animal."));
+    }
+}
