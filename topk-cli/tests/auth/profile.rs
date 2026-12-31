@@ -182,6 +182,26 @@ fn logout_removes_the_profile() {
         .contains("profile `stage` not found"));
 }
 
+#[rstest]
+#[case::host("--host", "other.test")]
+#[case::scheme("--https", "false")]
+#[case::issuer("--auth-issuer", "https://other.example.test/")]
+fn logout_of_another_session_preserves_the_selected_profile(
+    #[case] flag: &str,
+    #[case] value: &str,
+) {
+    let dir = TempDir::new().unwrap();
+    profiles(&dir, &["stage"]);
+    select(&dir, "stage");
+
+    topk(&dir).args(["logout", flag, value]).ok();
+
+    assert_eq!(
+        topk(&dir).args(["profile", "list", "-o", "json"]).json(),
+        [json!({"name": "stage", "host": "stage.test", "https": true, "selected": true})]
+    );
+}
+
 #[tokio::test]
 async fn host_given_does_not_inherit_the_profile_scheme() {
     let dir = TempDir::new().unwrap();

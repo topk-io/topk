@@ -8,7 +8,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{sleep, timeout};
 use url::Url;
 
-use super::common::{response, seed, tenant_dir, AuthTestContext, ACCESS_TOKEN};
+use super::common::{host, response, seed, session_dir, AuthTestContext, ACCESS_TOKEN};
 
 async fn request(port: u16, method: &str, path: &str) -> String {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
@@ -81,7 +81,7 @@ async fn unrelated_requests_do_not_finish_login_and_success_follows_persistence(
                 .as_str(),
                 params["code_challenge"],
             );
-            assert!(!tenant_dir(ctx.dir.path(), &ctx.server.url)
+            assert!(!session_dir(ctx.dir.path(), &ctx.server.url, &host())
                 .join("credentials.toml")
                 .exists());
             assert!(request(port, "GET", &path)
@@ -117,7 +117,7 @@ async fn failed_exchange_and_failed_save_never_send_success(ctx: &mut AuthTestCo
         if fail_save {
             // A real filesystem failure, without changing the storage implementation.
             std::fs::create_dir_all(
-                tenant_dir(ctx.dir.path(), &ctx.server.url).join("credentials.toml"),
+                session_dir(ctx.dir.path(), &ctx.server.url, &host()).join("credentials.toml"),
             )
             .unwrap();
         }
@@ -156,7 +156,7 @@ async fn rejected_pasted_code_leaves_no_session(ctx: &mut AuthTestContext) {
         error.to_string(),
         "exchanging the authorization code failed. Run `topk login` again."
     );
-    assert!(!tenant_dir(ctx.dir.path(), &ctx.server.url)
+    assert!(!session_dir(ctx.dir.path(), &ctx.server.url, &host())
         .join("credentials.toml")
         .exists());
 }
@@ -164,7 +164,7 @@ async fn rejected_pasted_code_leaves_no_session(ctx: &mut AuthTestContext) {
 #[test_context(AuthTestContext)]
 #[tokio::test]
 async fn login_replaces_unreadable_credentials(ctx: &mut AuthTestContext) {
-    let path = tenant_dir(ctx.dir.path(), &ctx.server.url).join("credentials.toml");
+    let path = session_dir(ctx.dir.path(), &ctx.server.url, &host()).join("credentials.toml");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, b"\xff").unwrap();
     let auth = ctx.server.auth(ctx.dir.path());
